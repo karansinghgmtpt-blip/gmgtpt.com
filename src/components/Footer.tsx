@@ -1,0 +1,117 @@
+import React from 'react';
+import { useSite } from '../context/SiteContext';
+
+export function Footer({ onNavigate }: { onNavigate: (path: string) => void }) {
+  const { content, getWhatsAppUrl } = useSite();
+
+  return (
+    <footer className="bg-[#10243A] text-slate-300 border-t border-slate-800">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14">
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-10">
+          <div className="md:col-span-1 space-y-3">
+            <div className="font-display font-bold text-lg text-white tracking-tight">
+              GMG TRANSPORT LLC
+            </div>
+            <p className="text-xs font-medium text-[#D6A83E]">
+              MOVING DUBAI. CONNECTING BUSINESSES.
+            </p>
+            <p className="text-sm text-slate-400 leading-relaxed">
+              UAE-established container and commercial freight operator since 2022. Serving Jebel
+              Ali, Dubai, Abu Dhabi, KIZAD, Sharjah, and all seven Emirates.
+            </p>
+          </div>
+
+          <div>
+            <h3 className="text-xs font-semibold text-white tracking-wider uppercase mb-4">
+              Company
+            </h3>
+            <ul className="space-y-2.5 text-sm">
+              <li>
+                <button type="button" onClick={() => onNavigate('/')} className="hover:text-white cursor-pointer">
+                  Home
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => onNavigate('/about')} className="hover:text-white cursor-pointer">
+                  About Us
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => onNavigate('/services')} className="hover:text-white cursor-pointer">
+                  Our Services
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => onNavigate('/fleet')} className="hover:text-white cursor-pointer">
+                  Our Fleet
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => onNavigate('/coverage')} className="hover:text-white cursor-pointer">
+                  Service Areas
+                </button>
+              </li>
+            </ul>
+          </div>
+
+          <div>
+            <h3 className="text-xs font-semibold text-white tracking-wider uppercase mb-4">
+              Operations & Portals
+            </h3>
+            <ul className="space-y-2.5 text-sm">
+              <li>
+                <button type="button" onClick={() => onNavigate('/book')} className="hover:text-white cursor-pointer">
+                  Book a Truck
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => onNavigate('/track')} className="hover:text-white cursor-pointer">
+                  Track My Booking
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => onNavigate('/quote')} className="hover:text-white cursor-pointer">
+                  Request a Quote
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => onNavigate('/contact')} className="hover:text-white cursor-pointer">
+                  Contact Us
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => onNavigate('/login')} className="hover:text-white cursor-pointer">
+                  Customer / Driver / Admin Login
+                </button>
+              </li>
+            </ul>
+          </div>
+
+          <div>
+            <h3 className="text-xs font-semibold text-white tracking-wider uppercase mb-4">
+              UAE Dispatch Desk
+            </h3>
+            <div className="space-y-2.5 text-sm text-slate-300">
+              <p>{content.office_address}</p>
+              <p className="font-mono text-xs text-slate-200">{content.contact_phone}</p>
+              <p className="text-slate-300">{content.contact_email}</p>
+              <a
+                href={getWhatsAppUrl()}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center justify-center mt-2 px-4 py-2 rounded-md bg-[#D6A83E] text-[#10243A] text-xs font-semibold hover:bg-[#e3b74d] transition-colors"
+              >
+                WhatsApp Dispatch
+              </a>
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-12 pt-6 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-400">
+          <p>© {new Date().getFullYear()} GMG TRANSPORT LLC · United Arab Emirates · Est. 2022</p>
+          <p>20ft & 40ft Container Transportation · Port-to-Warehouse · Flatbed Haulage</p>
+        </div>
+      </div>
+    </footer>
+  );
+}

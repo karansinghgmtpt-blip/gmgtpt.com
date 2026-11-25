@@ -1,0 +1,171 @@
+export type UserRole = 'admin' | 'driver' | 'customer';
+
+export interface AuthUser {
+  id: number;
+  email: string;
+  name: string;
+  companyName?: string | null;
+  phone?: string | null;
+  role: UserRole;
+}
+
+export interface FleetUnit {
+  id: number;
+  unitCode: string;
+  title: string;
+  truckType: string;
+  containerCapacity: string;
+  status: string;
+  imageUrl: string;
+  notes: string | null;
+}
+
+export interface BookingRecord {
+  id: number;
+  bookingRef: string;
+  customerName: string;
+  companyName: string;
+  email: string;
+  phone: string;
+  pickupLocation: string;
+  pickupLat: number | null;
+  pickupLng: number | null;
+  deliveryLocation: string;
+  deliveryLat: number | null;
+  deliveryLng: number | null;
+  estimatedDistanceKm: number | null;
+  estimatedDurationMin: number | null;
+  containerSize: string;
+  truckType: string;
+  loadingDate: string;
+  additionalInstructions: string | null;
+  documentName: string | null;
+  documentPath: string | null;
+  status: string;
+  createdAt: string;
+}
+
+export interface DriverRecord {
+  id: number;
+  userId: number | null;
+  fullName: string;
+  phone: string;
+  email: string;
+  assignedTruckId: number | null;
+  status: string;
+  notes: string | null;
+}
+
+export interface TripRecord {
+  id: number;
+  tripRef: string;
+  bookingId: number | null;
+  driverId: number;
+  fleetId: number | null;
+  customerName: string;
+  pickupLocation: string;
+  pickupLat: number | null;
+  pickupLng: number | null;
+  deliveryLocation: string;
+  deliveryLat: number | null;
+  deliveryLng: number | null;
+  containerSize: string;
+  containerNumber: string | null;
+  scheduledDate: string;
+  status: 'Assigned' | 'Reached Pickup' | 'Loaded' | 'In Transit' | 'Delivered';
+  podPhotoPath: string | null;
+  podNotes: string | null;
+  deliveredAt: string | null;
+  createdAt: string;
+}
+
+export interface QuotationRecord {
+  id: number;
+  quoteNumber: string;
+  bookingId: number | null;
+  customerName: string;
+  companyName: string;
+  customerEmail: string;
+  customerPhone: string | null;
+  pickupLocation: string;
+  deliveryLocation: string;
+  serviceDescription: string;
+  baseChargeAed: number;
+  additionalChargesAed: number;
+  vatApplicable: boolean;
+  vatRatePercent: number;
+  vatAmountAed: number;
+  totalAmountAed: number;
+  validUntil: string;
+  status: string;
+  notes: string | null;
+  createdAt: string;
+}
+
+export interface InvoiceRecord {
+  id: number;
+  invoiceNumber: string;
+  quotationId: number | null;
+  bookingId: number | null;
+  customerName: string;
+  companyName: string;
+  customerEmail: string;
+  pickupLocation: string;
+  deliveryLocation: string;
+  serviceDescription: string;
+  subtotalAed: number;
+  vatAmountAed: number;
+  totalAmountAed: number;
+  paidAmountAed: number;
+  dueDate: string;
+  status: string;
+  createdAt: string;
+}
+
+export interface PaymentRecord {
+  id: number;
+  invoiceId: number;
+  amountAed: number;
+  paymentMethod: string;
+  referenceNo: string | null;
+  paymentDate: string;
+  notes: string | null;
+  createdAt: string;
+}
+
+export interface ExpenseRecord {
+  id: number;
+  category: string;
+  description: string;
+  amountAed: number;
+  expenseDate: string;
+  fleetId: number | null;
+  createdAt: string;
+}
+
+export interface EnquiryRecord {
+  id: number;
+  enquiryType: string;
+  name: string;
+  companyName: string | null;
+  email: string;
+  phone: string;
+  serviceType: string | null;
+  pickupLocation: string | null;
+  deliveryLocation: string | null;
+  containerSize: string | null;
+  message: string;
+  status: string;
+  createdAt: string;
+}
+
+export interface AuditLogRecord {
+  id: number;
+  actorEmail: string;
+  actorRole: string;
+  action: string;
+  entityType: string;
+  entityId: string | null;
+  details: string | null;
+  createdAt: string;
+}

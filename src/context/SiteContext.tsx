@@ -1,0 +1,80 @@
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import type { FleetUnit } from '../types';
+
+interface SiteContextValue {
+  fleet: FleetUnit[];
+  content: Record<string, string>;
+  settings: Record<string, string>;
+  mapsApiKeyConfigured: boolean;
+  loading: boolean;
+  refreshSite: () => Promise<void>;
+  getWhatsAppUrl: (customText?: string) => string;
+}
+
+const DEFAULT_CONTENT: Record<string, string> = {
+  hero_headline: 'MOVING DUBAI. CONNECTING BUSINESSES.',
+  hero_subtitle: 'Your Reliable Transportation Partner Across the UAE.',
+  secondary_tagline: 'YOUR TRUSTED LOGISTICS PARTNER.',
+  about_intro:
+    'Established in 2022 in the United Arab Emirates, GMG TRANSPORT LLC provides dependable container haulage, port-to-warehouse freight movement, and flatbed cargo transport across all seven Emirates.',
+  contact_phone: '+971 50 000 0000',
+  contact_email: 'operations@gmgtransport.ae',
+  office_address: 'Dubai, United Arab Emirates (Operations across Jebel Ali, KIZAD & Mussafah)',
+};
+
+const SiteContext = createContext<SiteContextValue | null>(null);
+
+export function SiteProvider({ children }: { children: React.ReactNode }) {
+  const [fleet, setFleet] = useState<FleetUnit[]>([]);
+  const [content, setContent] = useState<Record<string, string>>(DEFAULT_CONTENT);
+  const [settings, setSettings] = useState<Record<string, string>>({
+    whatsapp_number: '971500000000',
+    vat_rate_percent: '5',
+    vat_enabled: 'true',
+  });
+  const [mapsApiKeyConfigured, setMapsApiKeyConfigured] = useState(false);
+  const [loading, setLoading] = useState(true);
+
+  const refreshSite = useCallback(async () => {
+    try {
+      const res = await fetch('/api/site');
+      if (res.ok) {
+        const data = await res.json();
+        setFleet(data.fleet || []);
+        setContent({ ...DEFAULT_CONTENT, ...(data.content || {}) });
+        setSettings((prev) => ({ ...prev, ...(data.settings || {}) }));
+        setMapsApiKeyConfigured(Boolean(data.mapsApiKeyConfigured));
+      }
+    } catch (err) {
+      console.error('Failed to load site data:', err);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshSite();
+  }, [refreshSite]);
+
+  const getWhatsAppUrl = useCallback(
+    (customText = 'Hello GMG TRANSPORT LLC, I would like to enquire about UAE container transportation.') => {
+      const digits = (settings.whatsapp_number || '971500000000').replace(/\D/g, '');
+      return `https://wa.me/${digits}?text=${encodeURIComponent(customText)}`;
+    },
+    [settings.whatsapp_number]
+  );
+
+  return (
+    <SiteContext.Provider
+      value={{ fleet, content, settings, mapsApiKeyConfigured, loading, refreshSite, getWhatsAppUrl }}
+    >
+      {children}
+    </SiteContext.Provider>
+  );
+}
+
+export function useSite() {
+  const ctx = useContext(SiteContext);
+  if (!ctx) throw new Error('useSite must be used inside SiteProvider');
+  return ctx;
+}

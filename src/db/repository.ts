@@ -1,0 +1,451 @@
+import { desc, eq, sql } from 'drizzle-orm';
+import { db } from './index.ts';
+import {
+  adminOtps,
+  auditLogs,
+  bookingAlerts,
+  bookings,
+  drivers,
+  enquiries,
+  expenses,
+  fleet,
+  invoices,
+  payments,
+  quotations,
+  settings,
+  siteContent,
+  trips,
+  users,
+} from './schema.ts';
+
+let seedPromise: Promise<void> | null = null;
+
+export async function ensureInitialSeed(): Promise<void> {
+  if (!seedPromise) {
+    seedPromise = (async () => {
+      try {
+        const existingFleet = await db.select({ id: fleet.id }).from(fleet).limit(1);
+        if (existingFleet.length === 0) {
+          await db.insert(fleet).values([
+            {
+              unitCode: 'GMG-UNIT-01',
+              title: '40ft Container Prime Mover & Skeletal Chassis',
+              truckType: '40ft Container Truck',
+              containerCapacity: '40ft / 20ft',
+              status: 'Available',
+              imageUrl: '/src/assets/images/fleet_container_chassis_1795545268962.jpg',
+              notes: 'Port-to-warehouse intermodal haulage unit',
+            },
+            {
+              unitCode: 'GMG-UNIT-02',
+              title: '40ft Container Prime Mover & Skeletal Chassis',
+              truckType: '40ft Container Truck',
+              containerCapacity: '40ft / 20ft',
+              status: 'Available',
+              imageUrl: '/src/assets/images/hero_dubai_container_truck_1795545269245.jpg',
+              notes: 'Jebel Ali & KIZAD corridor operations',
+            },
+            {
+              unitCode: 'GMG-UNIT-03',
+              title: '40ft Container Prime Mover & Skeletal Chassis',
+              truckType: '40ft Container Truck',
+              containerCapacity: '40ft / 20ft',
+              status: 'Available',
+              imageUrl: '/src/assets/images/fleet_container_chassis_1795545268962.jpg',
+              notes: 'Long-haul Emirates inter-city container unit',
+            },
+            {
+              unitCode: 'GMG-UNIT-04',
+              title: '20ft Container Transport Truck',
+              truckType: '20ft Container Truck',
+              containerCapacity: '20ft',
+              status: 'Available',
+              imageUrl: '/src/assets/images/service_port_jebel_ali_1795545267662.jpg',
+              notes: 'High-turnaround 20ft port & empty shifting unit',
+            },
+            {
+              unitCode: 'GMG-UNIT-05',
+              title: '20ft Container Transport Truck',
+              truckType: '20ft Container Truck',
+              containerCapacity: '20ft',
+              status: 'Available',
+              imageUrl: '/src/assets/images/service_port_jebel_ali_1795545267662.jpg',
+              notes: 'Dubai & Sharjah industrial park container unit',
+            },
+            {
+              unitCode: 'GMG-UNIT-06',
+              title: '20ft Container Transport Truck',
+              truckType: '20ft Container Truck',
+              containerCapacity: '20ft',
+              status: 'Available',
+              imageUrl: '/src/assets/images/fleet_container_chassis_1795545268962.jpg',
+              notes: 'Warehouse-to-warehouse 20ft dedicated unit',
+            },
+            {
+              unitCode: 'GMG-UNIT-07',
+              title: '40ft Flatbed Semi-Trailer Truck',
+              truckType: 'Flatbed Trailer',
+              containerCapacity: '20ft / 40ft / Open Cargo',
+              status: 'Available',
+              imageUrl: '/src/assets/images/service_flatbed_industrial_1795545269312.jpg',
+              notes: 'Steel, machinery & oversized commercial cargo',
+            },
+            {
+              unitCode: 'GMG-UNIT-08',
+              title: '40ft Flatbed Semi-Trailer Truck',
+              truckType: 'Flatbed Trailer',
+              containerCapacity: '20ft / 40ft / Open Cargo',
+              status: 'Available',
+              imageUrl: '/src/assets/images/service_flatbed_industrial_1795545269312.jpg',
+              notes: 'Industrial material & Mussafah corridor transport',
+            },
+            {
+              unitCode: 'GMG-UNIT-09',
+              title: 'Heavy Prime Mover & Multi-Axle Chassis',
+              truckType: '40ft Container Truck',
+              containerCapacity: '20ft / 40ft',
+              status: 'Available',
+              imageUrl: '/src/assets/images/about_warehouse_logistics_1795545270625.jpg',
+              notes: 'Heavy container & commercial freight unit',
+            },
+          ]);
+        }
+
+        const defaultSettings = [
+          { key: 'company_name', value: 'GMG TRANSPORT LLC' },
+          { key: 'established_year', value: '2022' },
+          { key: 'vat_enabled', value: 'true' },
+          { key: 'vat_rate_percent', value: '5' },
+          { key: 'currency', value: 'AED' },
+          { key: 'trn_number', value: 'Configure TRN in Settings' },
+          { key: 'invoice_prefix', value: 'GMG-INV' },
+          { key: 'quote_prefix', value: 'GMG-QT' },
+          { key: 'admin_notification_email', value: process.env.OWNER_EMAIL || 'karansinghgmtpt@gmail.com' },
+          { key: 'whatsapp_number', value: process.env.WHATSAPP_NUMBER || '971500000000' },
+          { key: 'office_location', value: 'Dubai, United Arab Emirates' },
+        ];
+        for (const item of defaultSettings) {
+          await db
+            .insert(settings)
+            .values(item)
+            .onConflictDoNothing({ target: settings.key });
+        }
+
+        const defaultContent = [
+          {
+            key: 'hero_headline',
+            title: 'Hero Headline',
+            value: 'MOVING DUBAI. CONNECTING BUSINESSES.',
+          },
+          {
+            key: 'hero_subtitle',
+            title: 'Hero Subtitle',
+            value: 'Your Reliable Transportation Partner Across the UAE.',
+          },
+          {
+            key: 'secondary_tagline',
+            title: 'Secondary Tagline',
+            value: 'YOUR TRUSTED LOGISTICS PARTNER.',
+          },
+          {
+            key: 'about_intro',
+            title: 'About Introduction',
+            value:
+              'Established in 2022 in the United Arab Emirates, GMG TRANSPORT LLC provides dependable container haulage, port-to-warehouse freight movement, and flatbed cargo transport across all seven Emirates.',
+          },
+          {
+            key: 'contact_phone',
+            title: 'Operations Phone',
+            value: '+971 50 000 0000',
+          },
+          {
+            key: 'contact_email',
+            title: 'Operations Email',
+            value: 'operations@gmgtransport.ae',
+          },
+          {
+            key: 'office_address',
+            title: 'Office Address',
+            value: 'Dubai, United Arab Emirates (Operations across Jebel Ali, KIZAD & Mussafah)',
+          },
+        ];
+        for (const item of defaultContent) {
+          await db
+            .insert(siteContent)
+            .values(item)
+            .onConflictDoNothing({ target: siteContent.key });
+        }
+      } catch (err) {
+        console.error('Seed check error:', err);
+        seedPromise = null;
+      }
+    })();
+  }
+  return seedPromise;
+}
+
+function wrapDbError(message: string, error: unknown): never {
+  console.error(message, error);
+  throw new Error(message, { cause: error });
+}
+
+export async function getUserById(id: number) {
+  try {
+    const rows = await db.select().from(users).where(eq(users.id, id)).limit(1);
+    return rows[0] || null;
+  } catch (error) {
+    wrapDbError('Failed to retrieve user profile.', error);
+  }
+}
+
+export async function getUserByEmail(email: string) {
+  try {
+    const rows = await db
+      .select()
+      .from(users)
+      .where(eq(users.email, email.toLowerCase()))
+      .limit(1);
+    return rows[0] || null;
+  } catch (error) {
+    wrapDbError('Failed to look up account.', error);
+  }
+}
+
+export async function upsertFirebaseUser(params: {
+  uid: string;
+  email: string;
+  name: string;
+  defaultRole: 'admin' | 'driver' | 'customer';
+}) {
+  try {
+    const emailLower = params.email.toLowerCase();
+    const existingByEmail = await db
+      .select()
+      .from(users)
+      .where(eq(users.email, emailLower))
+      .limit(1);
+
+    if (existingByEmail[0]) {
+      const updated = await db
+        .update(users)
+        .set({
+          uid: params.uid,
+          name: existingByEmail[0].name || params.name,
+          role:
+            params.defaultRole === 'admin'
+              ? 'admin'
+              : existingByEmail[0].role,
+        })
+        .where(eq(users.id, existingByEmail[0].id))
+        .returning();
+      return updated[0];
+    }
+
+    const inserted = await db
+      .insert(users)
+      .values({
+        uid: params.uid,
+        email: emailLower,
+        name: params.name,
+        role: params.defaultRole,
+      })
+      .onConflictDoUpdate({
+        target: users.uid,
+        set: { email: emailLower, name: params.name },
+      })
+      .returning();
+    return inserted[0];
+  } catch (error) {
+    wrapDbError('Failed to synchronize user account.', error);
+  }
+}
+
+export async function hasAnyClaimedAdmin(): Promise<boolean> {
+  try {
+    const rows = await db
+      .select({ id: users.id, passwordHash: users.passwordHash })
+      .from(users)
+      .where(eq(users.role, 'admin'));
+    return rows.some((r) => Boolean(r.passwordHash));
+  } catch (error) {
+    wrapDbError('Failed to check admin setup state.', error);
+  }
+}
+
+export async function logAudit(params: {
+  actorEmail: string;
+  actorRole: string;
+  action: string;
+  entityType: string;
+  entityId?: string;
+  details?: string;
+  ipAddress?: string;
+}) {
+  try {
+    await db.insert(auditLogs).values(params);
+  } catch (error) {
+    console.error('Audit log error:', error);
+  }
+}
+
+export async function getPublicSiteData() {
+  try {
+    await ensureInitialSeed();
+    const [fleetRows, contentRows, settingRows] = await Promise.all([
+      db.select().from(fleet).orderBy(fleet.id),
+      db.select().from(siteContent),
+      db.select().from(settings),
+    ]);
+
+    const contentMap: Record<string, string> = {};
+    for (const row of contentRows) contentMap[row.key] = row.value;
+
+    const publicSettingsKeys = new Set([
+      'company_name',
+      'established_year',
+      'vat_enabled',
+      'vat_rate_percent',
+      'currency',
+      'whatsapp_number',
+      'office_location',
+    ]);
+    const settingsMap: Record<string, string> = {};
+    for (const row of settingRows) {
+      if (publicSettingsKeys.has(row.key)) {
+        settingsMap[row.key] = row.value;
+      }
+    }
+
+    return {
+      fleet: fleetRows,
+      content: contentMap,
+      settings: settingsMap,
+    };
+  } catch (error) {
+    wrapDbError('Failed to load site data.', error);
+  }
+}
+
+export async function getSettingValue(key: string, fallback = ''): Promise<string> {
+  try {
+    const rows = await db.select().from(settings).where(eq(settings.key, key)).limit(1);
+    return rows[0]?.value ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export async function createAdminOtp(email: string, otpHash: string, expiresAt: Date) {
+  try {
+    await db.insert(adminOtps).values({
+      email: email.toLowerCase(),
+      otpHash,
+      expiresAt,
+    });
+  } catch (error) {
+    wrapDbError('Failed to store OTP challenge.', error);
+  }
+}
+
+export async function getLatestActiveOtp(email: string) {
+  try {
+    const rows = await db
+      .select()
+      .from(adminOtps)
+      .where(eq(adminOtps.email, email.toLowerCase()))
+      .orderBy(desc(adminOtps.createdAt))
+      .limit(1);
+    return rows[0] || null;
+  } catch (error) {
+    wrapDbError('Failed to verify OTP challenge.', error);
+  }
+}
+
+export async function incrementOtpAttempt(id: number) {
+  try {
+    await db
+      .update(adminOtps)
+      .set({ attempts: sql`${adminOtps.attempts} + 1` })
+      .where(eq(adminOtps.id, id));
+  } catch (error) {
+    wrapDbError('Failed to update OTP attempts.', error);
+  }
+}
+
+export async function markOtpUsed(id: number) {
+  try {
+    await db.update(adminOtps).set({ used: true }).where(eq(adminOtps.id, id));
+  } catch (error) {
+    wrapDbError('Failed to finalize OTP verification.', error);
+  }
+}
+
+export async function getAdminOverviewStats() {
+  try {
+    await ensureInitialSeed();
+    const [allBookings, allTrips, allFleet, allUsers, allInvoices, allExpenses] =
+      await Promise.all([
+        db.select().from(bookings),
+        db.select().from(trips),
+        db.select().from(fleet),
+        db.select().from(users),
+        db.select().from(invoices),
+        db.select().from(expenses),
+      ]);
+
+    const now = new Date();
+    const currentMonthPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+
+    const totalBookings = allBookings.length;
+    const pendingBookings = allBookings.filter((b) => b.status === 'Pending Review').length;
+    const activeTrips = allTrips.filter((t) => t.status !== 'Delivered').length;
+    const completedTrips = allTrips.filter((t) => t.status === 'Delivered').length;
+    const totalCustomers = allUsers.filter((u) => u.role === 'customer').length;
+
+    const monthlyRevenue = allInvoices
+      .filter((inv) => inv.createdAt.toISOString().startsWith(currentMonthPrefix))
+      .reduce((sum, inv) => sum + inv.paidAmountAed, 0);
+
+    const totalRevenue = allInvoices.reduce((sum, inv) => sum + inv.paidAmountAed, 0);
+    const outstandingPayments = allInvoices
+      .filter((inv) => inv.status !== 'Paid')
+      .reduce((sum, inv) => sum + Math.max(0, inv.totalAmountAed - inv.paidAmountAed), 0);
+
+    const totalExpenses = allExpenses.reduce((sum, exp) => sum + exp.amountAed, 0);
+    const availableFleet = allFleet.filter((f) => f.status === 'Available').length;
+
+    return {
+      totalBookings,
+      pendingBookings,
+      activeTrips,
+      completedTrips,
+      totalCustomers,
+      monthlyRevenue,
+      totalRevenue,
+      outstandingPayments,
+      totalExpenses,
+      availableFleet,
+      totalFleet: allFleet.length,
+    };
+  } catch (error) {
+    wrapDbError('Failed to compute dashboard metrics.', error);
+  }
+}
+
+export {
+  db,
+  users,
+  fleet,
+  drivers,
+  bookings,
+  trips,
+  quotations,
+  invoices,
+  payments,
+  expenses,
+  enquiries,
+  siteContent,
+  settings,
+  auditLogs,
+  bookingAlerts,
+};

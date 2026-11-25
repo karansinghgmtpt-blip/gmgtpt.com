@@ -1,0 +1,8 @@
+{
+  "name": "GMG TRANSPORT LLC – UAE Container & Freight Logistics",
+  "description": "Reliable 20ft & 40ft container transportation, port-to-warehouse haulage, and flatbed logistics across Dubai, Jebel Ali, Abu Dhabi, and all Emirates.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
