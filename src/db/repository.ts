@@ -1,15 +1,19 @@
-import { desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, ne, sql } from 'drizzle-orm';
+import crypto from 'crypto';
 import { db } from './index.ts';
+import { hashPassword } from '../lib/security.ts';
 import {
   adminOtps,
   auditLogs,
   bookingAlerts,
   bookings,
   drivers,
+  driversProfile,
   enquiries,
   expenses,
   fleet,
   invoices,
+  passwordResets,
   payments,
   quotations,
   settings,
@@ -175,6 +179,36 @@ export async function ensureInitialSeed(): Promise<void> {
             .values(item)
             .onConflictDoNothing({ target: siteContent.key });
         }
+
+        // Seed default admin account if ADMIN_PASSWORD or ADMIN_PASSCODE is provided in env
+        const adminPass = process.env.ADMIN_PASSWORD || process.env.ADMIN_PASSCODE;
+        const adminEmail = (
+          process.env.ADMIN_EMAIL ||
+          process.env.OWNER_EMAIL ||
+          'karansinghgmtpt@gmail.com'
+        )
+          .trim()
+          .toLowerCase();
+        if (adminPass && adminEmail) {
+          const existingAdmin = await db
+            .select({ id: users.id })
+            .from(users)
+            .where(eq(users.email, adminEmail))
+            .limit(1);
+          if (existingAdmin.length === 0) {
+            const passwordHash = await hashPassword(adminPass);
+            await db.insert(users).values({
+              uid: `adm-${crypto.randomUUID()}`,
+              email: adminEmail,
+              name: process.env.ADMIN_NAME || 'GMG Operations Admin',
+              role: 'admin',
+              status: 'active',
+              isActive: true,
+              otpEnabled: false,
+              passwordHash,
+            });
+          }
+        }
       } catch (err) {
         console.error('Seed check error:', err);
         seedPromise = null;
@@ -195,6 +229,23 @@ export async function getUserById(id: number) {
     return rows[0] || null;
   } catch (error) {
     wrapDbError('Failed to retrieve user profile.', error);
+  }
+}
+
+export async function getUserByPhone(phone: string, excludeUserId?: number) {
+  try {
+    const cleaned = phone.trim();
+    if (!cleaned) return null;
+    const rows = excludeUserId
+      ? await db
+          .select()
+          .from(users)
+          .where(and(eq(users.phone, cleaned), ne(users.id, excludeUserId)))
+          .limit(1)
+      : await db.select().from(users).where(eq(users.phone, cleaned)).limit(1);
+    return rows[0] || null;
+  } catch (error) {
+    wrapDbError('Failed to look up phone number.', error);
   }
 }
 
@@ -337,11 +388,15 @@ export async function getSettingValue(key: string, fallback = ''): Promise<strin
 
 export async function createAdminOtp(email: string, otpHash: string, expiresAt: Date) {
   try {
-    await db.insert(adminOtps).values({
-      email: email.toLowerCase(),
-      otpHash,
-      expiresAt,
-    });
+    const [created] = await db
+      .insert(adminOtps)
+      .values({
+        email: email.toLowerCase(),
+        otpHash,
+        expiresAt,
+      })
+      .returning();
+    return created;
   } catch (error) {
     wrapDbError('Failed to store OTP challenge.', error);
   }
@@ -437,6 +492,8 @@ export {
   users,
   fleet,
   drivers,
+  driversProfile,
+  passwordResets,
   bookings,
   trips,
   quotations,

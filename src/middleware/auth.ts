@@ -1,6 +1,13 @@
 import type { Request, Response, NextFunction } from 'express';
 import { adminAuth } from '../lib/firebase-admin.ts';
-import { verifySessionToken } from '../lib/security.ts';
+import {
+  SESSION_COOKIE_NAME,
+  parseCookies,
+  passwordVersionTag,
+  verifyCsrfForCookieAuth,
+  verifySessionToken,
+} from '../lib/security.ts';
+import { recordSecurityEvent } from '../lib/securityMonitor.ts';
 import { upsertFirebaseUser, getUserById } from '../db/repository.ts';
 
 export interface AuthUser {
@@ -9,6 +16,7 @@ export interface AuthUser {
   email: string;
   name: string;
   role: 'admin' | 'driver' | 'customer';
+  status: 'active' | 'pending' | 'blocked';
   otpVerified?: boolean;
 }
 
@@ -16,21 +24,29 @@ export interface AuthRequest extends Request {
   user?: AuthUser;
 }
 
-const INITIAL_OWNER_EMAIL = (process.env.OWNER_EMAIL || 'karansinghgmtpt@gmail.com').toLowerCase();
+const INITIAL_OWNER_EMAIL = (
+  process.env.ADMIN_EMAIL ||
+  process.env.OWNER_EMAIL ||
+  'karansinghgmtpt@gmail.com'
+).toLowerCase();
 
 async function resolveUserFromToken(token: string): Promise<AuthUser | null> {
-  // 1. Check server-signed session token (drivers, customers, or OTP-verified admins)
+  // 1. Check server-signed session token (drivers, customers, or admins)
   if (token.startsWith('gmg.')) {
     const payload = verifySessionToken(token);
     if (!payload) return null;
     const dbUser = await getUserById(payload.userId);
-    if (!dbUser || !dbUser.isActive) return null;
+    if (!dbUser || !dbUser.isActive || dbUser.status !== 'active') return null;
+    if (payload.pv && payload.pv !== passwordVersionTag(dbUser.passwordHash)) {
+      return null;
+    }
     return {
       id: dbUser.id,
       uid: dbUser.uid,
       email: dbUser.email,
       name: dbUser.name,
       role: dbUser.role as AuthUser['role'],
+      status: dbUser.status as AuthUser['status'],
       otpVerified: payload.otpVerified,
     };
   }
@@ -48,7 +64,7 @@ async function resolveUserFromToken(token: string): Promise<AuthUser | null> {
     defaultRole: isOwnerEmail ? 'admin' : 'customer',
   });
 
-  if (!dbUser.isActive) return null;
+  if (!dbUser.isActive || dbUser.status !== 'active') return null;
 
   return {
     id: dbUser.id,
@@ -56,17 +72,43 @@ async function resolveUserFromToken(token: string): Promise<AuthUser | null> {
     email: dbUser.email,
     name: dbUser.name,
     role: dbUser.role as AuthUser['role'],
+    status: dbUser.status as AuthUser['status'],
     otpVerified: true,
   };
 }
 
-export const requireAuth = async (req: AuthRequest, res: Response, next: NextFunction) => {
+export function extractToken(req: Request): { token: string | null; viaCookie: boolean } {
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({ error: 'Unauthorized: Missing authentication token' });
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const t = authHeader.slice('Bearer '.length).trim();
+    if (t) return { token: t, viaCookie: false };
+  }
+  const cookies = parseCookies(req.headers.cookie);
+  const cookieToken = cookies[SESSION_COOKIE_NAME];
+  if (cookieToken) {
+    return { token: cookieToken, viaCookie: true };
+  }
+  return { token: null, viaCookie: false };
+}
+
+export const requireAuth = async (req: AuthRequest, res: Response, next: NextFunction) => {
+  const { token, viaCookie } = extractToken(req);
+  if (!token) {
+    return res.status(401).json({ error: 'Unauthorized: Missing authentication session' });
+  }
+  if (viaCookie && !verifyCsrfForCookieAuth(req)) {
+    void recordSecurityEvent({
+      severity: 'high',
+      category: 'UNAUTHORIZED_ACCESS',
+      action: 'CSRF_CHECK_FAILED',
+      entityType: 'http',
+      entityId: req.originalUrl,
+      details: `${req.method} rejected by cookie CSRF protection`,
+      ipAddress: req.ip,
+    });
+    return res.status(403).json({ error: 'Forbidden: Cross-site request check failed' });
   }
 
-  const token = authHeader.slice('Bearer '.length).trim();
   try {
     const user = await resolveUserFromToken(token);
     if (!user) {
@@ -81,9 +123,8 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
 };
 
 export const optionalAuth = async (req: AuthRequest, _res: Response, next: NextFunction) => {
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    const token = authHeader.slice('Bearer '.length).trim();
+  const { token, viaCookie } = extractToken(req);
+  if (token && (!viaCookie || verifyCsrfForCookieAuth(req))) {
     try {
       const user = await resolveUserFromToken(token);
       if (user) req.user = user;
@@ -100,7 +141,18 @@ export const requireRole = (...roles: Array<'admin' | 'driver' | 'customer'>) =>
       return res.status(401).json({ error: 'Unauthorized' });
     }
     if (!roles.includes(req.user.role)) {
-      return res.status(403).json({ error: 'Forbidden: Insufficient permissions' });
+      void recordSecurityEvent({
+        severity: roles.includes('admin') ? 'high' : 'medium',
+        category: 'UNAUTHORIZED_ACCESS',
+        action: 'FORBIDDEN_PORTAL_ACCESS',
+        actorEmail: req.user.email,
+        actorRole: req.user.role,
+        entityType: 'route',
+        entityId: req.originalUrl,
+        details: `Role ${req.user.role} attempted ${req.method} requiring [${roles.join(', ')}]`,
+        ipAddress: req.ip,
+      });
+      return res.status(403).json({ error: 'Forbidden: Insufficient permissions for this portal' });
     }
     next();
   };

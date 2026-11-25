@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../lib/firebase';
+import { safeParseJson } from '../lib/http';
 import type { AuthUser } from '../types';
 
 interface AuthContextValue {
@@ -9,6 +10,8 @@ interface AuthContextValue {
   loading: boolean;
   signInWithGoogle: () => Promise<AuthUser>;
   setSession: (token: string, user: AuthUser) => void;
+  updateUserState: (user: AuthUser) => void;
+  refreshUser: () => Promise<AuthUser | null>;
   logout: () => Promise<void>;
   apiFetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 }
@@ -21,37 +24,61 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let active = true;
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
-      if (fbUser) {
-        try {
+      try {
+        if (fbUser) {
           const idToken = await fbUser.getIdToken();
           const res = await fetch('/api/auth/me', {
-            headers: { Authorization: `Bearer ${idToken}` },
+            credentials: 'include',
+            headers: {
+              Authorization: `Bearer ${idToken}`,
+              'X-Requested-With': 'XMLHttpRequest',
+            },
           });
-          if (res.ok) {
-            const data = await res.json();
+          if (res.ok && active) {
+            const data = await safeParseJson(res);
             setToken(idToken);
             setUser(data.user);
           }
-        } catch (err) {
-          console.error('Auth sync failed:', err);
+        } else {
+          // Restore HttpOnly cookie session on page reload
+          const res = await fetch('/api/auth/me', {
+            credentials: 'include',
+            headers: { 'X-Requested-With': 'XMLHttpRequest' },
+          });
+          if (res.ok && active) {
+            const data = await safeParseJson(res);
+            setUser(data.user);
+          }
         }
+      } catch (err) {
+        console.error('Auth sync failed:', err);
+      } finally {
+        if (active) setLoading(false);
       }
-      setLoading(false);
     });
-    return () => unsub();
+    return () => {
+      active = false;
+      unsub();
+    };
   }, []);
 
   const signInWithGoogle = useCallback(async () => {
     const cred = await signInWithPopup(auth, googleAuthProvider);
     const idToken = await cred.user.getIdToken();
     const res = await fetch('/api/auth/me', {
-      headers: { Authorization: `Bearer ${idToken}` },
+      credentials: 'include',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'X-Requested-With': 'XMLHttpRequest',
+      },
     });
     if (!res.ok) {
-      throw new Error('Unable to verify Google account with server.');
+      const errData = await safeParseJson(res).catch((e) => ({ error: e.message }));
+      throw new Error(errData?.error || 'Unable to verify Google account with server.');
     }
-    const data = await res.json();
+    const data = await safeParseJson(res);
     setToken(idToken);
     setUser(data.user);
     return data.user as AuthUser;
@@ -62,7 +89,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(newUser);
   }, []);
 
+  const updateUserState = useCallback((nextUser: AuthUser) => {
+    setUser(nextUser);
+  }, []);
+
   const logout = useCallback(async () => {
+    try {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+      });
+    } catch {
+      // Ignore network errors on logout
+    }
     try {
       await signOut(auth);
     } catch {
@@ -75,6 +115,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const apiFetch = useCallback(
     async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const headers = new Headers(init.headers || {});
+      headers.set('X-Requested-With', 'XMLHttpRequest');
       let activeToken = token;
       if (auth.currentUser && (!activeToken || !activeToken.startsWith('gmg.'))) {
         activeToken = await auth.currentUser.getIdToken();
@@ -83,14 +124,39 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (activeToken) {
         headers.set('Authorization', `Bearer ${activeToken}`);
       }
-      return fetch(input, { ...init, headers });
+      const res = await fetch(input, { ...init, credentials: 'include', headers });
+      if (res.status === 502 || res.status === 503 || res.status === 504) {
+        await new Promise((resolve) => window.setTimeout(resolve, 900));
+        return fetch(input, { ...init, credentials: 'include', headers });
+      }
+      return res;
     },
     [token]
   );
 
+  const refreshUser = useCallback(async () => {
+    const res = await apiFetch('/api/auth/me');
+    if (res.ok) {
+      const data = await safeParseJson(res);
+      setUser(data.user);
+      return data.user as AuthUser;
+    }
+    return null;
+  }, [apiFetch]);
+
   return (
     <AuthContext.Provider
-      value={{ user, token, loading, signInWithGoogle, setSession, logout, apiFetch }}
+      value={{
+        user,
+        token,
+        loading,
+        signInWithGoogle,
+        setSession,
+        updateUserState,
+        refreshUser,
+        logout,
+        apiFetch,
+      }}
     >
       {children}
     </AuthContext.Provider>

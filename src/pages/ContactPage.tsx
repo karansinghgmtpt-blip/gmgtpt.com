@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { CheckCircle2, Mail, MapPin, MessageCircle, Phone, Send } from 'lucide-react';
 import { useSite } from '../context/SiteContext';
+import { fetchJsonWithRetry } from '../lib/http';
 import { UAEHubsMap } from '../components/UAEHubsMap';
 
 export function ContactPage() {
@@ -19,7 +20,7 @@ export function ContactPage() {
     setError(null);
     setSubmitting(true);
     try {
-      const res = await fetch('/api/enquiries', {
+      const { res, data } = await fetchJsonWithRetry('/api/enquiries', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -31,7 +32,6 @@ export function ContactPage() {
           message,
         }),
       });
-      const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Unable to send message.');
       setSubmitted(true);
     } catch (err: any) {

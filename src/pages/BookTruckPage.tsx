@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { CheckCircle2, FileUp, Truck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { safeParseJson } from '../lib/http';
 import { MapsRoutePicker, type RouteSelection } from '../components/MapsRoutePicker';
 import { TrackMyBooking } from '../components/TrackMyBooking';
 
@@ -68,7 +69,7 @@ export function BookTruckPage() {
         method: 'POST',
         body: formData,
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Booking submission failed.');
       setConfirmedRef(data.booking.bookingRef);
     } catch (err: any) {

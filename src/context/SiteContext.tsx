@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { fetchJsonWithRetry } from '../lib/http';
 import type { FleetUnit } from '../types';
 
 interface SiteContextValue {
@@ -37,9 +38,8 @@ export function SiteProvider({ children }: { children: React.ReactNode }) {
 
   const refreshSite = useCallback(async () => {
     try {
-      const res = await fetch('/api/site');
+      const { res, data } = await fetchJsonWithRetry('/api/site');
       if (res.ok) {
-        const data = await res.json();
         setFleet(data.fleet || []);
         setContent({ ...DEFAULT_CONTENT, ...(data.content || {}) });
         setSettings((prev) => ({ ...prev, ...(data.settings || {}) }));

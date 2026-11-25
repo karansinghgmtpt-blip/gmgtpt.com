@@ -5,7 +5,7 @@ import dotenv from 'dotenv';
 import express from 'express';
 import multer from 'multer';
 import { createServer as createViteServer } from 'vite';
-import { and, desc, eq, or } from 'drizzle-orm';
+import { and, desc, eq, ne, or } from 'drizzle-orm';
 
 dotenv.config();
 
@@ -16,6 +16,7 @@ import {
   createAdminOtp,
   db,
   drivers,
+  driversProfile,
   enquiries,
   ensureInitialSeed,
   expenses,
@@ -25,11 +26,14 @@ import {
   getPublicSiteData,
   getSettingValue,
   getUserByEmail,
+  getUserById,
+  getUserByPhone,
   hasAnyClaimedAdmin,
   incrementOtpAttempt,
   invoices,
   logAudit,
   markOtpUsed,
+  passwordResets,
   payments,
   quotations,
   settings,
@@ -38,28 +42,70 @@ import {
   users,
 } from './src/db/repository.ts';
 import {
+  apiRateLimiter,
+  checkAccountLockout,
+  checkResendCooldown,
   cleanString,
+  clearSessionCookie,
+  constantTimeEqualStrings,
+  decryptBackupPayload,
+  defaultTtlForRole,
+  encryptBackupPayload,
   hashOtp,
   hashPassword,
+  hashResetToken,
+  inspectUploadedFileOnDisk,
+  isSafeImageOrAssetUrl,
+  isStrongPassword,
   isValidEmail,
   loginRateLimiter,
+  markResendCooldown,
+  passwordVersionTag,
+  publicWriteRateLimiter,
+  recordFailedLoginAttempt,
   resetLoginRateLimit,
   resolveSafeUploadPath,
+  revokeSessionToken,
+  setSessionCookie,
+  sha256Hex,
+  signActionChallengeToken,
   signSessionToken,
   trackRateLimiter,
+  verifyActionChallengeToken,
   verifyPassword,
 } from './src/lib/security.ts';
 import {
+  getSecurityMonitoringSnapshot,
+  initFileIntegrityBaseline,
+  recordSecurityEvent,
+} from './src/lib/securityMonitor.ts';
+import {
+  getSmtpDetailedIssue,
+  getSmtpDiagnosticSnapshot,
+  getSmtpValidationIssue,
   isSmtpConfigured,
+  logAuthSmtpPreflight,
   sendAdminOtpEmail,
   sendBookingAlertSubscribedEmail,
   sendBookingEmails,
   sendBookingStatusUpdateEmail,
+  sendCustomerWelcomeEmail,
   sendDriverAssignmentEmail,
+  sendDriverRegistrationPendingEmail,
+  sendDriverStatusEmail,
   sendEnquiryNotification,
+  sendPasswordResetEmail,
   sendTripCompletedEmail,
+  setSmtpAuditLogger,
+  verifySmtpConnection,
 } from './src/lib/mailer.ts';
-import { AuthRequest, optionalAuth, requireAuth, requireRole } from './src/middleware/auth.ts';
+import {
+  AuthRequest,
+  extractToken,
+  optionalAuth,
+  requireAuth,
+  requireRole,
+} from './src/middleware/auth.ts';
 
 const PORT = 3000;
 const UPLOAD_ROOT = path.resolve(process.cwd(), 'uploads');
@@ -181,12 +227,116 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
+  initFileIntegrityBaseline();
+  setSmtpAuditLogger(async (params) => {
+    await logAudit(params);
+  });
 
-  app.use((_req, res, next) => {
+  // Security Headers (CSP, HSTS, MIME-sniffing, Permissions-Policy, Referrer-Policy)
+  // Note: frame-ancestors allows AI Studio preview parent frames while blocking arbitrary third-party clickjacking.
+  app.use((req, res, next) => {
+    const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+    if (isHttps) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(self)');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader(
+      'Content-Security-Policy',
+      [
+        "default-src 'self'",
+        "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://maps.googleapis.com https://apis.google.com",
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src 'self' data: https://fonts.gstatic.com",
+        "img-src 'self' data: blob: https://maps.gstatic.com https://maps.googleapis.com https://lh3.googleusercontent.com",
+        "connect-src 'self' ws: wss: https://maps.googleapis.com https://routes.googleapis.com https://places.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.googleapis.com https://*.firebaseio.com",
+        "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "form-action 'self'",
+        "frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.googleusercontent.com",
+      ].join('; ')
+    );
     next();
   });
+
+  // Strict CORS origin validation (reject untrusted cross-origin API requests)
+  app.use('/api', (req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin) {
+      const hostHeader = ((req.headers['x-forwarded-host'] || req.headers.host || '') as string)
+        .split(',')[0]
+        .trim()
+        .toLowerCase();
+      let allowed = false;
+      try {
+        const parsedOrigin = new URL(origin);
+        const appUrl = (process.env.APP_URL || '').trim();
+        const appHost = appUrl && /^https?:\/\//i.test(appUrl) ? new URL(appUrl).host.toLowerCase() : '';
+        const originHost = parsedOrigin.host.toLowerCase();
+        if (originHost === hostHeader || (appHost && originHost === appHost)) {
+          allowed = true;
+        }
+      } catch {
+        allowed = false;
+      }
+
+      if (!allowed) {
+        void recordSecurityEvent({
+          severity: 'medium',
+          category: 'UNAUTHORIZED_ACCESS',
+          action: 'CORS_ORIGIN_BLOCKED',
+          entityType: 'http',
+          entityId: req.originalUrl,
+          details: `Untrusted Origin rejected`,
+          ipAddress: req.ip,
+        });
+        return res.status(403).json({ error: 'Forbidden: Cross-origin request denied.' });
+      }
+
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    }
+
+    if (req.method === 'OPTIONS') {
+      return res.status(204).end();
+    }
+    next();
+  });
+
+  // Suspicious path-traversal / null-byte probe blocker + global API flood rate limiter
+  app.use('/api', (req, res, next) => {
+    const rawUrl = req.originalUrl || '';
+    let decodedPath = '';
+    try {
+      decodedPath = decodeURIComponent(rawUrl.split('?')[0] || '');
+    } catch {
+      return res.status(400).json({ error: 'Invalid request path.' });
+    }
+    if (
+      rawUrl.includes('\0') ||
+      /%00/i.test(rawUrl) ||
+      /(^|[\\/])\.\.([\\/]|$)/.test(decodedPath)
+    ) {
+      void recordSecurityEvent({
+        severity: 'high',
+        category: 'SUSPICIOUS_REQUEST',
+        action: 'PATH_PROBE_BLOCKED',
+        entityType: 'http',
+        entityId: rawUrl.slice(0, 120),
+        details: 'Blocked directory traversal or null-byte probe',
+        ipAddress: req.ip,
+      });
+      return res.status(400).json({ error: 'Invalid request path.' });
+    }
+    next();
+  }, apiRateLimiter);
 
   app.use(express.json({ limit: '2mb' }));
   app.use(express.urlencoded({ extended: true, limit: '2mb' }));
@@ -215,6 +365,7 @@ async function startServer() {
   // Public booking submission (defaults strictly to 'Pending Review')
   app.post(
     '/api/bookings',
+    publicWriteRateLimiter,
     optionalAuth,
     (req, res, next) => {
       bookingUpload.single('document')(req, res, (err) => {
@@ -225,8 +376,37 @@ async function startServer() {
       });
     },
     async (req: AuthRequest, res) => {
+      const cleanupUploadedFile = () => {
+        if (req.file?.path && fs.existsSync(req.file.path)) {
+          try {
+            fs.unlinkSync(req.file.path);
+          } catch {
+            // Ignore cleanup failure
+          }
+        }
+      };
+
       try {
         await ensureInitialSeed();
+        if (req.file) {
+          const inspection = inspectUploadedFileOnDisk(req.file.path, req.file.originalname, true);
+          if (!inspection.safe) {
+            cleanupUploadedFile();
+            await recordSecurityEvent({
+              severity: 'high',
+              category: 'MALICIOUS_UPLOAD',
+              action: 'BOOKING_UPLOAD_BLOCKED',
+              actorEmail: req.user?.email || cleanString(req.body?.email, 160) || 'guest',
+              actorRole: req.user?.role || 'guest',
+              entityType: 'upload',
+              entityId: req.file.originalname.slice(0, 80),
+              details: inspection.reason || 'File failed security inspection',
+              ipAddress: req.ip,
+            });
+            return res.status(400).json({ error: inspection.reason || 'Uploaded file failed security verification.' });
+          }
+        }
+
         const customerName = cleanString(req.body.customerName, 120);
         const companyName = cleanString(req.body.companyName, 160);
         const email = cleanString(req.body.email, 160).toLowerCase();
@@ -249,6 +429,7 @@ async function startServer() {
           !truckType ||
           !loadingDate
         ) {
+          cleanupUploadedFile();
           return res.status(400).json({
             error: 'Please complete all required booking fields with a valid email address.',
           });
@@ -390,7 +571,7 @@ async function startServer() {
   });
 
   // Subscribe to automatic SMTP email status updates while tracking a booking
-  app.post('/api/bookings/track/alerts', trackRateLimiter, async (req, res) => {
+  app.post('/api/bookings/track/alerts', trackRateLimiter, publicWriteRateLimiter, async (req, res) => {
     try {
       const ref = cleanString(req.body.bookingRef, 40).toUpperCase();
       const email = cleanString(req.body.email, 160).toLowerCase();
@@ -576,7 +757,7 @@ async function startServer() {
   });
 
   // Public quote request & contact enquiry
-  app.post('/api/enquiries', async (req, res) => {
+  app.post('/api/enquiries', publicWriteRateLimiter, async (req, res) => {
     try {
       await ensureInitialSeed();
       const enquiryType =
@@ -642,11 +823,16 @@ async function startServer() {
   app.get('/api/auth/setup-status', async (_req, res) => {
     try {
       await ensureInitialSeed();
-      const envPasscodeConfigured = Boolean(process.env.ADMIN_PASSCODE);
+      const envPasscodeConfigured = Boolean(
+        process.env.ADMIN_PASSCODE || process.env.ADMIN_PASSWORD
+      );
       const claimed = await hasAnyClaimedAdmin();
+      const smtpIssueDetail = getSmtpDetailedIssue();
       res.json({
         needsAdminClaim: !envPasscodeConfigured && !claimed,
         smtpConfigured: isSmtpConfigured(),
+        smtpIssue: getSmtpValidationIssue(),
+        smtpCategory: smtpIssueDetail?.category ?? 'none',
       });
     } catch (error) {
       console.error('Setup status check failed:', error);
@@ -654,13 +840,13 @@ async function startServer() {
     }
   });
 
-  // First-run atomic owner/admin claim (locked once claimed or if ADMIN_PASSCODE is set)
+  // First-run atomic owner/admin claim (locked once claimed or if ADMIN_PASSCODE/ADMIN_PASSWORD is set)
   app.post('/api/auth/admin/claim', loginRateLimiter, async (req, res) => {
     try {
       await ensureInitialSeed();
-      if (process.env.ADMIN_PASSCODE) {
+      if (process.env.ADMIN_PASSCODE || process.env.ADMIN_PASSWORD) {
         return res.status(403).json({
-          error: 'Administrator passcode is managed via server environment configuration.',
+          error: 'Administrator credentials are managed via server environment configuration.',
         });
       }
       const alreadyClaimed = await hasAnyClaimedAdmin();
@@ -674,9 +860,10 @@ async function startServer() {
       const name = cleanString(req.body.name, 120) || 'Operations Owner';
       const password = typeof req.body.password === 'string' ? req.body.password : '';
 
-      if (!isValidEmail(email) || password.length < 8) {
+      if (!isValidEmail(email) || !isStrongPassword(password)) {
         return res.status(400).json({
-          error: 'Provide a valid owner email and a password of at least 8 characters.',
+          error:
+            'Provide a valid owner email and a strong password (min 8 chars with uppercase, lowercase, and a number).',
         });
       }
 
@@ -687,7 +874,7 @@ async function startServer() {
       if (existing) {
         const [updated] = await db
           .update(users)
-          .set({ role: 'admin', passwordHash, name, isActive: true })
+          .set({ role: 'admin', status: 'active', passwordHash, name, isActive: true })
           .where(eq(users.id, existing.id))
           .returning();
         adminUser = updated;
@@ -699,6 +886,8 @@ async function startServer() {
             email,
             name,
             role: 'admin',
+            status: 'active',
+            isActive: true,
             passwordHash,
             otpEnabled: true,
           })
@@ -714,7 +903,9 @@ async function startServer() {
         name: adminUser.name,
         role: 'admin',
         otpVerified: true,
+        pv: passwordVersionTag(adminUser.passwordHash),
       });
+      setSessionCookie(res, token, defaultTtlForRole('admin'));
 
       await logAudit({
         actorEmail: adminUser.email,
@@ -732,6 +923,7 @@ async function startServer() {
           email: adminUser.email,
           name: adminUser.name,
           role: adminUser.role,
+          status: adminUser.status,
         },
       });
     } catch (error) {
@@ -740,7 +932,7 @@ async function startServer() {
     }
   });
 
-  // Admin Login (Passcode/Password + Email OTP when SMTP is configured)
+  // Admin Login (Strict Admin role check + Password/Passcode + Email OTP when SMTP is configured)
   app.post('/api/auth/admin/login', loginRateLimiter, async (req, res) => {
     try {
       await ensureInitialSeed();
@@ -751,55 +943,140 @@ async function startServer() {
         return res.status(400).json({ error: 'Email and password are required.' });
       }
 
-      const envPasscode = process.env.ADMIN_PASSCODE;
-      const existingUser = await getUserByEmail(email);
+      const lockState = checkAccountLockout(email);
+      if (lockState.locked) {
+        res.setHeader('Retry-After', String(lockState.retryAfterSec));
+        return res.status(423).json({
+          error: `Administrator account temporarily locked due to repeated failed attempts. Try again in ${Math.ceil(
+            lockState.retryAfterSec / 60
+          )} minute(s).`,
+        });
+      }
 
+      const existingUser = await getUserByEmail(email);
+      if (existingUser && existingUser.role !== 'admin') {
+        await recordSecurityEvent({
+          severity: 'medium',
+          category: 'UNAUTHORIZED_ACCESS',
+          action: 'CROSS_PORTAL_ADMIN_LOGIN_BLOCKED',
+          actorEmail: email,
+          actorRole: existingUser.role,
+          ipAddress: req.ip,
+        });
+        return res.status(403).json({
+          error: 'Access denied: Only administrator accounts can sign in through the Admin Portal.',
+        });
+      }
+
+      const envPasscode = process.env.ADMIN_PASSCODE || process.env.ADMIN_PASSWORD;
       let authenticated = false;
       let adminUser = existingUser;
 
-      if (envPasscode) {
-        const expectedOwner = (process.env.OWNER_EMAIL || 'karansinghgmtpt@gmail.com').toLowerCase();
+      if (existingUser && existingUser.role === 'admin' && existingUser.passwordHash) {
+        authenticated = await verifyPassword(password, existingUser.passwordHash);
+      }
+
+      if (!authenticated && envPasscode) {
+        const expectedOwner = (
+          process.env.ADMIN_EMAIL ||
+          process.env.OWNER_EMAIL ||
+          'karansinghgmtpt@gmail.com'
+        ).toLowerCase();
         const isAllowedAdmin =
           email === expectedOwner || (existingUser && existingUser.role === 'admin');
-        if (isAllowedAdmin && password.length === envPasscode.length) {
-          authenticated = crypto.timingSafeEqual(
-            Buffer.from(password),
-            Buffer.from(envPasscode)
-          );
+        if (isAllowedAdmin && constantTimeEqualStrings(password, envPasscode)) {
+          authenticated = true;
         }
         if (authenticated && !adminUser) {
+          const passwordHash = await hashPassword(envPasscode);
           const [created] = await db
             .insert(users)
             .values({
               uid: `adm-${crypto.randomUUID()}`,
               email,
-              name: 'GMG Operations Owner',
+              name: process.env.ADMIN_NAME || 'GMG Operations Admin',
               role: 'admin',
+              status: 'active',
+              isActive: true,
+              otpEnabled: false,
+              passwordHash,
             })
             .returning();
           adminUser = created;
         }
-      } else if (existingUser && existingUser.role === 'admin' && existingUser.passwordHash) {
-        authenticated = await verifyPassword(password, existingUser.passwordHash);
       }
 
-      if (!authenticated || !adminUser || !adminUser.isActive) {
+      if (!authenticated || !adminUser) {
+        const lockInfo = recordFailedLoginAttempt(email);
+        await recordSecurityEvent({
+          severity: lockInfo.justLocked ? 'high' : 'medium',
+          category: lockInfo.justLocked ? 'ACCOUNT_LOCKED' : 'FAILED_LOGIN',
+          action: lockInfo.justLocked ? 'ADMIN_ACCOUNT_LOCKED' : 'ADMIN_LOGIN_FAILED',
+          actorEmail: email,
+          actorRole: 'admin',
+          details: `Failed attempts: ${lockInfo.failures}`,
+          ipAddress: req.ip,
+        });
         return res.status(401).json({ error: 'Invalid administrator credentials.' });
       }
 
-      // If SMTP is configured and OTP is enabled on admin account, issue Email OTP challenge
-      if (isSmtpConfigured() && adminUser.otpEnabled) {
-        const otpCode = String(crypto.randomInt(100000, 999999));
-        const otpHash = hashOtp(otpCode, adminUser.email);
-        const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
-        await createAdminOtp(adminUser.email, otpHash, expiresAt);
-        await sendAdminOtpEmail({ email: adminUser.email, otp: otpCode });
-
-        return res.json({
-          requiresOtp: true,
-          email: adminUser.email,
-          message: 'A 6-digit verification code has been sent to your administrator email.',
+      if (adminUser.status === 'blocked' || !adminUser.isActive) {
+        return res.status(403).json({
+          error: 'This administrator account has been disabled or blocked.',
         });
+      }
+
+      let authSmtpDiagnostic = null;
+      if (adminUser.otpEnabled) {
+        if (isSmtpConfigured()) {
+          const otpCode = String(crypto.randomInt(100000, 999999));
+          const otpHash = hashOtp(otpCode, adminUser.email);
+          const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+          const otpRecord = await createAdminOtp(adminUser.email, otpHash, expiresAt);
+          const mailResult = await sendAdminOtpEmail({
+            email: adminUser.email,
+            otp: otpCode,
+            flow: 'ADMIN_OTP',
+          });
+
+          if (!mailResult.sent) {
+            if (otpRecord?.id) {
+              await markOtpUsed(otpRecord.id);
+            }
+            await recordSecurityEvent({
+              severity: 'high',
+              category: 'ADMIN_GOVERNANCE',
+              action: 'ADMIN_OTP_DELIVERY_FAILED',
+              actorEmail: adminUser.email,
+              actorRole: 'admin',
+              details: `[${mailResult.category || 'unknown'}] ${mailResult.reason || 'SMTP delivery failed'}`,
+              ipAddress: req.ip,
+            });
+            return res.status(502).json({
+              error: `${mailResult.reason || 'Unable to send OTP email.'} Update SMTP_PASS in Secrets or sign in with Owner Google Sign-In.`,
+              emailDeliveryFailed: true,
+              smtpDiagnostic: mailResult.diagnostic || null,
+            });
+          }
+
+          markResendCooldown(`admin-otp:${adminUser.email}`, 60);
+          const otpChallengeToken = signActionChallengeToken(
+            { email: adminUser.email, role: 'admin', purpose: 'admin-otp-resend' },
+            600
+          );
+
+          return res.json({
+            requiresOtp: true,
+            email: adminUser.email,
+            otpChallengeToken,
+            cooldownSeconds: 60,
+            smtpDiagnostic: mailResult.diagnostic || null,
+            message: 'A 6-digit verification code has been sent to your administrator email.',
+          });
+        }
+
+        // Log preflight diagnostic when OTP is enabled on account but SMTP transport is invalid/unconfigured
+        authSmtpDiagnostic = logAuthSmtpPreflight('ADMIN_OTP_PREFLIGHT', adminUser.email);
       }
 
       resetLoginRateLimit(req);
@@ -810,7 +1087,9 @@ async function startServer() {
         name: adminUser.name,
         role: 'admin',
         otpVerified: true,
+        pv: passwordVersionTag(adminUser.passwordHash),
       });
+      setSessionCookie(res, token, defaultTtlForRole('admin'));
 
       await logAudit({
         actorEmail: adminUser.email,
@@ -822,16 +1101,75 @@ async function startServer() {
 
       res.json({
         token,
+        smtpDiagnostic: authSmtpDiagnostic,
         user: {
           id: adminUser.id,
           email: adminUser.email,
           name: adminUser.name,
+          phone: adminUser.phone,
           role: adminUser.role,
+          status: adminUser.status,
         },
       });
     } catch (error) {
       console.error('Admin login error:', error);
       res.status(500).json({ error: 'Authentication service error.' });
+    }
+  });
+
+  // Resend Admin Login Email OTP (Challenge-token authenticated + 60s server cooldown + SMTP diagnostics)
+  app.post('/api/auth/admin/resend-otp', loginRateLimiter, async (req, res) => {
+    try {
+      const otpChallengeToken = cleanString(req.body.otpChallengeToken, 800);
+      const challenge = verifyActionChallengeToken(otpChallengeToken, 'admin-otp-resend');
+      if (!challenge) {
+        return res.status(401).json({
+          error: 'OTP challenge expired. Please go back and sign in again to request a new code.',
+        });
+      }
+
+      const cooldown = checkResendCooldown(`admin-otp:${challenge.email}`, 60);
+      if (!cooldown.allowed) {
+        res.setHeader('Retry-After', String(cooldown.retryAfterSec));
+        return res.status(429).json({
+          error: `Please wait ${cooldown.retryAfterSec}s before requesting another verification code.`,
+          retryAfterSec: cooldown.retryAfterSec,
+        });
+      }
+
+      const adminUser = await getUserByEmail(challenge.email);
+      if (!adminUser || adminUser.role !== 'admin' || !adminUser.isActive || adminUser.status !== 'active') {
+        return res.status(403).json({ error: 'Administrator account unavailable.' });
+      }
+
+      const otpCode = String(crypto.randomInt(100000, 999999));
+      const otpHash = hashOtp(otpCode, adminUser.email);
+      const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+      const otpRecord = await createAdminOtp(adminUser.email, otpHash, expiresAt);
+      const mailResult = await sendAdminOtpEmail({
+        email: adminUser.email,
+        otp: otpCode,
+        flow: 'ADMIN_OTP_RESEND',
+      });
+
+      if (!mailResult.sent) {
+        if (otpRecord?.id) await markOtpUsed(otpRecord.id);
+        return res.status(502).json({
+          error: mailResult.reason || 'Unable to resend OTP email.',
+          smtpDiagnostic: mailResult.diagnostic || null,
+        });
+      }
+
+      markResendCooldown(`admin-otp:${adminUser.email}`, 60);
+      res.json({
+        sent: true,
+        cooldownSeconds: 60,
+        smtpDiagnostic: mailResult.diagnostic || null,
+        message: 'A new 6-digit verification code has been sent to your email.',
+      });
+    } catch (error) {
+      console.error('Admin OTP resend error:', error);
+      res.status(500).json({ error: 'Unable to resend verification code.' });
     }
   });
 
@@ -843,6 +1181,14 @@ async function startServer() {
 
       if (!isValidEmail(email) || !/^\d{6}$/.test(otp)) {
         return res.status(400).json({ error: 'Enter a valid email and 6-digit OTP code.' });
+      }
+
+      const lockState = checkAccountLockout(email);
+      if (lockState.locked) {
+        res.setHeader('Retry-After', String(lockState.retryAfterSec));
+        return res.status(423).json({
+          error: `Account temporarily locked. Try again in ${Math.ceil(lockState.retryAfterSec / 60)} minute(s).`,
+        });
       }
 
       const record = await getLatestActiveOtp(email);
@@ -862,12 +1208,26 @@ async function startServer() {
 
       if (!match) {
         await incrementOtpAttempt(record.id);
+        recordFailedLoginAttempt(email);
+        await recordSecurityEvent({
+          severity: 'medium',
+          category: 'FAILED_LOGIN',
+          action: 'ADMIN_OTP_FAILED',
+          actorEmail: email,
+          actorRole: 'admin',
+          ipAddress: req.ip,
+        });
         return res.status(401).json({ error: 'Incorrect verification code.' });
       }
 
       await markOtpUsed(record.id);
       const adminUser = await getUserByEmail(email);
-      if (!adminUser || adminUser.role !== 'admin' || !adminUser.isActive) {
+      if (
+        !adminUser ||
+        adminUser.role !== 'admin' ||
+        !adminUser.isActive ||
+        adminUser.status !== 'active'
+      ) {
         return res.status(403).json({ error: 'Administrator account unavailable.' });
       }
 
@@ -879,7 +1239,9 @@ async function startServer() {
         name: adminUser.name,
         role: 'admin',
         otpVerified: true,
+        pv: passwordVersionTag(adminUser.passwordHash),
       });
+      setSessionCookie(res, token, defaultTtlForRole('admin'));
 
       await logAudit({
         actorEmail: adminUser.email,
@@ -895,7 +1257,9 @@ async function startServer() {
           id: adminUser.id,
           email: adminUser.email,
           name: adminUser.name,
+          phone: adminUser.phone,
           role: adminUser.role,
+          status: adminUser.status,
         },
       });
     } catch (error) {
@@ -904,7 +1268,132 @@ async function startServer() {
     }
   });
 
-  // Driver Login
+  // Driver Public Sign Up (starts as 'pending', requires Admin approval before login)
+  app.post('/api/auth/driver/signup', loginRateLimiter, async (req, res) => {
+    try {
+      const fullName = cleanString(req.body.fullName || req.body.name, 120);
+      const email = cleanString(req.body.email, 160).toLowerCase();
+      const phone = cleanString(req.body.phone, 40);
+      const licenseNumber = cleanString(req.body.licenseNumber, 80).toUpperCase();
+      const vehicleType = cleanString(req.body.vehicleType, 80);
+      const vehicleNumber = cleanString(req.body.vehicleNumber, 60).toUpperCase();
+      const password = typeof req.body.password === 'string' ? req.body.password : '';
+      const confirmPassword =
+        typeof req.body.confirmPassword === 'string' ? req.body.confirmPassword : '';
+
+      if (
+        !fullName ||
+        !isValidEmail(email) ||
+        !phone ||
+        !licenseNumber ||
+        !vehicleType ||
+        !vehicleNumber
+      ) {
+        return res.status(400).json({
+          error:
+            'Full name, valid email, phone number, driving license number, vehicle type, and vehicle number are all required.',
+        });
+      }
+
+      if (!isStrongPassword(password)) {
+        return res.status(400).json({
+          error:
+            'Password must be at least 8 characters and include uppercase, lowercase, and a number.',
+        });
+      }
+
+      if (password !== confirmPassword) {
+        return res.status(400).json({ error: 'Password and confirm password do not match.' });
+      }
+
+      const [existingEmail, existingPhone, existingLicense] = await Promise.all([
+        getUserByEmail(email),
+        getUserByPhone(phone),
+        db
+          .select({ id: driversProfile.id })
+          .from(driversProfile)
+          .where(eq(driversProfile.licenseNumber, licenseNumber))
+          .limit(1),
+      ]);
+
+      if (existingEmail) {
+        return res.status(409).json({ error: 'An account with this email address already exists.' });
+      }
+      if (existingPhone) {
+        return res.status(409).json({ error: 'An account with this phone number already exists.' });
+      }
+      if (existingLicense[0]) {
+        return res.status(409).json({ error: 'This driving license number is already registered.' });
+      }
+
+      const passwordHash = await hashPassword(password);
+      const [createdUser] = await db
+        .insert(users)
+        .values({
+          uid: `drv-${crypto.randomUUID()}`,
+          email,
+          name: fullName,
+          phone,
+          role: 'driver',
+          status: 'pending',
+          isActive: false,
+          otpEnabled: false,
+          passwordHash,
+        })
+        .returning();
+
+      await db.insert(driversProfile).values({
+        userId: createdUser.id,
+        licenseNumber,
+        vehicleType,
+        vehicleNumber,
+      });
+
+      await db.insert(drivers).values({
+        userId: createdUser.id,
+        fullName,
+        phone,
+        email,
+        status: 'Pending Approval',
+        notes: `${vehicleType} · Plate ${vehicleNumber} · License ${licenseNumber}`,
+      });
+
+      await logAudit({
+        actorEmail: email,
+        actorRole: 'driver',
+        action: 'DRIVER_SIGNUP_PENDING',
+        entityType: 'user',
+        entityId: String(createdUser.id),
+        details: `License ${licenseNumber} (${vehicleType})`,
+        ipAddress: req.ip,
+      });
+
+      const mailResult = await sendDriverRegistrationPendingEmail({
+        email,
+        fullName,
+        flow: 'DRIVER_SIGNUP_CONFIRMATION',
+      });
+      markResendCooldown(`confirm:${email}`, 60);
+      const confirmationToken = signActionChallengeToken(
+        { email, name: fullName, role: 'driver', purpose: 'resend-confirmation' },
+        900
+      );
+
+      res.status(201).json({
+        pendingApproval: true,
+        confirmationToken,
+        cooldownSeconds: 60,
+        smtpDiagnostic: mailResult.diagnostic || null,
+        message:
+          'Driver registration received. Your account status is Pending Approval and will unlock as soon as an administrator approves it.',
+      });
+    } catch (error) {
+      console.error('Driver signup error:', error);
+      res.status(500).json({ error: 'Unable to submit driver registration.' });
+    }
+  });
+
+  // Driver Login (strict Driver role check + pending/blocked enforcement)
   app.post('/api/auth/driver/login', loginRateLimiter, async (req, res) => {
     try {
       const email = cleanString(req.body.email, 160).toLowerCase();
@@ -913,14 +1402,69 @@ async function startServer() {
         return res.status(400).json({ error: 'Driver email and password are required.' });
       }
 
+      const lockState = checkAccountLockout(email);
+      if (lockState.locked) {
+        res.setHeader('Retry-After', String(lockState.retryAfterSec));
+        return res.status(423).json({
+          error: `Account temporarily locked due to failed login attempts. Try again in ${Math.ceil(
+            lockState.retryAfterSec / 60
+          )} minute(s).`,
+        });
+      }
+
       const user = await getUserByEmail(email);
-      if (!user || user.role !== 'driver' || !user.passwordHash || !user.isActive) {
+      if (!user || !user.passwordHash) {
+        const lockInfo = recordFailedLoginAttempt(email);
+        await recordSecurityEvent({
+          severity: lockInfo.justLocked ? 'high' : 'low',
+          category: lockInfo.justLocked ? 'ACCOUNT_LOCKED' : 'FAILED_LOGIN',
+          action: lockInfo.justLocked ? 'ACCOUNT_LOCKED' : 'DRIVER_LOGIN_FAILED',
+          actorEmail: email,
+          actorRole: 'driver',
+          ipAddress: req.ip,
+        });
         return res.status(401).json({ error: 'Invalid driver credentials.' });
+      }
+
+      if (user.role !== 'driver') {
+        await recordSecurityEvent({
+          severity: 'low',
+          category: 'UNAUTHORIZED_ACCESS',
+          action: 'CROSS_PORTAL_DRIVER_LOGIN_BLOCKED',
+          actorEmail: email,
+          actorRole: user.role,
+          ipAddress: req.ip,
+        });
+        return res.status(403).json({
+          error: 'Access denied: Please sign in through the Customer or Admin portal for this account.',
+        });
       }
 
       const ok = await verifyPassword(password, user.passwordHash);
       if (!ok) {
+        const lockInfo = recordFailedLoginAttempt(email);
+        await recordSecurityEvent({
+          severity: lockInfo.justLocked ? 'high' : 'low',
+          category: lockInfo.justLocked ? 'ACCOUNT_LOCKED' : 'FAILED_LOGIN',
+          action: lockInfo.justLocked ? 'ACCOUNT_LOCKED' : 'DRIVER_LOGIN_FAILED',
+          actorEmail: email,
+          actorRole: 'driver',
+          ipAddress: req.ip,
+        });
         return res.status(401).json({ error: 'Invalid driver credentials.' });
+      }
+
+      if (user.status === 'pending') {
+        return res.status(403).json({
+          error:
+            'Your driver account is still pending administrator approval. Please check back once approved.',
+        });
+      }
+
+      if (user.status === 'blocked' || !user.isActive) {
+        return res.status(403).json({
+          error: 'Your driver account has been blocked or deactivated. Please contact administration.',
+        });
       }
 
       resetLoginRateLimit(req);
@@ -930,7 +1474,9 @@ async function startServer() {
         email: user.email,
         name: user.name,
         role: 'driver',
+        pv: passwordVersionTag(user.passwordHash),
       });
+      setSessionCookie(res, token, defaultTtlForRole('driver'));
 
       await logAudit({
         actorEmail: user.email,
@@ -946,7 +1492,9 @@ async function startServer() {
           id: user.id,
           email: user.email,
           name: user.name,
+          phone: user.phone,
           role: user.role,
+          status: user.status,
         },
       });
     } catch (error) {
@@ -955,24 +1503,43 @@ async function startServer() {
     }
   });
 
-  // Customer Registration
-  app.post('/api/auth/customer/register', loginRateLimiter, async (req, res) => {
+  // Customer Sign Up (/signup and legacy /register alias)
+  const handleCustomerSignup = async (req: express.Request, res: express.Response) => {
     try {
-      const name = cleanString(req.body.name, 120);
+      const name = cleanString(req.body.fullName || req.body.name, 120);
       const companyName = cleanString(req.body.companyName, 160);
       const phone = cleanString(req.body.phone, 40);
       const email = cleanString(req.body.email, 160).toLowerCase();
       const password = typeof req.body.password === 'string' ? req.body.password : '';
+      const confirmPassword =
+        typeof req.body.confirmPassword === 'string' ? req.body.confirmPassword : '';
 
-      if (!name || !isValidEmail(email) || password.length < 8) {
+      if (!name || !isValidEmail(email) || !phone) {
         return res.status(400).json({
-          error: 'Name, valid email, and a password of at least 8 characters are required.',
+          error: 'Full name, valid email address, and phone number are required.',
         });
       }
 
-      const existing = await getUserByEmail(email);
-      if (existing) {
+      if (!isStrongPassword(password)) {
+        return res.status(400).json({
+          error:
+            'Password must be at least 8 characters and include uppercase, lowercase, and a number.',
+        });
+      }
+
+      if (password !== confirmPassword) {
+        return res.status(400).json({ error: 'Password and confirm password do not match.' });
+      }
+
+      const [existingEmail, existingPhone] = await Promise.all([
+        getUserByEmail(email),
+        getUserByPhone(phone),
+      ]);
+      if (existingEmail) {
         return res.status(409).json({ error: 'An account with this email already exists.' });
+      }
+      if (existingPhone) {
+        return res.status(409).json({ error: 'An account with this phone number already exists.' });
       }
 
       const passwordHash = await hashPassword(password);
@@ -983,8 +1550,11 @@ async function startServer() {
           email,
           name,
           companyName: companyName || null,
-          phone: phone || null,
+          phone,
           role: 'customer',
+          status: 'active',
+          isActive: true,
+          otpEnabled: false,
           passwordHash,
         })
         .returning();
@@ -995,10 +1565,35 @@ async function startServer() {
         email: created.email,
         name: created.name,
         role: 'customer',
+        pv: passwordVersionTag(created.passwordHash),
       });
+      setSessionCookie(res, token, defaultTtlForRole('customer'));
+
+      await logAudit({
+        actorEmail: created.email,
+        actorRole: 'customer',
+        action: 'CUSTOMER_SIGNUP',
+        entityType: 'user',
+        entityId: String(created.id),
+        ipAddress: req.ip,
+      });
+
+      const mailResult = await sendCustomerWelcomeEmail({
+        email: created.email,
+        fullName: created.name,
+        flow: 'CUSTOMER_SIGNUP_WELCOME',
+      });
+      markResendCooldown(`confirm:${created.email}`, 60);
+      const confirmationToken = signActionChallengeToken(
+        { email: created.email, name: created.name, role: 'customer', purpose: 'resend-confirmation' },
+        900
+      );
 
       res.status(201).json({
         token,
+        confirmationToken,
+        cooldownSeconds: 60,
+        smtpDiagnostic: mailResult.diagnostic || null,
         user: {
           id: created.id,
           email: created.email,
@@ -1006,15 +1601,75 @@ async function startServer() {
           companyName: created.companyName,
           phone: created.phone,
           role: created.role,
+          status: created.status,
         },
       });
     } catch (error) {
       console.error('Customer registration failed:', error);
       res.status(500).json({ error: 'Unable to create customer account.' });
     }
+  };
+
+  app.post('/api/auth/customer/signup', loginRateLimiter, handleCustomerSignup);
+  app.post('/api/auth/customer/register', loginRateLimiter, handleCustomerSignup);
+
+  // Resend Signup Confirmation / Welcome Email (Challenge-token or authenticated + 60s server cooldown)
+  app.post('/api/auth/resend-confirmation', loginRateLimiter, optionalAuth, async (req: AuthRequest, res) => {
+    try {
+      const confirmationToken = cleanString(req.body.confirmationToken, 800);
+      const challenge = confirmationToken
+        ? verifyActionChallengeToken(confirmationToken, 'resend-confirmation')
+        : null;
+
+      const targetEmail = challenge?.email || req.user?.email;
+      const targetName = challenge?.name || req.user?.name || 'Customer';
+      const targetRole = challenge?.role || req.user?.role;
+
+      if (!targetEmail || !targetRole) {
+        return res.status(401).json({
+          error: 'Confirmation session expired. Please sign in or re-submit your registration.',
+        });
+      }
+
+      const cooldown = checkResendCooldown(`confirm:${targetEmail}`, 60);
+      if (!cooldown.allowed) {
+        res.setHeader('Retry-After', String(cooldown.retryAfterSec));
+        return res.status(429).json({
+          error: `Please wait ${cooldown.retryAfterSec}s before resending the confirmation email.`,
+          retryAfterSec: cooldown.retryAfterSec,
+        });
+      }
+
+      const mailResult =
+        targetRole === 'driver'
+          ? await sendDriverRegistrationPendingEmail({
+              email: targetEmail,
+              fullName: targetName,
+              flow: 'RESEND_DRIVER_CONFIRMATION',
+            })
+          : await sendCustomerWelcomeEmail({
+              email: targetEmail,
+              fullName: targetName,
+              flow: 'RESEND_CUSTOMER_WELCOME',
+            });
+
+      markResendCooldown(`confirm:${targetEmail}`, 60);
+      res.status(mailResult.sent ? 200 : 502).json({
+        sent: mailResult.sent,
+        cooldownSeconds: 60,
+        smtpDiagnostic: mailResult.diagnostic || null,
+        message: mailResult.sent
+          ? `Confirmation email re-sent to ${targetEmail}.`
+          : mailResult.reason || 'Unable to deliver confirmation email.',
+        error: mailResult.sent ? undefined : mailResult.reason || 'Unable to deliver confirmation email.',
+      });
+    } catch (error) {
+      console.error('Resend confirmation error:', error);
+      res.status(500).json({ error: 'Unable to resend confirmation email.' });
+    }
   });
 
-  // Customer Login
+  // Customer Login (strict Customer role check)
   app.post('/api/auth/customer/login', loginRateLimiter, async (req, res) => {
     try {
       const email = cleanString(req.body.email, 160).toLowerCase();
@@ -1023,14 +1678,62 @@ async function startServer() {
         return res.status(400).json({ error: 'Email and password are required.' });
       }
 
+      const lockState = checkAccountLockout(email);
+      if (lockState.locked) {
+        res.setHeader('Retry-After', String(lockState.retryAfterSec));
+        return res.status(423).json({
+          error: `Account temporarily locked due to repeated failed attempts. Try again in ${Math.ceil(
+            lockState.retryAfterSec / 60
+          )} minute(s).`,
+        });
+      }
+
       const user = await getUserByEmail(email);
-      if (!user || !user.passwordHash || !user.isActive) {
+      if (!user || !user.passwordHash) {
+        const lockInfo = recordFailedLoginAttempt(email);
+        await recordSecurityEvent({
+          severity: lockInfo.justLocked ? 'high' : 'low',
+          category: lockInfo.justLocked ? 'ACCOUNT_LOCKED' : 'FAILED_LOGIN',
+          action: lockInfo.justLocked ? 'ACCOUNT_LOCKED' : 'CUSTOMER_LOGIN_FAILED',
+          actorEmail: email,
+          actorRole: 'customer',
+          ipAddress: req.ip,
+        });
         return res.status(401).json({ error: 'Invalid email or password.' });
+      }
+
+      if (user.role !== 'customer') {
+        await recordSecurityEvent({
+          severity: 'low',
+          category: 'UNAUTHORIZED_ACCESS',
+          action: 'CROSS_PORTAL_CUSTOMER_LOGIN_BLOCKED',
+          actorEmail: email,
+          actorRole: user.role,
+          ipAddress: req.ip,
+        });
+        return res.status(403).json({
+          error: 'Access denied: Please use the Driver or Admin portal to sign in with this account.',
+        });
       }
 
       const ok = await verifyPassword(password, user.passwordHash);
       if (!ok) {
+        const lockInfo = recordFailedLoginAttempt(email);
+        await recordSecurityEvent({
+          severity: lockInfo.justLocked ? 'high' : 'low',
+          category: lockInfo.justLocked ? 'ACCOUNT_LOCKED' : 'FAILED_LOGIN',
+          action: lockInfo.justLocked ? 'ACCOUNT_LOCKED' : 'CUSTOMER_LOGIN_FAILED',
+          actorEmail: email,
+          actorRole: 'customer',
+          ipAddress: req.ip,
+        });
         return res.status(401).json({ error: 'Invalid email or password.' });
+      }
+
+      if (user.status === 'blocked' || !user.isActive) {
+        return res.status(403).json({
+          error: 'Your customer account has been blocked or deactivated. Please contact support.',
+        });
       }
 
       resetLoginRateLimit(req);
@@ -1039,8 +1742,10 @@ async function startServer() {
         uid: user.uid,
         email: user.email,
         name: user.name,
-        role: user.role as 'admin' | 'driver' | 'customer',
+        role: 'customer',
+        pv: passwordVersionTag(user.passwordHash),
       });
+      setSessionCookie(res, token, defaultTtlForRole('customer'));
 
       res.json({
         token,
@@ -1051,6 +1756,7 @@ async function startServer() {
           companyName: user.companyName,
           phone: user.phone,
           role: user.role,
+          status: user.status,
         },
       });
     } catch (error) {
@@ -1059,7 +1765,236 @@ async function startServer() {
     }
   });
 
-  // Current Authenticated Profile (works for Firebase Google Sign-In & Bearer sessions)
+  // Logout (revokes session token & clears HttpOnly session cookie)
+  app.post('/api/auth/logout', (req, res) => {
+    const { token } = extractToken(req);
+    revokeSessionToken(token);
+    clearSessionCookie(res);
+    res.json({ success: true });
+  });
+
+  // Forgot Password (issues reset link via SMTP with 60s resend cooldown; never leaks account existence)
+  app.post('/api/auth/forgot-password', loginRateLimiter, async (req, res) => {
+    try {
+      const email = cleanString(req.body.email, 160).toLowerCase();
+      const portalRole = cleanString(req.body.portalRole, 20);
+      if (!isValidEmail(email)) {
+        return res.status(400).json({ error: 'Please enter a valid email address.' });
+      }
+
+      const cooldownKey = `forgot:${req.ip || 'unknown'}:${email}`;
+      const cooldown = checkResendCooldown(cooldownKey, 60);
+      if (!cooldown.allowed) {
+        res.setHeader('Retry-After', String(cooldown.retryAfterSec));
+        return res.status(429).json({
+          error: `Please wait ${cooldown.retryAfterSec}s before requesting another password reset email.`,
+          retryAfterSec: cooldown.retryAfterSec,
+        });
+      }
+
+      const genericMsg =
+        'If an active account matches that email address, a password reset link has been sent.';
+      const user = await getUserByEmail(email);
+
+      let mailResult: Awaited<ReturnType<typeof sendPasswordResetEmail>> | null = null;
+      if (
+        user &&
+        user.isActive &&
+        user.status === 'active' &&
+        (!portalRole || user.role === portalRole)
+      ) {
+        const rawToken = crypto.randomBytes(32).toString('hex');
+        const tokenHash = hashResetToken(rawToken);
+        const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
+
+        await db.insert(passwordResets).values({
+          userId: user.id,
+          email: user.email,
+          role: user.role,
+          tokenHash,
+          expiresAt,
+          used: false,
+        });
+
+        const resetUrl = `${getAppBaseUrl(req)}/reset-password?token=${encodeURIComponent(
+          rawToken
+        )}&portal=${encodeURIComponent(user.role)}`;
+
+        mailResult = await sendPasswordResetEmail({
+          email: user.email,
+          name: user.name,
+          role: user.role,
+          resetUrl,
+          flow: `FORGOT_PASSWORD_${user.role.toUpperCase()}`,
+        });
+
+        await logAudit({
+          actorEmail: user.email,
+          actorRole: user.role,
+          action: 'FORGOT_PASSWORD_REQUEST',
+          entityType: 'user',
+          entityId: String(user.id),
+          ipAddress: req.ip,
+        });
+      }
+
+      markResendCooldown(cooldownKey, 60);
+
+      // Build non-enumerating transport diagnostic (never reveals whether email exists in users table)
+      const transportIssue = getSmtpDetailedIssue();
+      const nonEnumeratingDiagnostic = transportIssue
+        ? {
+            sent: false,
+            category: transportIssue.category,
+            smtpCode: transportIssue.smtpCode,
+            responseCode: transportIssue.responseCode,
+            summary: transportIssue.reason,
+          }
+        : mailResult && !mailResult.sent
+        ? {
+            sent: false,
+            category: mailResult.category || 'unknown',
+            smtpCode: mailResult.diagnostic?.smtpCode,
+            responseCode: mailResult.diagnostic?.responseCode,
+            summary: mailResult.reason || 'Mail delivery failed.',
+          }
+        : {
+            sent: true,
+            category: 'none' as const,
+            summary: 'SMTP transport ready and reset request processed.',
+          };
+
+      res.json({
+        success: true,
+        smtpConfigured: isSmtpConfigured(),
+        cooldownSeconds: 60,
+        smtpDiagnostic: nonEnumeratingDiagnostic,
+        message: genericMsg,
+      });
+    } catch (error) {
+      console.error('Forgot password error:', error);
+      res.status(500).json({ error: 'Unable to process password reset request.' });
+    }
+  });
+
+  // Complete Password Reset
+  app.post('/api/auth/reset-password', loginRateLimiter, async (req, res) => {
+    try {
+      const token = cleanString(req.body.token, 200);
+      const password = typeof req.body.password === 'string' ? req.body.password : '';
+      const confirmPassword =
+        typeof req.body.confirmPassword === 'string' ? req.body.confirmPassword : '';
+
+      if (!/^[a-f0-9]{64}$/i.test(token)) {
+        return res.status(400).json({ error: 'Invalid or malformed password reset token.' });
+      }
+      if (!isStrongPassword(password)) {
+        return res.status(400).json({
+          error:
+            'New password must be at least 8 characters and include uppercase, lowercase, and a number.',
+        });
+      }
+      if (password !== confirmPassword) {
+        return res.status(400).json({ error: 'Password and confirm password do not match.' });
+      }
+
+      const tokenHash = hashResetToken(token);
+      const rows = await db
+        .select()
+        .from(passwordResets)
+        .where(eq(passwordResets.tokenHash, tokenHash))
+        .limit(1);
+      const record = rows[0];
+
+      if (!record || record.used || record.expiresAt < new Date()) {
+        return res.status(400).json({ error: 'This password reset link has expired or was already used.' });
+      }
+
+      const passwordHash = await hashPassword(password);
+      await db
+        .update(users)
+        .set({ passwordHash })
+        .where(eq(users.id, record.userId));
+
+      await db
+        .update(passwordResets)
+        .set({ used: true })
+        .where(eq(passwordResets.userId, record.userId));
+
+      await logAudit({
+        actorEmail: record.email,
+        actorRole: record.role,
+        action: 'RESET_PASSWORD_COMPLETED',
+        entityType: 'user',
+        entityId: String(record.userId),
+        ipAddress: req.ip,
+      });
+
+      res.json({
+        success: true,
+        portal: record.role,
+        message: 'Your password has been updated. You can now sign in with your new password.',
+      });
+    } catch (error) {
+      console.error('Reset password error:', error);
+      res.status(500).json({ error: 'Unable to reset password.' });
+    }
+  });
+
+  // Change Password (Self-Service for logged-in Customer, Driver, or Admin)
+  app.post('/api/auth/change-password', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const currentPassword =
+        typeof req.body.currentPassword === 'string' ? req.body.currentPassword : '';
+      const newPassword = typeof req.body.newPassword === 'string' ? req.body.newPassword : '';
+      const confirmPassword =
+        typeof req.body.confirmPassword === 'string' ? req.body.confirmPassword : '';
+
+      if (!isStrongPassword(newPassword)) {
+        return res.status(400).json({
+          error:
+            'New password must be at least 8 characters and include uppercase, lowercase, and a number.',
+        });
+      }
+      if (newPassword !== confirmPassword) {
+        return res.status(400).json({ error: 'New password and confirmation do not match.' });
+      }
+
+      const dbUser = await getUserById(req.user!.id);
+      if (!dbUser) {
+        return res.status(404).json({ error: 'User account not found.' });
+      }
+
+      if (dbUser.passwordHash) {
+        if (!currentPassword) {
+          return res.status(400).json({ error: 'Current password is required.' });
+        }
+        const ok = await verifyPassword(currentPassword, dbUser.passwordHash);
+        if (!ok) {
+          return res.status(401).json({ error: 'Current password is incorrect.' });
+        }
+      }
+
+      const passwordHash = await hashPassword(newPassword);
+      await db.update(users).set({ passwordHash }).where(eq(users.id, req.user!.id));
+
+      await logAudit({
+        actorEmail: req.user!.email,
+        actorRole: req.user!.role,
+        action: 'CHANGE_PASSWORD',
+        entityType: 'user',
+        entityId: String(req.user!.id),
+        ipAddress: req.ip,
+      });
+
+      res.json({ success: true, message: 'Password updated successfully.' });
+    } catch (error) {
+      console.error('Change password error:', error);
+      res.status(500).json({ error: 'Unable to change password.' });
+    }
+  });
+
+  // Current Authenticated Profile (works for HttpOnly Cookie, Bearer Token, & Firebase Google Sign-In)
   app.get('/api/auth/me', requireAuth, async (req: AuthRequest, res) => {
     try {
       const fullUser = await db
@@ -1070,6 +2005,8 @@ async function startServer() {
           companyName: users.companyName,
           phone: users.phone,
           role: users.role,
+          status: users.status,
+          createdAt: users.createdAt,
         })
         .from(users)
         .where(eq(users.id, req.user!.id))
@@ -1080,94 +2017,306 @@ async function startServer() {
     }
   });
 
-  // Customer Dashboard Data
-  app.get('/api/customer/dashboard', requireAuth, async (req: AuthRequest, res) => {
-    try {
-      const userEmail = req.user!.email.toLowerCase();
-      const [custBookings, custQuotes, custInvoices] = await Promise.all([
-        db
-          .select()
-          .from(bookings)
-          .where(or(eq(bookings.customerUserId, req.user!.id), eq(bookings.email, userEmail)))
-          .orderBy(desc(bookings.createdAt)),
-        db
-          .select()
-          .from(quotations)
-          .where(eq(quotations.customerEmail, userEmail))
-          .orderBy(desc(quotations.createdAt)),
-        db
-          .select()
-          .from(invoices)
-          .where(eq(invoices.customerEmail, userEmail))
-          .orderBy(desc(invoices.createdAt)),
-      ]);
-
-      const bookingIds = custBookings.map((b) => b.id);
-      const allTrips = await db.select().from(trips).orderBy(desc(trips.createdAt));
-      const custTrips = allTrips
-        .filter((t) => t.bookingId && bookingIds.includes(t.bookingId))
-        .map((t) => ({
-          id: t.id,
-          tripRef: t.tripRef,
-          bookingId: t.bookingId,
-          pickupLocation: t.pickupLocation,
-          deliveryLocation: t.deliveryLocation,
-          containerSize: t.containerSize,
-          containerNumber: t.containerNumber,
-          scheduledDate: t.scheduledDate,
-          status: t.status,
-          podPhotoPath: t.podPhotoPath,
-          podNotes: t.podNotes,
-          deliveredAt: t.deliveredAt,
-        }));
-
-      res.json({
-        bookings: custBookings,
-        quotations: custQuotes,
-        invoices: custInvoices,
-        trips: custTrips,
-      });
-    } catch (error) {
-      console.error('Customer dashboard fetch failed:', error);
-      res.status(500).json({ error: 'Unable to load customer dashboard.' });
+  // Customer Self-Service Profile (Strictly scoped to req.user.id)
+  app.get(
+    '/api/customer/profile',
+    requireAuth,
+    requireRole('customer'),
+    async (req: AuthRequest, res) => {
+      try {
+        const rows = await db
+          .select({
+            id: users.id,
+            email: users.email,
+            name: users.name,
+            companyName: users.companyName,
+            phone: users.phone,
+            role: users.role,
+            status: users.status,
+            createdAt: users.createdAt,
+          })
+          .from(users)
+          .where(eq(users.id, req.user!.id))
+          .limit(1);
+        if (!rows[0]) return res.status(404).json({ error: 'Profile not found.' });
+        res.json({ profile: rows[0] });
+      } catch {
+        res.status(500).json({ error: 'Unable to load customer profile.' });
+      }
     }
-  });
+  );
+
+  app.patch(
+    '/api/customer/profile',
+    requireAuth,
+    requireRole('customer'),
+    async (req: AuthRequest, res) => {
+      try {
+        const name = cleanString(req.body.name || req.body.fullName, 120);
+        const phone = cleanString(req.body.phone, 40);
+        const companyName = cleanString(req.body.companyName, 160);
+
+        if (!name || !phone) {
+          return res.status(400).json({ error: 'Full name and phone number are required.' });
+        }
+
+        const phoneConflict = await getUserByPhone(phone, req.user!.id);
+        if (phoneConflict) {
+          return res.status(409).json({ error: 'This phone number is already used by another account.' });
+        }
+
+        const [updated] = await db
+          .update(users)
+          .set({ name, phone, companyName: companyName || null })
+          .where(eq(users.id, req.user!.id))
+          .returning({
+            id: users.id,
+            email: users.email,
+            name: users.name,
+            companyName: users.companyName,
+            phone: users.phone,
+            role: users.role,
+            status: users.status,
+          });
+
+        res.json({ profile: updated, user: updated, message: 'Profile updated successfully.' });
+      } catch {
+        res.status(500).json({ error: 'Unable to update customer profile.' });
+      }
+    }
+  );
+
+  // Customer Dashboard Data (Strictly Customer Role & Own Data)
+  app.get(
+    '/api/customer/dashboard',
+    requireAuth,
+    requireRole('customer'),
+    async (req: AuthRequest, res) => {
+      try {
+        const userEmail = req.user!.email.toLowerCase();
+        const [custBookings, custQuotes, custInvoices] = await Promise.all([
+          db
+            .select()
+            .from(bookings)
+            .where(or(eq(bookings.customerUserId, req.user!.id), eq(bookings.email, userEmail)))
+            .orderBy(desc(bookings.createdAt)),
+          db
+            .select()
+            .from(quotations)
+            .where(eq(quotations.customerEmail, userEmail))
+            .orderBy(desc(quotations.createdAt)),
+          db
+            .select()
+            .from(invoices)
+            .where(eq(invoices.customerEmail, userEmail))
+            .orderBy(desc(invoices.createdAt)),
+        ]);
+
+        const bookingIds = custBookings.map((b) => b.id);
+        const allTrips = await db.select().from(trips).orderBy(desc(trips.createdAt));
+        const custTrips = allTrips
+          .filter((t) => t.bookingId && bookingIds.includes(t.bookingId))
+          .map((t) => ({
+            id: t.id,
+            tripRef: t.tripRef,
+            bookingId: t.bookingId,
+            pickupLocation: t.pickupLocation,
+            deliveryLocation: t.deliveryLocation,
+            containerSize: t.containerSize,
+            containerNumber: t.containerNumber,
+            scheduledDate: t.scheduledDate,
+            status: t.status,
+            podPhotoPath: t.podPhotoPath,
+            podNotes: t.podNotes,
+            deliveredAt: t.deliveredAt,
+          }));
+
+        res.json({
+          bookings: custBookings,
+          quotations: custQuotes,
+          invoices: custInvoices,
+          trips: custTrips,
+        });
+      } catch (error) {
+        console.error('Customer dashboard fetch failed:', error);
+        res.status(500).json({ error: 'Unable to load customer dashboard.' });
+      }
+    }
+  );
 
   // Customer respond to quotation (Accept / Reject)
-  app.post('/api/customer/quotations/:id/respond', requireAuth, async (req: AuthRequest, res) => {
-    try {
-      const quoteId = parsePositiveId(req.params.id);
-      if (!quoteId) return res.status(400).json({ error: 'Invalid quotation ID.' });
-      const decision = req.body.status === 'Accepted' ? 'Accepted' : 'Rejected';
-      const rows = await db.select().from(quotations).where(eq(quotations.id, quoteId)).limit(1);
-      const quote = rows[0];
-      if (!quote || quote.customerEmail.toLowerCase() !== req.user!.email.toLowerCase()) {
-        return res.status(404).json({ error: 'Quotation not found.' });
+  app.post(
+    '/api/customer/quotations/:id/respond',
+    requireAuth,
+    requireRole('customer'),
+    async (req: AuthRequest, res) => {
+      try {
+        const quoteId = parsePositiveId(req.params.id);
+        if (!quoteId) return res.status(400).json({ error: 'Invalid quotation ID.' });
+        const decision = req.body.status === 'Accepted' ? 'Accepted' : 'Rejected';
+        const rows = await db.select().from(quotations).where(eq(quotations.id, quoteId)).limit(1);
+        const quote = rows[0];
+        if (!quote || quote.customerEmail.toLowerCase() !== req.user!.email.toLowerCase()) {
+          return res.status(404).json({ error: 'Quotation not found.' });
+        }
+
+        const [updated] = await db
+          .update(quotations)
+          .set({ status: decision })
+          .where(eq(quotations.id, quoteId))
+          .returning();
+
+        res.json({ quotation: updated });
+      } catch (error) {
+        res.status(500).json({ error: 'Unable to update quotation response.' });
       }
-
-      const [updated] = await db
-        .update(quotations)
-        .set({ status: decision })
-        .where(eq(quotations.id, quoteId))
-        .returning();
-
-      res.json({ quotation: updated });
-    } catch (error) {
-      res.status(500).json({ error: 'Unable to update quotation response.' });
     }
-  });
+  );
+
+  // Driver Self-Service Profile (Strictly scoped to req.user.id)
+  app.get(
+    '/api/driver/profile',
+    requireAuth,
+    requireRole('driver'),
+    async (req: AuthRequest, res) => {
+      try {
+        const [userRows, profileRows, driverRows] = await Promise.all([
+          db
+            .select({
+              id: users.id,
+              email: users.email,
+              name: users.name,
+              phone: users.phone,
+              role: users.role,
+              status: users.status,
+              createdAt: users.createdAt,
+            })
+            .from(users)
+            .where(eq(users.id, req.user!.id))
+            .limit(1),
+          db
+            .select()
+            .from(driversProfile)
+            .where(eq(driversProfile.userId, req.user!.id))
+            .limit(1),
+          db.select().from(drivers).where(eq(drivers.userId, req.user!.id)).limit(1),
+        ]);
+        if (!userRows[0]) return res.status(404).json({ error: 'Driver profile not found.' });
+        res.json({
+          user: userRows[0],
+          driverProfile: profileRows[0] || null,
+          driver: driverRows[0] || null,
+        });
+      } catch {
+        res.status(500).json({ error: 'Unable to load driver profile.' });
+      }
+    }
+  );
+
+  app.patch(
+    '/api/driver/profile',
+    requireAuth,
+    requireRole('driver'),
+    async (req: AuthRequest, res) => {
+      try {
+        const name = cleanString(req.body.name || req.body.fullName, 120);
+        const phone = cleanString(req.body.phone, 40);
+        const licenseNumber = cleanString(req.body.licenseNumber, 80).toUpperCase();
+        const vehicleType = cleanString(req.body.vehicleType, 80);
+        const vehicleNumber = cleanString(req.body.vehicleNumber, 60).toUpperCase();
+
+        if (!name || !phone || !licenseNumber || !vehicleType || !vehicleNumber) {
+          return res.status(400).json({
+            error:
+              'Full name, phone number, driving license number, vehicle type, and vehicle number are required.',
+          });
+        }
+
+        const [phoneConflict, licenseConflict] = await Promise.all([
+          getUserByPhone(phone, req.user!.id),
+          db
+            .select({ id: driversProfile.id })
+            .from(driversProfile)
+            .where(
+              and(
+                eq(driversProfile.licenseNumber, licenseNumber),
+                ne(driversProfile.userId, req.user!.id)
+              )
+            )
+            .limit(1),
+        ]);
+
+        if (phoneConflict) {
+          return res.status(409).json({ error: 'This phone number is already used by another account.' });
+        }
+        if (licenseConflict[0]) {
+          return res.status(409).json({ error: 'This driving license number is already registered.' });
+        }
+
+        const [updatedUser] = await db
+          .update(users)
+          .set({ name, phone })
+          .where(eq(users.id, req.user!.id))
+          .returning({
+            id: users.id,
+            email: users.email,
+            name: users.name,
+            phone: users.phone,
+            role: users.role,
+            status: users.status,
+          });
+
+        await db
+          .insert(driversProfile)
+          .values({
+            userId: req.user!.id,
+            licenseNumber,
+            vehicleType,
+            vehicleNumber,
+          })
+          .onConflictDoUpdate({
+            target: driversProfile.userId,
+            set: {
+              licenseNumber,
+              vehicleType,
+              vehicleNumber,
+              updatedAt: new Date(),
+            },
+          });
+
+        await db
+          .update(drivers)
+          .set({ fullName: name, phone })
+          .where(eq(drivers.userId, req.user!.id));
+
+        const profileRows = await db
+          .select()
+          .from(driversProfile)
+          .where(eq(driversProfile.userId, req.user!.id))
+          .limit(1);
+
+        res.json({
+          user: updatedUser,
+          driverProfile: profileRows[0] || null,
+          message: 'Driver profile and vehicle details updated.',
+        });
+      } catch (error) {
+        console.error('Driver profile update error:', error);
+        res.status(500).json({ error: 'Unable to update driver profile.' });
+      }
+    }
+  );
 
   // Driver Dashboard: Only assigned trips, zero financial or other drivers' records
   app.get('/api/driver/trips', requireAuth, requireRole('driver'), async (req: AuthRequest, res) => {
     try {
-      const driverRows = await db
-        .select()
-        .from(drivers)
-        .where(eq(drivers.userId, req.user!.id))
-        .limit(1);
+      const [driverRows, profileRows] = await Promise.all([
+        db.select().from(drivers).where(eq(drivers.userId, req.user!.id)).limit(1),
+        db.select().from(driversProfile).where(eq(driversProfile.userId, req.user!.id)).limit(1),
+      ]);
       const driver = driverRows[0];
       if (!driver) {
-        return res.json({ driver: null, trips: [] });
+        return res.json({ driver: null, driverProfile: profileRows[0] || null, trips: [] });
       }
 
       const driverTrips = await db
@@ -1200,6 +2349,7 @@ async function startServer() {
           phone: driver.phone,
           status: driver.status,
         },
+        driverProfile: profileRows[0] || null,
         trips: driverTrips,
       });
     } catch (error) {
@@ -1222,12 +2372,45 @@ async function startServer() {
       });
     },
     async (req: AuthRequest, res) => {
+      const cleanupPodFile = () => {
+        if (req.file?.path && fs.existsSync(req.file.path)) {
+          try {
+            fs.unlinkSync(req.file.path);
+          } catch {
+            // Ignore cleanup failure
+          }
+        }
+      };
+
       try {
+        if (req.file) {
+          const inspection = inspectUploadedFileOnDisk(req.file.path, req.file.originalname, false);
+          if (!inspection.safe) {
+            cleanupPodFile();
+            await recordSecurityEvent({
+              severity: 'high',
+              category: 'MALICIOUS_UPLOAD',
+              action: 'POD_UPLOAD_BLOCKED',
+              actorEmail: req.user!.email,
+              actorRole: 'driver',
+              entityType: 'upload',
+              entityId: req.file.originalname.slice(0, 80),
+              details: inspection.reason || 'POD upload rejected by scanner',
+              ipAddress: req.ip,
+            });
+            return res.status(400).json({ error: inspection.reason || 'POD image failed security verification.' });
+          }
+        }
+
         const tripId = parsePositiveId(req.params.id);
-        if (!tripId) return res.status(400).json({ error: 'Invalid trip ID.' });
+        if (!tripId) {
+          cleanupPodFile();
+          return res.status(400).json({ error: 'Invalid trip ID.' });
+        }
         const allowedStatuses = ['Assigned', 'Reached Pickup', 'Loaded', 'In Transit', 'Delivered'];
         const nextStatus = cleanString(req.body.status, 40);
         if (!allowedStatuses.includes(nextStatus)) {
+          cleanupPodFile();
           return res.status(400).json({ error: 'Invalid trip milestone status.' });
         }
 
@@ -1238,12 +2421,14 @@ async function startServer() {
           .limit(1);
         const driver = driverRows[0];
         if (!driver) {
+          cleanupPodFile();
           return res.status(403).json({ error: 'Driver profile not found.' });
         }
 
         const tripRows = await db.select().from(trips).where(eq(trips.id, tripId)).limit(1);
         const trip = tripRows[0];
         if (!trip || trip.driverId !== driver.id) {
+          cleanupPodFile();
           return res.status(404).json({ error: 'Assigned trip not found.' });
         }
 
@@ -1343,8 +2528,18 @@ async function startServer() {
         return res.status(404).json({ error: 'File not found' });
       }
 
-      if (req.user!.role === 'admin') {
+      const sendHardenedFile = () => {
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="${path.basename(filename).replace(/[^a-zA-Z0-9._-]/g, '_')}"`
+        );
         return res.sendFile(safePath);
+      };
+
+      if (req.user!.role === 'admin') {
+        return sendHardenedFile();
       }
 
       if (folder === 'bookings') {
@@ -1357,7 +2552,7 @@ async function startServer() {
         if (!b || b.email.toLowerCase() !== req.user!.email.toLowerCase()) {
           return res.status(403).json({ error: 'Forbidden' });
         }
-        return res.sendFile(safePath);
+        return sendHardenedFile();
       }
 
       // POD photo: check if driver or owning customer
@@ -1376,13 +2571,13 @@ async function startServer() {
           .where(eq(drivers.userId, req.user!.id))
           .limit(1);
         if (dRows[0]?.id !== t.driverId) return res.status(403).json({ error: 'Forbidden' });
-        return res.sendFile(safePath);
+        return sendHardenedFile();
       }
 
       if (t.bookingId) {
         const bRows = await db.select().from(bookings).where(eq(bookings.id, t.bookingId)).limit(1);
         if (bRows[0]?.email.toLowerCase() === req.user!.email.toLowerCase()) {
-          return res.sendFile(safePath);
+          return sendHardenedFile();
         }
       }
       return res.status(403).json({ error: 'Forbidden' });
@@ -1440,6 +2635,8 @@ async function startServer() {
         name: u.name,
         companyName: u.companyName,
         phone: u.phone,
+        role: u.role,
+        status: u.status,
         isActive: u.isActive,
         createdAt: u.createdAt,
         bookingCount: allBookings.filter((b) => b.email.toLowerCase() === u.email.toLowerCase()).length,
@@ -1522,9 +2719,11 @@ async function startServer() {
       const allowedFleetStatuses = ['Available', 'On Trip', 'Maintenance'];
       const rawStatus = cleanString(req.body.status, 40) || 'Available';
       const status = allowedFleetStatuses.includes(rawStatus) ? rawStatus : 'Available';
+      const rawImageUrl = cleanString(req.body.imageUrl, 300);
       const imageUrl =
-        cleanString(req.body.imageUrl, 300) ||
-        '/src/assets/images/fleet_container_chassis_1795545268962.jpg';
+        rawImageUrl && isSafeImageOrAssetUrl(rawImageUrl)
+          ? rawImageUrl
+          : '/src/assets/images/fleet_container_chassis_1795545268962.jpg';
       const notes = cleanString(req.body.notes, 500);
 
       if (!unitCode || !title || !truckType || !containerCapacity) {
@@ -1625,18 +2824,28 @@ async function startServer() {
       const phone = cleanString(req.body.phone, 40);
       const email = cleanString(req.body.email, 160).toLowerCase();
       const password = typeof req.body.password === 'string' ? req.body.password : '';
+      const licenseNumber = cleanString(req.body.licenseNumber, 80).toUpperCase();
+      const vehicleType = cleanString(req.body.vehicleType, 80);
+      const vehicleNumber = cleanString(req.body.vehicleNumber, 60).toUpperCase();
       const assignedTruckId = req.body.assignedTruckId ? Number(req.body.assignedTruckId) : null;
       const notes = cleanString(req.body.notes, 500);
 
-      if (!fullName || !phone || !isValidEmail(email) || password.length < 8) {
+      if (!fullName || !phone || !isValidEmail(email) || !isStrongPassword(password)) {
         return res.status(400).json({
-          error: 'Driver name, phone, valid email, and password (min 8 chars) are required.',
+          error:
+            'Driver name, phone, valid email, and strong password (min 8 chars, upper, lower, digit) are required.',
         });
       }
 
-      const existingUser = await getUserByEmail(email);
+      const [existingUser, existingPhone] = await Promise.all([
+        getUserByEmail(email),
+        getUserByPhone(phone),
+      ]);
       if (existingUser) {
         return res.status(409).json({ error: 'An account with this email already exists.' });
+      }
+      if (existingPhone) {
+        return res.status(409).json({ error: 'An account with this phone number already exists.' });
       }
 
       const passwordHash = await hashPassword(password);
@@ -1648,9 +2857,21 @@ async function startServer() {
           name: fullName,
           phone,
           role: 'driver',
+          status: 'active',
+          isActive: true,
+          otpEnabled: false,
           passwordHash,
         })
         .returning();
+
+      if (licenseNumber && vehicleType && vehicleNumber) {
+        await db.insert(driversProfile).values({
+          userId: newUser.id,
+          licenseNumber,
+          vehicleType,
+          vehicleNumber,
+        });
+      }
 
       const [created] = await db
         .insert(drivers)
@@ -2245,10 +3466,13 @@ async function startServer() {
     }
   });
 
-  // Reports & Database Backup Export
+  // Reports & Database Backup Export (supports JSON with SHA-256 checksum & AES-256-GCM encrypted export)
   app.get('/api/admin/backup', async (req: AuthRequest, res) => {
     try {
+      const format = cleanString(req.query.format, 20).toLowerCase();
       const [
+        userRows,
+        driverProfileRows,
         fleetRows,
         driverRows,
         bookingRows,
@@ -2261,6 +3485,21 @@ async function startServer() {
         contentRows,
         settingRows,
       ] = await Promise.all([
+        db
+          .select({
+            id: users.id,
+            uid: users.uid,
+            email: users.email,
+            name: users.name,
+            companyName: users.companyName,
+            phone: users.phone,
+            role: users.role,
+            status: users.status,
+            isActive: users.isActive,
+            createdAt: users.createdAt,
+          })
+          .from(users),
+        db.select().from(driversProfile),
         db.select().from(fleet),
         db.select().from(drivers),
         db.select().from(bookings),
@@ -2274,44 +3513,149 @@ async function startServer() {
         db.select().from(settings),
       ]);
 
+      const tablesPayload = {
+        users: userRows,
+        driversProfile: driverProfileRows,
+        fleet: fleetRows,
+        drivers: driverRows,
+        bookings: bookingRows,
+        trips: tripRows,
+        quotations: quoteRows,
+        invoices: invoiceRows,
+        payments: paymentRows,
+        expenses: expenseRows,
+        enquiries: enquiryRows,
+        siteContent: contentRows,
+        settings: settingRows,
+      };
+
+      const exportedAt = new Date().toISOString();
+      const integritySha256 = sha256Hex(JSON.stringify(tablesPayload));
+      const fullPayload = JSON.stringify(
+        {
+          exportedAt,
+          company: 'GMG TRANSPORT LLC',
+          integritySha256,
+          tables: tablesPayload,
+        },
+        null,
+        2
+      );
+
       await logAudit({
         actorEmail: req.user!.email,
         actorRole: 'admin',
-        action: 'EXPORT_DATABASE_BACKUP',
+        action: format === 'encrypted' ? 'EXPORT_ENCRYPTED_BACKUP' : 'EXPORT_DATABASE_BACKUP',
         entityType: 'system',
+        details: `sha256=${integritySha256.slice(0, 16)}`,
         ipAddress: req.ip,
       });
 
+      const dateSlug = exportedAt.slice(0, 10);
       res.setHeader('Content-Type', 'application/json');
+      if (format === 'encrypted') {
+        const envelope = encryptBackupPayload(fullPayload);
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="gmg-transport-backup-${dateSlug}.enc.json"`
+        );
+        return res.send(JSON.stringify(envelope, null, 2));
+      }
+
       res.setHeader(
         'Content-Disposition',
-        `attachment; filename="gmg-transport-backup-${new Date().toISOString().slice(0, 10)}.json"`
+        `attachment; filename="gmg-transport-backup-${dateSlug}.json"`
       );
-      res.send(
-        JSON.stringify(
-          {
-            exportedAt: new Date().toISOString(),
-            company: 'GMG TRANSPORT LLC',
-            tables: {
-              fleet: fleetRows,
-              drivers: driverRows,
-              bookings: bookingRows,
-              trips: tripRows,
-              quotations: quoteRows,
-              invoices: invoiceRows,
-              payments: paymentRows,
-              expenses: expenseRows,
-              enquiries: enquiryRows,
-              siteContent: contentRows,
-              settings: settingRows,
-            },
-          },
-          null,
-          2
-        )
-      );
+      res.send(fullPayload);
     } catch {
       res.status(500).json({ error: 'Failed to generate database backup.' });
+    }
+  });
+
+  // Non-destructive Backup Integrity & Decryption Verification
+  app.post('/api/admin/backup/verify', async (req: AuthRequest, res) => {
+    try {
+      const payload = req.body;
+      if (!payload || typeof payload !== 'object') {
+        return res.status(400).json({ error: 'Provide a valid backup JSON payload.' });
+      }
+
+      let decoded: any = payload;
+      let encrypted = false;
+      if (payload.format === 'gmg-encrypted-backup-v1') {
+        encrypted = true;
+        const result = decryptBackupPayload(payload);
+        if (!result.valid || !result.plaintext) {
+          return res.status(400).json({ valid: false, error: result.error });
+        }
+        decoded = JSON.parse(result.plaintext);
+      }
+
+      if (!decoded?.tables || typeof decoded.tables !== 'object') {
+        return res.status(400).json({ valid: false, error: 'Missing backup tables structure.' });
+      }
+
+      if (decoded.integritySha256) {
+        const computed = sha256Hex(JSON.stringify(decoded.tables));
+        if (computed !== decoded.integritySha256) {
+          return res.status(400).json({
+            valid: false,
+            error: 'Backup table checksum mismatch; data may be corrupted or tampered with.',
+          });
+        }
+      }
+
+      const tableCounts = Object.fromEntries(
+        Object.entries(decoded.tables).map(([k, v]) => [k, Array.isArray(v) ? v.length : 0])
+      );
+
+      await logAudit({
+        actorEmail: req.user!.email,
+        actorRole: 'admin',
+        action: 'VERIFY_BACKUP_INTEGRITY',
+        entityType: 'system',
+        details: `encrypted=${encrypted}`,
+        ipAddress: req.ip,
+      });
+
+      res.json({
+        valid: true,
+        encrypted,
+        exportedAt: decoded.exportedAt || null,
+        integritySha256: decoded.integritySha256 || null,
+        tableCounts,
+      });
+    } catch {
+      res.status(400).json({ valid: false, error: 'Unable to parse or verify backup payload.' });
+    }
+  });
+
+  // Security Monitoring & File Integrity Status
+  app.get('/api/admin/security-status', async (_req, res) => {
+    try {
+      const snapshot = getSecurityMonitoringSnapshot();
+      res.json(snapshot);
+    } catch {
+      res.status(500).json({ error: 'Unable to compute security monitoring status.' });
+    }
+  });
+
+  // SMTP Authentication Diagnostic Logs & Live Connection Probe
+  app.get('/api/admin/smtp-diagnostics', async (_req, res) => {
+    try {
+      res.json(getSmtpDiagnosticSnapshot());
+    } catch {
+      res.status(500).json({ error: 'Unable to load SMTP diagnostic logs.' });
+    }
+  });
+
+  app.post('/api/admin/smtp-diagnostic', async (_req, res) => {
+    try {
+      const probe = await verifySmtpConnection('ADMIN_LIVE_SMTP_PROBE');
+      const snapshot = getSmtpDiagnosticSnapshot();
+      res.json({ probe, ...snapshot });
+    } catch {
+      res.status(500).json({ error: 'Unable to execute SMTP diagnostic probe.' });
     }
   });
 
@@ -2353,6 +3697,282 @@ async function startServer() {
     }
   });
 
+  // Admin Directory: Unified Customers & Drivers with license/vehicle details, search, status filter, counts
+  app.get('/api/admin/directory', async (req, res) => {
+    try {
+      const roleFilter = cleanString(req.query.role, 20);
+      const statusFilter = cleanString(req.query.status, 20);
+      const q = cleanString(req.query.q, 120).toLowerCase();
+
+      const [allUsers, allProfiles, allDrivers, allBookings, allInvoices] = await Promise.all([
+        db
+          .select({
+            id: users.id,
+            email: users.email,
+            name: users.name,
+            companyName: users.companyName,
+            phone: users.phone,
+            role: users.role,
+            status: users.status,
+            otpEnabled: users.otpEnabled,
+            isActive: users.isActive,
+            createdAt: users.createdAt,
+          })
+          .from(users)
+          .orderBy(desc(users.createdAt)),
+        db.select().from(driversProfile),
+        db.select().from(drivers),
+        db.select().from(bookings),
+        db.select().from(invoices),
+      ]);
+
+      const profileByUserId = new Map(allProfiles.map((p) => [p.userId, p]));
+      const driverByUserId = new Map(allDrivers.map((d) => [d.userId, d]));
+
+      const allCustomers = allUsers.filter((u) => u.role === 'customer');
+      const allDriverUsers = allUsers.filter((u) => u.role === 'driver');
+
+      const counts = {
+        totalCustomers: allCustomers.length,
+        totalDrivers: allDriverUsers.length,
+        pendingDrivers: allDriverUsers.filter((u) => u.status === 'pending').length,
+        blockedUsers: allUsers.filter((u) => u.status === 'blocked' || !u.isActive).length,
+      };
+
+      const enrichUser = (u: (typeof allUsers)[number]) => {
+        const dp = profileByUserId.get(u.id);
+        const drv = driverByUserId.get(u.id);
+        return {
+          ...u,
+          licenseNumber: dp?.licenseNumber || null,
+          vehicleType: dp?.vehicleType || null,
+          vehicleNumber: dp?.vehicleNumber || null,
+          fleetStatus: drv?.status || null,
+          bookingCount:
+            u.role === 'customer'
+              ? allBookings.filter((b) => b.email.toLowerCase() === u.email.toLowerCase()).length
+              : 0,
+          totalBilledAed:
+            u.role === 'customer'
+              ? allInvoices
+                  .filter((i) => i.customerEmail.toLowerCase() === u.email.toLowerCase())
+                  .reduce((s, i) => s + i.totalAmountAed, 0)
+              : 0,
+        };
+      };
+
+      const matchesFilter = (item: ReturnType<typeof enrichUser>) => {
+        if (roleFilter && item.role !== roleFilter) return false;
+        if (statusFilter && statusFilter !== 'all' && item.status !== statusFilter) return false;
+        if (q) {
+          const hay = [
+            item.name,
+            item.email,
+            item.phone || '',
+            item.companyName || '',
+            item.licenseNumber || '',
+            item.vehicleNumber || '',
+            item.vehicleType || '',
+          ]
+            .join(' ')
+            .toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      };
+
+      res.json({
+        counts,
+        customers: allCustomers.map(enrichUser).filter(matchesFilter),
+        drivers: allDriverUsers.map(enrichUser).filter(matchesFilter),
+      });
+    } catch (err) {
+      console.error('Directory fetch failed:', err);
+      res.status(500).json({ error: 'Failed to load user directory.' });
+    }
+  });
+
+  // Admin Single User Detail
+  app.get('/api/admin/users/:id', async (req, res) => {
+    try {
+      const id = parsePositiveId(req.params.id);
+      if (!id) return res.status(400).json({ error: 'Invalid user ID.' });
+
+      const userRows = await db
+        .select({
+          id: users.id,
+          email: users.email,
+          name: users.name,
+          companyName: users.companyName,
+          phone: users.phone,
+          role: users.role,
+          status: users.status,
+          otpEnabled: users.otpEnabled,
+          isActive: users.isActive,
+          createdAt: users.createdAt,
+        })
+        .from(users)
+        .where(eq(users.id, id))
+        .limit(1);
+
+      const u = userRows[0];
+      if (!u) return res.status(404).json({ error: 'User not found.' });
+
+      const [profileRows, driverRows, bookingRows] = await Promise.all([
+        db.select().from(driversProfile).where(eq(driversProfile.userId, id)).limit(1),
+        db.select().from(drivers).where(eq(drivers.userId, id)).limit(1),
+        db
+          .select({ id: bookings.id })
+          .from(bookings)
+          .where(or(eq(bookings.customerUserId, id), eq(bookings.email, u.email))),
+      ]);
+
+      res.json({
+        user: {
+          ...u,
+          driverProfile: profileRows[0] || null,
+          driver: driverRows[0] || null,
+          bookingCount: bookingRows.length,
+        },
+      });
+    } catch {
+      res.status(500).json({ error: 'Failed to load user details.' });
+    }
+  });
+
+  // Admin User Status Action: Approve / Reject / Block / Unblock
+  app.patch('/api/admin/users/:id/status', async (req: AuthRequest, res) => {
+    try {
+      const id = parsePositiveId(req.params.id);
+      if (!id) return res.status(400).json({ error: 'Invalid user ID.' });
+
+      const action = cleanString(req.body.action, 20).toLowerCase();
+      if (!['approve', 'reject', 'block', 'unblock'].includes(action)) {
+        return res.status(400).json({ error: 'Action must be approve, reject, block, or unblock.' });
+      }
+
+      if (id === req.user!.id && (action === 'reject' || action === 'block')) {
+        return res.status(400).json({ error: 'You cannot block your own administrator account.' });
+      }
+
+      const target = await getUserById(id);
+      if (!target) return res.status(404).json({ error: 'User not found.' });
+
+      const nextStatus: 'active' | 'blocked' =
+        action === 'approve' || action === 'unblock' ? 'active' : 'blocked';
+      const nextActive = nextStatus === 'active';
+
+      const [updated] = await db
+        .update(users)
+        .set({ status: nextStatus, isActive: nextActive })
+        .where(eq(users.id, id))
+        .returning({
+          id: users.id,
+          email: users.email,
+          name: users.name,
+          phone: users.phone,
+          role: users.role,
+          status: users.status,
+          isActive: users.isActive,
+        });
+
+      if (target.role === 'driver') {
+        const existingDriver = await db
+          .select()
+          .from(drivers)
+          .where(eq(drivers.userId, id))
+          .limit(1);
+        if (existingDriver[0]) {
+          await db
+            .update(drivers)
+            .set({ status: nextActive ? 'Available' : 'Blocked' })
+            .where(eq(drivers.id, existingDriver[0].id));
+        } else if (nextActive) {
+          await db.insert(drivers).values({
+            userId: id,
+            fullName: target.name,
+            phone: target.phone || 'N/A',
+            email: target.email,
+            status: 'Available',
+          });
+        }
+
+        await sendDriverStatusEmail({
+          email: target.email,
+          fullName: target.name,
+          status: nextStatus,
+        });
+      }
+
+      await logAudit({
+        actorEmail: req.user!.email,
+        actorRole: 'admin',
+        action: `USER_${action.toUpperCase()}`,
+        entityType: 'user',
+        entityId: String(id),
+        details: `${target.email} -> status=${nextStatus}`,
+        ipAddress: req.ip,
+      });
+
+      res.json({ user: updated });
+    } catch (error) {
+      console.error('Update user status error:', error);
+      res.status(500).json({ error: 'Failed to update user status.' });
+    }
+  });
+
+  // Admin Delete User
+  app.delete('/api/admin/users/:id', async (req: AuthRequest, res) => {
+    try {
+      const id = parsePositiveId(req.params.id);
+      if (!id) return res.status(400).json({ error: 'Invalid user ID.' });
+      if (id === req.user!.id) {
+        return res.status(400).json({ error: 'You cannot delete your own administrator account.' });
+      }
+
+      const target = await getUserById(id);
+      if (!target) return res.status(404).json({ error: 'User not found.' });
+
+      await db.update(bookings).set({ customerUserId: null }).where(eq(bookings.customerUserId, id));
+
+      const linkedDrivers = await db.select().from(drivers).where(eq(drivers.userId, id));
+      for (const drv of linkedDrivers) {
+        const drvTrips = await db
+          .select({ id: trips.id })
+          .from(trips)
+          .where(eq(trips.driverId, drv.id))
+          .limit(1);
+        if (drvTrips.length > 0) {
+          await db
+            .update(drivers)
+            .set({ userId: null, status: 'Deleted User' })
+            .where(eq(drivers.id, drv.id));
+        } else {
+          await db.delete(drivers).where(eq(drivers.id, drv.id));
+        }
+      }
+
+      await db.delete(driversProfile).where(eq(driversProfile.userId, id));
+      await db.delete(passwordResets).where(eq(passwordResets.userId, id));
+      await db.delete(users).where(eq(users.id, id));
+
+      await logAudit({
+        actorEmail: req.user!.email,
+        actorRole: 'admin',
+        action: 'DELETE_USER',
+        entityType: 'user',
+        entityId: String(id),
+        details: `${target.email} (${target.role})`,
+        ipAddress: req.ip,
+      });
+
+      res.json({ success: true });
+    } catch (error) {
+      console.error('Delete user error:', error);
+      res.status(500).json({ error: 'Failed to delete user.' });
+    }
+  });
+
   // User Management
   app.get('/api/admin/users', async (_req, res) => {
     try {
@@ -2364,6 +3984,7 @@ async function startServer() {
           companyName: users.companyName,
           phone: users.phone,
           role: users.role,
+          status: users.status,
           otpEnabled: users.otpEnabled,
           isActive: users.isActive,
           createdAt: users.createdAt,
@@ -2383,6 +4004,7 @@ async function startServer() {
       const role = cleanString(req.body.role, 20);
       const isActive = Boolean(req.body.isActive);
       const otpEnabled = Boolean(req.body.otpEnabled);
+      const status = isActive ? 'active' : 'blocked';
       if (!['admin', 'driver', 'customer'].includes(role)) {
         return res.status(400).json({ error: 'Invalid role.' });
       }
@@ -2391,13 +4013,14 @@ async function startServer() {
       }
       const [updated] = await db
         .update(users)
-        .set({ role, isActive, otpEnabled })
+        .set({ role, isActive, status, otpEnabled })
         .where(eq(users.id, id))
         .returning({
           id: users.id,
           email: users.email,
           name: users.name,
           role: users.role,
+          status: users.status,
           isActive: users.isActive,
           otpEnabled: users.otpEnabled,
         });
@@ -2421,7 +4044,11 @@ async function startServer() {
     try {
       await ensureInitialSeed();
       const rows = await db.select().from(settings).orderBy(settings.id);
-      res.json({ settings: rows, smtpConfigured: isSmtpConfigured() });
+      res.json({
+        settings: rows,
+        smtpConfigured: isSmtpConfigured(),
+        smtpIssue: getSmtpValidationIssue(),
+      });
     } catch {
       res.status(500).json({ error: 'Failed to load settings.' });
     }
@@ -2466,6 +4093,31 @@ async function startServer() {
       res.status(500).json({ error: 'Failed to load audit logs.' });
     }
   });
+
+  // Never allow unmatched /api/* routes or middleware errors to fall through to Vite/HTML
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  app.use(
+    '/api',
+    (
+      err: any,
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction
+    ) => {
+      if (res.headersSent) return;
+      if (err?.type === 'entity.parse.failed' || err instanceof SyntaxError) {
+        return res.status(400).json({ error: 'Invalid JSON request body.' });
+      }
+      if (err instanceof multer.MulterError) {
+        return res.status(400).json({ error: err.message || 'File upload failed.' });
+      }
+      const status = typeof err?.status === 'number' && err.status >= 400 ? err.status : 500;
+      res.status(status).json({ error: err?.message || 'Internal server error.' });
+    }
+  );
 
   // Vite middleware in dev or static dist in production
   if (process.env.NODE_ENV !== 'production') {

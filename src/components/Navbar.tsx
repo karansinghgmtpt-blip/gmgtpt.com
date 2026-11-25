@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { Menu, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { triggerButtonRipple } from './ImmersiveVisuals';
 
 interface NavbarProps {
   currentPath: string;
@@ -13,11 +13,11 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
 
   const portalPath =
     user?.role === 'admin'
-      ? '/admin'
+      ? '/admin/dashboard'
       : user?.role === 'driver'
-      ? '/driver'
+      ? '/driver/dashboard'
       : user
-      ? '/dashboard'
+      ? '/customer/dashboard'
       : '/login';
 
   const portalLabel = user ? 'Dashboard' : 'Login';
@@ -28,25 +28,25 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
   };
 
   const navLinkClass = (path: string) =>
-    `text-sm font-medium transition-colors whitespace-nowrap shrink-0 py-1 border-b-2 ${
+    `gmg-var-weight text-sm transition-colors whitespace-nowrap shrink-0 py-1 border-b-2 cursor-pointer ${
       currentPath === path
-        ? 'text-[#10243A] border-[#D6A83E]'
-        : 'text-slate-600 border-transparent hover:text-[#10243A] hover:border-slate-300'
+        ? 'text-[#F3D48B] border-[#D6A83E]'
+        : 'text-slate-300 border-transparent hover:text-white hover:border-white/30'
     }`;
 
   return (
-    <header className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-slate-200">
+    <header className="sticky top-0 z-40 bg-[#07111E]/90 backdrop-blur-md border-b border-white/10 text-white">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
         {/* Zone 1: Brand wordmark only */}
         <button
           type="button"
           onClick={() => go('/')}
-          className="flex items-center gap-2.5 text-left whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#D6A83E]"
+          className="flex items-center gap-2.5 text-left whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#D6A83E] cursor-pointer"
         >
-          <span className="inline-flex h-8 w-8 items-center justify-center bg-[#10243A] text-[#D6A83E] font-display font-bold text-sm rounded">
+          <span className="inline-flex h-8 w-8 items-center justify-center bg-[#D6A83E] text-[#07111E] font-display font-bold text-sm rounded">
             G
           </span>
-          <span className="font-display font-bold text-lg tracking-tight text-[#10243A] whitespace-nowrap">
+          <span className="font-display font-bold text-lg tracking-tight text-white whitespace-nowrap">
             GMG TRANSPORT LLC
           </span>
         </button>
@@ -70,28 +70,61 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
           </button>
         </nav>
 
-        {/* Zone 3: 1 primary CTA + mobile drawer toggle */}
+        {/* Zone 3: 1 primary CTA + morphing mobile toggle */}
         <div className="flex items-center gap-3 shrink-0">
           <button
             type="button"
-            onClick={() => go('/quote')}
-            className="hidden sm:inline-flex items-center justify-center px-4 py-2 text-xs font-semibold bg-[#10243A] text-white rounded-md hover:bg-[#193555] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={(e) => {
+              triggerButtonRipple(e);
+              go('/quote');
+            }}
+            className="gmg-ripple-btn hidden sm:inline-flex items-center justify-center px-4 py-2 text-xs font-semibold bg-[#D6A83E] text-[#07111E] rounded-md hover:bg-[#e5ba54] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             Request Quote
           </button>
           <button
             type="button"
             aria-label={mobileOpen ? 'Close menu' : 'Open menu'}
+            aria-expanded={mobileOpen}
             onClick={() => setMobileOpen((v) => !v)}
-            className="md:hidden inline-flex items-center justify-center w-10 h-10 rounded-md border border-slate-200 text-[#10243A]"
+            className="md:hidden inline-flex items-center justify-center w-10 h-10 rounded-md border border-white/15 text-white hover:bg-white/10 transition-colors cursor-pointer"
           >
-            {mobileOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+            <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+              <line
+                x1="4"
+                y1="7"
+                x2="20"
+                y2="7"
+                className="transition-transform duration-300 origin-center"
+                style={{
+                  transform: mobileOpen ? 'translateY(5px) rotate(45deg)' : 'none',
+                }}
+              />
+              <line
+                x1="4"
+                y1="12"
+                x2="20"
+                y2="12"
+                className="transition-opacity duration-200"
+                style={{ opacity: mobileOpen ? 0 : 1 }}
+              />
+              <line
+                x1="4"
+                y1="17"
+                x2="20"
+                y2="17"
+                className="transition-transform duration-300 origin-center"
+                style={{
+                  transform: mobileOpen ? 'translateY(-5px) rotate(-45deg)' : 'none',
+                }}
+              />
+            </svg>
           </button>
         </div>
       </div>
 
       {mobileOpen && (
-        <div className="md:hidden border-t border-slate-200 bg-white px-4 py-4 space-y-1">
+        <div className="md:hidden border-t border-white/10 bg-[#0B192C] px-4 py-4 space-y-1">
           {[
             { label: 'Home', path: '/' },
             { label: 'About Us', path: '/about' },
@@ -110,8 +143,8 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
               onClick={() => go(item.path)}
               className={`block w-full text-left px-3 py-2.5 rounded-md text-sm font-medium ${
                 currentPath === item.path
-                  ? 'bg-[#F2F5F8] text-[#10243A] font-semibold'
-                  : 'text-slate-700 hover:bg-slate-50'
+                  ? 'bg-white/10 text-[#F3D48B] font-semibold'
+                  : 'text-slate-200 hover:bg-white/5'
               }`}
             >
               {item.label}

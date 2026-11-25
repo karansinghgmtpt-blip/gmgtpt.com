@@ -9,33 +9,49 @@ import {
   YAxis,
 } from 'recharts';
 import {
+  Ban,
   BarChart3,
   BookOpen,
   Building2,
+  CheckCircle2,
   ClipboardList,
   CreditCard,
   DatabaseBackup,
   Download,
+  Eye,
   FileSpreadsheet,
   FileText,
+  KeyRound,
   LayoutDashboard,
+  Lock,
   LogOut,
+  Mail,
   Plus,
   Receipt,
+  RefreshCw,
+  Search,
   Settings,
   Shield,
+  ShieldAlert,
+  ShieldCheck,
+  ShieldOff,
   Trash2,
   Truck,
+  Upload,
   UserCog,
   Users,
   Wallet,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useSite } from '../context/SiteContext';
+import { safeParseJson } from '../lib/http';
 import { downloadInvoicePdf, downloadQuotationPdf } from '../lib/pdf';
+import { ForbiddenPage } from './ForbiddenPage';
 import type {
   AuditLogRecord,
   BookingRecord,
+  DirectoryUserRecord,
   DriverRecord,
   EnquiryRecord,
   ExpenseRecord,
@@ -80,7 +96,7 @@ const MODULES: Array<{ id: AdminModule; label: string; icon: React.ComponentType
 ];
 
 export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => void }) {
-  const { user, token, logout, apiFetch } = useAuth();
+  const { user, loading: authLoading, logout, apiFetch } = useAuth();
   const { refreshSite } = useSite();
   const [active, setActive] = useState<AdminModule>('overview');
   const [loading, setLoading] = useState(true);
@@ -105,6 +121,53 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
   const [settingsRows, setSettingsRows] = useState<Array<{ key: string; value: string }>>([]);
   const [auditList, setAuditList] = useState<AuditLogRecord[]>([]);
   const [smtpConfigured, setSmtpConfigured] = useState(false);
+  const [smtpIssue, setSmtpIssue] = useState<string | null>(null);
+  const [smtpDiagnostics, setSmtpDiagnostics] = useState<{
+    smtpConfigured: boolean;
+    smtpIssue: string | null;
+    failureCategory: string;
+    logs: Array<{
+      id: string;
+      timestamp: string;
+      flow: string;
+      recipient: string;
+      sent: boolean;
+      category: string;
+      smtpCode?: string;
+      responseCode?: number;
+      durationMs: number;
+      summary: string;
+    }>;
+  } | null>(null);
+  const [smtpProbing, setSmtpProbing] = useState(false);
+  const [securityStatus, setSecurityStatus] = useState<any | null>(null);
+  const [backupVerifyResult, setBackupVerifyResult] = useState<any | null>(null);
+  const [backupVerifying, setBackupVerifying] = useState(false);
+
+  // Directory governance state
+  const [directoryCounts, setDirectoryCounts] = useState({
+    totalCustomers: 0,
+    totalDrivers: 0,
+    pendingDrivers: 0,
+    blockedUsers: 0,
+  });
+  const [dirCustomers, setDirCustomers] = useState<DirectoryUserRecord[]>([]);
+  const [dirDrivers, setDirDrivers] = useState<DirectoryUserRecord[]>([]);
+  const [userSearch, setUserSearch] = useState('');
+  const [userStatusFilter, setUserStatusFilter] = useState<'all' | 'active' | 'pending' | 'blocked'>('all');
+  const [userRoleFilter, setUserRoleFilter] = useState<'all' | 'customer' | 'driver' | 'admin'>('all');
+  const [selectedUserDetail, setSelectedUserDetail] = useState<any | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<number | null>(null);
+  const [actionLoadingId, setActionLoadingId] = useState<number | null>(null);
+
+  // Admin password change
+  const [pwForm, setPwForm] = useState({
+    currentPassword: '',
+    newPassword: '',
+    confirmPassword: '',
+  });
+  const [pwSubmitting, setPwSubmitting] = useState(false);
 
   // Forms
   const [newFleet, setNewFleet] = useState({
@@ -120,6 +183,9 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
     phone: '',
     email: '',
     password: '',
+    licenseNumber: '',
+    vehicleType: '40ft Container Truck',
+    vehicleNumber: '',
     assignedTruckId: '',
     notes: '',
   });
@@ -186,8 +252,11 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
         enqRes,
         cntRes,
         usrRes,
+        dirRes,
         setRes,
         audRes,
+        secRes,
+        smtpRes,
       ] = await Promise.all([
         apiFetch('/api/admin/overview'),
         apiFetch('/api/admin/customers'),
@@ -201,36 +270,55 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
         apiFetch('/api/admin/enquiries'),
         apiFetch('/api/admin/content'),
         apiFetch('/api/admin/users'),
+        apiFetch('/api/admin/directory'),
         apiFetch('/api/admin/settings'),
         apiFetch('/api/admin/audit-logs'),
+        apiFetch('/api/admin/security-status'),
+        apiFetch('/api/admin/smtp-diagnostics'),
       ]);
 
       if (ovRes.ok) {
-        const d = await ovRes.json();
+        const d = await safeParseJson(ovRes);
         setStats(d.stats || {});
         setFinancialSeries(d.financialSeries || []);
       }
-      if (cuRes.ok) setCustomers((await cuRes.json()).customers || []);
-      if (bkRes.ok) setBookingsList((await bkRes.json()).bookings || []);
-      if (qtRes.ok) setQuotationsList((await qtRes.json()).quotations || []);
-      if (flRes.ok) setFleetList((await flRes.json()).fleet || []);
-      if (drRes.ok) setDriversList((await drRes.json()).drivers || []);
-      if (trRes.ok) setTripsList((await trRes.json()).trips || []);
+      if (cuRes.ok) setCustomers((await safeParseJson(cuRes)).customers || []);
+      if (bkRes.ok) setBookingsList((await safeParseJson(bkRes)).bookings || []);
+      if (qtRes.ok) setQuotationsList((await safeParseJson(qtRes)).quotations || []);
+      if (flRes.ok) setFleetList((await safeParseJson(flRes)).fleet || []);
+      if (drRes.ok) setDriversList((await safeParseJson(drRes)).drivers || []);
+      if (trRes.ok) setTripsList((await safeParseJson(trRes)).trips || []);
       if (inRes.ok) {
-        const d = await inRes.json();
+        const d = await safeParseJson(inRes);
         setInvoicesList(d.invoices || []);
         setPaymentsList(d.payments || []);
       }
-      if (exRes.ok) setExpensesList((await exRes.json()).expenses || []);
-      if (enqRes.ok) setEnquiriesList((await enqRes.json()).enquiries || []);
-      if (cntRes.ok) setContentRows((await cntRes.json()).content || []);
-      if (usrRes.ok) setUsersList((await usrRes.json()).users || []);
+      if (exRes.ok) setExpensesList((await safeParseJson(exRes)).expenses || []);
+      if (enqRes.ok) setEnquiriesList((await safeParseJson(enqRes)).enquiries || []);
+      if (cntRes.ok) setContentRows((await safeParseJson(cntRes)).content || []);
+      if (usrRes.ok) setUsersList((await safeParseJson(usrRes)).users || []);
+      if (dirRes.ok) {
+        const d = await safeParseJson(dirRes);
+        setDirectoryCounts(
+          d.counts || {
+            totalCustomers: 0,
+            totalDrivers: 0,
+            pendingDrivers: 0,
+            blockedUsers: 0,
+          }
+        );
+        setDirCustomers(d.customers || []);
+        setDirDrivers(d.drivers || []);
+      }
       if (setRes.ok) {
-        const d = await setRes.json();
+        const d = await safeParseJson(setRes);
         setSettingsRows(d.settings || []);
         setSmtpConfigured(Boolean(d.smtpConfigured));
+        setSmtpIssue(d.smtpIssue || null);
       }
-      if (audRes.ok) setAuditList((await audRes.json()).logs || []);
+      if (audRes.ok) setAuditList((await safeParseJson(audRes)).logs || []);
+      if (secRes.ok) setSecurityStatus(await safeParseJson(secRes));
+      if (smtpRes.ok) setSmtpDiagnostics(await safeParseJson(smtpRes));
     } catch (err: any) {
       setError(err.message || 'Failed to load dashboard data.');
     } finally {
@@ -239,12 +327,92 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
   }, [apiFetch]);
 
   useEffect(() => {
-    if (!user || user.role !== 'admin') {
-      onNavigate('/login');
+    if (authLoading) return;
+    if (!user) {
+      onNavigate('/admin/login');
       return;
     }
+    if (user.role !== 'admin') return;
     void loadAll();
-  }, [user, loadAll, onNavigate]);
+  }, [authLoading, user, loadAll, onNavigate]);
+
+  const handleUserStatusAction = async (
+    userId: number,
+    action: 'approve' | 'reject' | 'block' | 'unblock'
+  ) => {
+    setActionLoadingId(userId);
+    setError(null);
+    try {
+      const res = await apiFetch(`/api/admin/users/${userId}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      });
+      const data = await safeParseJson(res);
+      if (!res.ok) {
+        setError(data.error || 'Failed to update user status.');
+        return;
+      }
+      const labelMap = {
+        approve: 'approved',
+        reject: 'rejected & blocked',
+        block: 'blocked',
+        unblock: 'unblocked',
+      };
+      flash(`User account ${labelMap[action]}.`);
+      if (selectedUserDetail?.id === userId) {
+        setSelectedUserDetail((prev: any) => (prev ? { ...prev, status: data.user.status, isActive: data.user.isActive } : null));
+      }
+      await loadAll();
+    } catch (err: any) {
+      setError(err.message || 'Failed to update user status.');
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
+
+  const handleDeleteUser = async (userId: number) => {
+    setActionLoadingId(userId);
+    setError(null);
+    try {
+      const res = await apiFetch(`/api/admin/users/${userId}`, {
+        method: 'DELETE',
+      });
+      const data = await safeParseJson(res);
+      if (!res.ok) {
+        setError(data.error || 'Failed to delete user.');
+        return;
+      }
+      setConfirmDeleteUserId(null);
+      if (selectedUserDetail?.id === userId) {
+        setSelectedUserDetail(null);
+      }
+      flash('User account deleted.');
+      await loadAll();
+    } catch (err: any) {
+      setError(err.message || 'Failed to delete user.');
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
+
+  const openUserDetail = async (userId: number) => {
+    setDetailLoading(true);
+    setError(null);
+    try {
+      const res = await apiFetch(`/api/admin/users/${userId}`);
+      const data = await safeParseJson(res);
+      if (!res.ok) {
+        setError(data.error || 'Unable to load user details.');
+        return;
+      }
+      setSelectedUserDetail(data.user);
+    } catch (err: any) {
+      setError(err.message || 'Unable to load user details.');
+    } finally {
+      setDetailLoading(false);
+    }
+  };
 
   const trnSetting =
     settingsRows.find((s) => s.key === 'trn_number')?.value || 'Configure TRN in Settings';
@@ -253,9 +421,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
   );
 
   const downloadFileAuth = async (url: string, filename: string) => {
-    const res = await fetch(url, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
+    const res = await apiFetch(url);
     if (res.ok) {
       const blob = await res.blob();
       const objUrl = URL.createObjectURL(blob);
@@ -267,24 +433,30 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
     }
   };
 
+  const csvCell = (val: unknown) => {
+    const raw = String(val ?? '');
+    const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+    return `"${safe.replace(/"/g, '""')}"`;
+  };
+
   const exportCsv = () => {
     const headers = ['Invoice Number', 'Company', 'Subtotal AED', 'VAT AED', 'Total AED', 'Paid AED', 'Status', 'Due Date'];
     const lines = [
       headers.join(','),
       ...invoicesList.map((i) =>
         [
-          i.invoiceNumber,
-          `"${i.companyName.replace(/"/g, '""')}"`,
+          csvCell(i.invoiceNumber),
+          csvCell(i.companyName),
           i.subtotalAed,
           i.vatAmountAed,
           i.totalAmountAed,
           i.paidAmountAed,
-          i.status,
-          i.dueDate,
+          csvCell(i.status),
+          csvCell(i.dueDate),
         ].join(',')
       ),
     ];
-    const blob = new Blob([lines.join('\n')], { type: 'text/csv' });
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -293,7 +465,106 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
     URL.revokeObjectURL(url);
   };
 
-  if (!user || user.role !== 'admin') return null;
+  const handleBackupFileVerify = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBackupVerifying(true);
+    setBackupVerifyResult(null);
+    setError(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const res = await apiFetch('/api/admin/backup/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(parsed),
+      });
+      const data = await safeParseJson(res);
+      setBackupVerifyResult(data);
+    } catch {
+      setBackupVerifyResult({
+        valid: false,
+        error: 'Selected file is not valid JSON or could not be verified.',
+      });
+    } finally {
+      setBackupVerifying(false);
+    }
+  };
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-[#F2F5F8] flex items-center justify-center p-6">
+        <div className="bg-white border border-slate-200 rounded-lg px-6 py-5 text-sm text-slate-600">
+          Verifying administrator session...
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) return null;
+
+  if (user.role !== 'admin') {
+    return <ForbiddenPage requiredRole="admin" onNavigate={onNavigate} />;
+  }
+
+  const statusBadgeClass = (st?: string) => {
+    if (st === 'active') return 'bg-emerald-50 text-emerald-800 border-emerald-200';
+    if (st === 'pending') return 'bg-amber-50 text-amber-800 border-amber-200';
+    return 'bg-rose-50 text-rose-800 border-rose-200';
+  };
+
+  const filterRecord = (item: {
+    name?: string;
+    email?: string;
+    phone?: string | null;
+    companyName?: string | null;
+    licenseNumber?: string | null;
+    vehicleNumber?: string | null;
+    vehicleType?: string | null;
+    status?: string;
+    role?: string;
+  }) => {
+    if (userStatusFilter !== 'all' && item.status !== userStatusFilter) return false;
+    const q = userSearch.trim().toLowerCase();
+    if (!q) return true;
+    return [
+      item.name || '',
+      item.email || '',
+      item.phone || '',
+      item.companyName || '',
+      item.licenseNumber || '',
+      item.vehicleNumber || '',
+      item.vehicleType || '',
+    ]
+      .join(' ')
+      .toLowerCase()
+      .includes(q);
+  };
+
+  const filteredCustomers = (dirCustomers.length > 0 ? dirCustomers : customers).filter(filterRecord);
+  const filteredDrivers = dirDrivers.filter(filterRecord);
+
+  // Merge enriched directory info with admin accounts for Module 13
+  const dirById = new Map<number, DirectoryUserRecord>(
+    [...dirCustomers, ...dirDrivers].map((d) => [d.id, d])
+  );
+  const filteredAllUsers = usersList
+    .map((u) => {
+      const enriched = dirById.get(u.id);
+      return {
+        ...u,
+        status: u.status || (u.isActive ? 'active' : 'blocked'),
+        licenseNumber: enriched?.licenseNumber || null,
+        vehicleType: enriched?.vehicleType || null,
+        vehicleNumber: enriched?.vehicleNumber || null,
+        companyName: enriched?.companyName ?? u.companyName ?? null,
+      };
+    })
+    .filter((u) => {
+      if (userRoleFilter !== 'all' && u.role !== userRoleFilter) return false;
+      return filterRecord(u);
+    });
 
   return (
     <div className="min-h-screen bg-[#F2F5F8] flex flex-col lg:flex-row">
@@ -472,43 +743,167 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
 
             {/* 2. CUSTOMERS */}
             {active === 'customers' && (
-              <div className="bg-white border border-slate-200 rounded-lg overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-[#F2F5F8] border-b border-slate-200 text-slate-600">
-                    <tr>
-                      <th className="py-3 px-4">Customer</th>
-                      <th className="py-3 px-4">Company</th>
-                      <th className="py-3 px-4">Email</th>
-                      <th className="py-3 px-4">Phone</th>
-                      <th className="py-3 px-4 text-right">Bookings</th>
-                      <th className="py-3 px-4 text-right">Total Billed (AED)</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200">
-                    {customers.length === 0 ? (
+              <div className="space-y-5">
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                  <div className="bg-white border border-slate-200 rounded-lg p-4">
+                    <p className="text-xs text-slate-500">Total Customers</p>
+                    <p className="font-display font-bold text-xl text-[#10243A] tabular-nums">
+                      {directoryCounts.totalCustomers}
+                    </p>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded-lg p-4">
+                    <p className="text-xs text-slate-500">Total Drivers</p>
+                    <p className="font-display font-bold text-xl text-[#10243A] tabular-nums">
+                      {directoryCounts.totalDrivers}
+                    </p>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded-lg p-4">
+                    <p className="text-xs text-slate-500">Pending Drivers</p>
+                    <p className="font-display font-bold text-xl text-amber-700 tabular-nums">
+                      {directoryCounts.pendingDrivers}
+                    </p>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded-lg p-4">
+                    <p className="text-xs text-slate-500">Blocked Accounts</p>
+                    <p className="font-display font-bold text-xl text-rose-700 tabular-nums">
+                      {directoryCounts.blockedUsers}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-center gap-3">
+                  <div className="relative flex-1 min-w-[220px]">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                    <input
+                      type="text"
+                      value={userSearch}
+                      onChange={(e) => setUserSearch(e.target.value)}
+                      placeholder="Search customers by name, company, email, or phone..."
+                      className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-md text-xs"
+                    />
+                  </div>
+                  <select
+                    value={userStatusFilter}
+                    onChange={(e) => setUserStatusFilter(e.target.value as any)}
+                    className="px-3 py-2 border border-slate-300 rounded-md text-xs bg-white"
+                  >
+                    <option value="all">All Statuses</option>
+                    <option value="active">Active</option>
+                    <option value="blocked">Blocked</option>
+                  </select>
+                </div>
+
+                <div className="bg-white border border-slate-200 rounded-lg overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-[#F2F5F8] border-b border-slate-200 text-slate-600">
                       <tr>
-                        <td colSpan={6} className="py-8 text-center text-slate-500">
-                          No registered customer accounts yet.
-                        </td>
+                        <th className="py-3 px-4">Customer</th>
+                        <th className="py-3 px-4">Company</th>
+                        <th className="py-3 px-4">Contact</th>
+                        <th className="py-3 px-4">Status</th>
+                        <th className="py-3 px-4 text-right">Bookings</th>
+                        <th className="py-3 px-4 text-right">Billed (AED)</th>
+                        <th className="py-3 px-4">Governance</th>
                       </tr>
-                    ) : (
-                      customers.map((c) => (
-                        <tr key={c.id}>
-                          <td className="py-3 px-4 font-semibold text-[#10243A]">{c.name}</td>
-                          <td className="py-3 px-4">{c.companyName || '—'}</td>
-                          <td className="py-3 px-4">{c.email}</td>
-                          <td className="py-3 px-4 font-mono">{c.phone || '—'}</td>
-                          <td className="py-3 px-4 text-right font-mono tabular-nums">
-                            {c.bookingCount}
-                          </td>
-                          <td className="py-3 px-4 text-right font-mono tabular-nums">
-                            {Number(c.totalBilledAed || 0).toFixed(2)}
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {filteredCustomers.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="py-8 text-center text-slate-500">
+                            No matching customer accounts found.
                           </td>
                         </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
+                      ) : (
+                        filteredCustomers.map((c: any) => {
+                          const st = c.status || 'active';
+                          return (
+                            <tr key={c.id}>
+                              <td className="py-3 px-4 font-semibold text-[#10243A]">{c.name}</td>
+                              <td className="py-3 px-4">{c.companyName || '—'}</td>
+                              <td className="py-3 px-4">
+                                <p>{c.email}</p>
+                                <p className="font-mono text-[11px] text-slate-500">{c.phone || '—'}</p>
+                              </td>
+                              <td className="py-3 px-4">
+                                <span
+                                  className={`inline-block px-2 py-0.5 border rounded text-[11px] font-semibold capitalize ${statusBadgeClass(
+                                    st
+                                  )}`}
+                                >
+                                  {st}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 text-right font-mono tabular-nums">
+                                {c.bookingCount ?? 0}
+                              </td>
+                              <td className="py-3 px-4 text-right font-mono tabular-nums">
+                                {Number(c.totalBilledAed || 0).toFixed(2)}
+                              </td>
+                              <td className="py-3 px-4">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => void openUserDetail(c.id)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 border border-slate-300 rounded text-[11px] font-semibold text-[#10243A] hover:bg-slate-50 cursor-pointer"
+                                  >
+                                    <Eye className="w-3 h-3" />
+                                    Details
+                                  </button>
+                                  {st === 'blocked' ? (
+                                    <button
+                                      type="button"
+                                      disabled={actionLoadingId === c.id}
+                                      onClick={() => void handleUserStatusAction(c.id, 'unblock')}
+                                      className="inline-flex items-center gap-1 px-2 py-1 border border-emerald-300 text-emerald-800 rounded text-[11px] font-semibold hover:bg-emerald-50 cursor-pointer"
+                                    >
+                                      Unblock
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={actionLoadingId === c.id}
+                                      onClick={() => void handleUserStatusAction(c.id, 'block')}
+                                      className="inline-flex items-center gap-1 px-2 py-1 border border-amber-300 text-amber-800 rounded text-[11px] font-semibold hover:bg-amber-50 cursor-pointer"
+                                    >
+                                      Block
+                                    </button>
+                                  )}
+                                  {confirmDeleteUserId === c.id ? (
+                                    <div className="inline-flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        disabled={actionLoadingId === c.id}
+                                        onClick={() => void handleDeleteUser(c.id)}
+                                        className="px-2 py-1 bg-rose-700 text-white rounded text-[11px] font-semibold cursor-pointer"
+                                      >
+                                        Confirm
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteUserId(null)}
+                                        className="px-2 py-1 border border-slate-300 rounded text-[11px] cursor-pointer"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteUserId(c.id)}
+                                      className="text-rose-700 hover:underline text-[11px] font-semibold cursor-pointer"
+                                    >
+                                      Delete
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
 
@@ -1014,9 +1409,37 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
             {/* 6. DRIVER MANAGEMENT */}
             {active === 'drivers' && (
               <div className="space-y-6">
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                  <div className="bg-white border border-slate-200 rounded-lg p-4">
+                    <p className="text-xs text-slate-500">Total Drivers</p>
+                    <p className="font-display font-bold text-xl text-[#10243A] tabular-nums">
+                      {directoryCounts.totalDrivers}
+                    </p>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded-lg p-4">
+                    <p className="text-xs text-slate-500">Pending Approval</p>
+                    <p className="font-display font-bold text-xl text-amber-700 tabular-nums">
+                      {directoryCounts.pendingDrivers}
+                    </p>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded-lg p-4">
+                    <p className="text-xs text-slate-500">Active Drivers</p>
+                    <p className="font-display font-bold text-xl text-emerald-700 tabular-nums">
+                      {dirDrivers.filter((d) => d.status === 'active').length}
+                    </p>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded-lg p-4">
+                    <p className="text-xs text-slate-500">Blocked Accounts</p>
+                    <p className="font-display font-bold text-xl text-rose-700 tabular-nums">
+                      {directoryCounts.blockedUsers}
+                    </p>
+                  </div>
+                </div>
+
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
+                    setError(null);
                     const res = await apiFetch('/api/admin/drivers', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
@@ -1027,7 +1450,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                           : null,
                       }),
                     });
-                    const data = await res.json();
+                    const data = await safeParseJson(res);
                     if (!res.ok) {
                       setError(data.error || 'Failed to add driver.');
                       return;
@@ -1038,6 +1461,9 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                       phone: '',
                       email: '',
                       password: '',
+                      licenseNumber: '',
+                      vehicleType: '40ft Container Truck',
+                      vehicleNumber: '',
                       assignedTruckId: '',
                       notes: '',
                     });
@@ -1077,10 +1503,38 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                       type="password"
                       required
                       minLength={8}
-                      placeholder="Portal Password (min 8 chars) *"
+                      placeholder="Strong Password (8+ chars, Aa1) *"
                       value={newDriver.password}
                       onChange={(e) => setNewDriver({ ...newDriver, password: e.target.value })}
                       className="px-3 py-2 border border-slate-300 rounded-md"
+                    />
+                    <input
+                      type="text"
+                      placeholder="UAE Driving License No."
+                      value={newDriver.licenseNumber}
+                      onChange={(e) =>
+                        setNewDriver({ ...newDriver, licenseNumber: e.target.value })
+                      }
+                      className="px-3 py-2 border border-slate-300 rounded-md font-mono uppercase"
+                    />
+                    <select
+                      value={newDriver.vehicleType}
+                      onChange={(e) => setNewDriver({ ...newDriver, vehicleType: e.target.value })}
+                      className="px-3 py-2 border border-slate-300 rounded-md bg-white"
+                    >
+                      <option value="40ft Container Truck">40ft Container Truck</option>
+                      <option value="20ft Container Truck">20ft Container Truck</option>
+                      <option value="Flatbed Trailer">Flatbed Trailer</option>
+                      <option value="Skeletal Container Chassis">Skeletal Container Chassis</option>
+                    </select>
+                    <input
+                      type="text"
+                      placeholder="Vehicle Plate Number"
+                      value={newDriver.vehicleNumber}
+                      onChange={(e) =>
+                        setNewDriver({ ...newDriver, vehicleNumber: e.target.value })
+                      }
+                      className="px-3 py-2 border border-slate-300 rounded-md font-mono uppercase"
                     />
                     <select
                       value={newDriver.assignedTruckId}
@@ -1109,47 +1563,171 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                     className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#10243A] text-white text-xs font-semibold rounded-md cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    Register Driver
+                    Register Driver (Active)
                   </button>
                 </form>
+
+                <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-center gap-3">
+                  <div className="relative flex-1 min-w-[220px]">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                    <input
+                      type="text"
+                      value={userSearch}
+                      onChange={(e) => setUserSearch(e.target.value)}
+                      placeholder="Search drivers by name, email, phone, license, or plate..."
+                      className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-md text-xs"
+                    />
+                  </div>
+                  <select
+                    value={userStatusFilter}
+                    onChange={(e) => setUserStatusFilter(e.target.value as any)}
+                    className="px-3 py-2 border border-slate-300 rounded-md text-xs bg-white"
+                  >
+                    <option value="all">All Approval Statuses</option>
+                    <option value="pending">Pending Approval</option>
+                    <option value="active">Active / Approved</option>
+                    <option value="blocked">Blocked / Rejected</option>
+                  </select>
+                </div>
 
                 <div className="bg-white border border-slate-200 rounded-lg overflow-x-auto">
                   <table className="w-full text-left text-xs">
                     <thead className="bg-[#F2F5F8] border-b border-slate-200 text-slate-600">
                       <tr>
                         <th className="py-3 px-4">Driver</th>
-                        <th className="py-3 px-4">Email</th>
-                        <th className="py-3 px-4">Phone</th>
-                        <th className="py-3 px-4">Status</th>
-                        <th className="py-3 px-4">Action</th>
+                        <th className="py-3 px-4">Contact</th>
+                        <th className="py-3 px-4">License & Vehicle</th>
+                        <th className="py-3 px-4">Account Status</th>
+                        <th className="py-3 px-4">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
-                      {driversList.map((d) => (
-                        <tr key={d.id}>
-                          <td className="py-3 px-4 font-semibold text-[#10243A]">{d.fullName}</td>
-                          <td className="py-3 px-4">{d.email}</td>
-                          <td className="py-3 px-4 font-mono">{d.phone}</td>
-                          <td className="py-3 px-4">{d.status}</td>
-                          <td className="py-3 px-4">
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                const res = await apiFetch(`/api/admin/drivers/${d.id}`, {
-                                  method: 'DELETE',
-                                });
-                                if (res.ok) {
-                                  flash('Driver deactivated/removed.');
-                                  await loadAll();
-                                }
-                              }}
-                              className="text-rose-700 hover:underline cursor-pointer"
-                            >
-                              Remove
-                            </button>
+                      {filteredDrivers.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="py-8 text-center text-slate-500">
+                            No driver accounts match your filter.
                           </td>
                         </tr>
-                      ))}
+                      ) : (
+                        filteredDrivers.map((d) => (
+                          <tr key={d.id} className="align-top">
+                            <td className="py-3 px-4">
+                              <p className="font-semibold text-[#10243A]">{d.name}</p>
+                              {d.fleetStatus && (
+                                <p className="text-[11px] text-slate-500">
+                                  Dispatch: {d.fleetStatus}
+                                </p>
+                              )}
+                            </td>
+                            <td className="py-3 px-4">
+                              <p>{d.email}</p>
+                              <p className="font-mono text-[11px] text-slate-500">
+                                {d.phone || '—'}
+                              </p>
+                            </td>
+                            <td className="py-3 px-4">
+                              <p className="font-mono text-[#10243A]">
+                                {d.licenseNumber || 'No license on file'}
+                              </p>
+                              <p className="text-[11px] text-slate-500">
+                                {d.vehicleType || '—'}
+                                {d.vehicleNumber ? ` · ${d.vehicleNumber}` : ''}
+                              </p>
+                            </td>
+                            <td className="py-3 px-4">
+                              <span
+                                className={`inline-block px-2 py-0.5 border rounded text-[11px] font-semibold capitalize ${statusBadgeClass(
+                                  d.status
+                                )}`}
+                              >
+                                {d.status}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => void openUserDetail(d.id)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 border border-slate-300 rounded text-[11px] font-semibold text-[#10243A] hover:bg-slate-50 cursor-pointer"
+                                >
+                                  <Eye className="w-3 h-3" />
+                                  Details
+                                </button>
+                                {d.status === 'pending' && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={actionLoadingId === d.id}
+                                      onClick={() => void handleUserStatusAction(d.id, 'approve')}
+                                      className="inline-flex items-center gap-1 px-2 py-1 bg-emerald-700 text-white rounded text-[11px] font-semibold hover:bg-emerald-800 cursor-pointer"
+                                    >
+                                      <CheckCircle2 className="w-3 h-3" />
+                                      Approve
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={actionLoadingId === d.id}
+                                      onClick={() => void handleUserStatusAction(d.id, 'reject')}
+                                      className="inline-flex items-center gap-1 px-2 py-1 border border-rose-300 text-rose-700 rounded text-[11px] font-semibold hover:bg-rose-50 cursor-pointer"
+                                    >
+                                      Reject
+                                    </button>
+                                  </>
+                                )}
+                                {d.status === 'active' && (
+                                  <button
+                                    type="button"
+                                    disabled={actionLoadingId === d.id}
+                                    onClick={() => void handleUserStatusAction(d.id, 'block')}
+                                    className="inline-flex items-center gap-1 px-2 py-1 border border-amber-300 text-amber-800 rounded text-[11px] font-semibold hover:bg-amber-50 cursor-pointer"
+                                  >
+                                    <Ban className="w-3 h-3" />
+                                    Block
+                                  </button>
+                                )}
+                                {d.status === 'blocked' && (
+                                  <button
+                                    type="button"
+                                    disabled={actionLoadingId === d.id}
+                                    onClick={() => void handleUserStatusAction(d.id, 'unblock')}
+                                    className="inline-flex items-center gap-1 px-2 py-1 border border-emerald-300 text-emerald-800 rounded text-[11px] font-semibold hover:bg-emerald-50 cursor-pointer"
+                                  >
+                                    <ShieldOff className="w-3 h-3" />
+                                    Unblock
+                                  </button>
+                                )}
+                                {confirmDeleteUserId === d.id ? (
+                                  <div className="inline-flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      disabled={actionLoadingId === d.id}
+                                      onClick={() => void handleDeleteUser(d.id)}
+                                      className="px-2 py-1 bg-rose-700 text-white rounded text-[11px] font-semibold cursor-pointer"
+                                    >
+                                      Confirm
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteUserId(null)}
+                                      className="px-2 py-1 border border-slate-300 rounded text-[11px] cursor-pointer"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteUserId(d.id)}
+                                    className="text-rose-700 hover:underline text-[11px] font-semibold px-1 cursor-pointer"
+                                  >
+                                    Delete
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        ))
+                      )}
                     </tbody>
                   </table>
                 </div>
@@ -1172,7 +1750,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                         fleetId: newTrip.fleetId ? Number(newTrip.fleetId) : null,
                       }),
                     });
-                    const data = await res.json();
+                    const data = await safeParseJson(res);
                     if (!res.ok) {
                       setError(data.error || 'Failed to assign trip.');
                       return;
@@ -1620,39 +2198,114 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
             {/* 11. REPORTS & ENQUIRIES */}
             {active === 'reports' && (
               <div className="space-y-6">
-                <div className="bg-white border border-slate-200 rounded-lg p-6 flex flex-wrap items-center justify-between gap-4">
-                  <div>
-                    <h2 className="font-display font-bold text-base text-[#10243A]">
-                      Financial Exports & Database Backup
-                    </h2>
-                    <p className="text-xs text-slate-500 mt-1">
-                      Net Collected Revenue: AED {(stats.totalRevenue ?? 0).toFixed(2)} · Total
-                      Expenses: AED {(stats.totalExpenses ?? 0).toFixed(2)}
-                    </p>
+                <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div>
+                      <h2 className="font-display font-bold text-base text-[#10243A]">
+                        Financial Exports & Encrypted Database Backup
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-1">
+                        Net Collected Revenue: AED {(stats.totalRevenue ?? 0).toFixed(2)} · Total
+                        Expenses: AED {(stats.totalExpenses ?? 0).toFixed(2)}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-3">
+                      <button
+                        type="button"
+                        onClick={exportCsv}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 border border-slate-300 rounded-md text-xs font-semibold text-[#10243A] cursor-pointer"
+                      >
+                        <FileSpreadsheet className="w-4 h-4" />
+                        Export Invoices CSV
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void downloadFileAuth(
+                            '/api/admin/backup',
+                            `gmg-transport-backup-${new Date().toISOString().slice(0, 10)}.json`
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-4 py-2 border border-slate-300 text-[#10243A] rounded-md text-xs font-semibold cursor-pointer"
+                      >
+                        <DatabaseBackup className="w-4 h-4 text-[#10243A]" />
+                        Download DB Backup (JSON)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void downloadFileAuth(
+                            '/api/admin/backup?format=encrypted',
+                            `gmg-transport-backup-${new Date().toISOString().slice(0, 10)}.enc.json`
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#10243A] text-white rounded-md text-xs font-semibold cursor-pointer"
+                      >
+                        <Lock className="w-4 h-4 text-[#D6A83E]" />
+                        Encrypted Backup (AES-256)
+                      </button>
+                      <label className="inline-flex items-center gap-1.5 px-4 py-2 border border-emerald-300 bg-emerald-50 text-emerald-900 rounded-md text-xs font-semibold cursor-pointer">
+                        <Upload className="w-4 h-4" />
+                        {backupVerifying ? 'Verifying...' : 'Verify Backup Integrity'}
+                        <input
+                          type="file"
+                          accept=".json,application/json"
+                          onChange={(e) => void handleBackupFileVerify(e)}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
                   </div>
-                  <div className="flex flex-wrap gap-3">
-                    <button
-                      type="button"
-                      onClick={exportCsv}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 border border-slate-300 rounded-md text-xs font-semibold text-[#10243A] cursor-pointer"
+
+                  {backupVerifyResult && (
+                    <div
+                      className={`border rounded-md p-4 text-xs ${
+                        backupVerifyResult.valid
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                          : 'bg-rose-50 border-rose-200 text-rose-900'
+                      }`}
                     >
-                      <FileSpreadsheet className="w-4 h-4" />
-                      Export Invoices CSV
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void downloadFileAuth(
-                          '/api/admin/backup',
-                          `gmg-transport-backup-${new Date().toISOString().slice(0, 10)}.json`
-                        )
-                      }
-                      className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#10243A] text-white rounded-md text-xs font-semibold cursor-pointer"
-                    >
-                      <DatabaseBackup className="w-4 h-4 text-[#D6A83E]" />
-                      Download Full DB Backup (JSON)
-                    </button>
-                  </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-semibold flex items-center gap-1.5">
+                          {backupVerifyResult.valid ? (
+                            <ShieldCheck className="w-4 h-4 text-emerald-700" />
+                          ) : (
+                            <ShieldAlert className="w-4 h-4 text-rose-700" />
+                          )}
+                          {backupVerifyResult.valid
+                            ? `Backup verified (${backupVerifyResult.encrypted ? 'AES-256-GCM encrypted' : 'plaintext JSON'})`
+                            : backupVerifyResult.error || 'Backup verification failed.'}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setBackupVerifyResult(null)}
+                          className="text-[11px] underline cursor-pointer"
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                      {backupVerifyResult.valid && (
+                        <div className="mt-2 space-y-1 font-mono text-[11px]">
+                          {backupVerifyResult.exportedAt && (
+                            <p>Exported: {backupVerifyResult.exportedAt}</p>
+                          )}
+                          {backupVerifyResult.integritySha256 && (
+                            <p className="break-all">
+                              SHA-256: {backupVerifyResult.integritySha256}
+                            </p>
+                          )}
+                          {backupVerifyResult.tableCounts && (
+                            <p className="text-emerald-800">
+                              Tables:{' '}
+                              {Object.entries(backupVerifyResult.tableCounts)
+                                .map(([k, v]) => `${k}=${v}`)
+                                .join(' · ')}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="bg-white border border-slate-200 rounded-lg overflow-x-auto">
@@ -1760,85 +2413,240 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
 
             {/* 13. USER MANAGEMENT */}
             {active === 'users' && (
-              <div className="bg-white border border-slate-200 rounded-lg overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-[#F2F5F8] border-b border-slate-200 text-slate-600">
-                    <tr>
-                      <th className="py-3 px-4">Name</th>
-                      <th className="py-3 px-4">Email</th>
-                      <th className="py-3 px-4">Role</th>
-                      <th className="py-3 px-4">Active</th>
-                      <th className="py-3 px-4">Admin Email OTP</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200">
-                    {usersList.map((u) => (
-                      <tr key={u.id}>
-                        <td className="py-3 px-4 font-semibold text-[#10243A]">{u.name}</td>
-                        <td className="py-3 px-4">{u.email}</td>
-                        <td className="py-3 px-4">
-                          <select
-                            value={u.role}
-                            onChange={async (e) => {
-                              await apiFetch(`/api/admin/users/${u.id}`, {
-                                method: 'PATCH',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({
-                                  role: e.target.value,
-                                  isActive: u.isActive,
-                                  otpEnabled: u.otpEnabled,
-                                }),
-                              });
-                              flash(`Updated role for ${u.email}.`);
-                              await loadAll();
-                            }}
-                            className="px-2 py-1 border border-slate-300 rounded bg-white text-xs"
-                          >
-                            <option value="customer">customer</option>
-                            <option value="driver">driver</option>
-                            <option value="admin">admin</option>
-                          </select>
-                        </td>
-                        <td className="py-3 px-4">
-                          <input
-                            type="checkbox"
-                            checked={u.isActive}
-                            onChange={async (e) => {
-                              await apiFetch(`/api/admin/users/${u.id}`, {
-                                method: 'PATCH',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({
-                                  role: u.role,
-                                  isActive: e.target.checked,
-                                  otpEnabled: u.otpEnabled,
-                                }),
-                              });
-                              await loadAll();
-                            }}
-                          />
-                        </td>
-                        <td className="py-3 px-4">
-                          <input
-                            type="checkbox"
-                            checked={u.otpEnabled}
-                            onChange={async (e) => {
-                              await apiFetch(`/api/admin/users/${u.id}`, {
-                                method: 'PATCH',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({
-                                  role: u.role,
-                                  isActive: u.isActive,
-                                  otpEnabled: e.target.checked,
-                                }),
-                              });
-                              await loadAll();
-                            }}
-                          />
-                        </td>
+              <div className="space-y-5">
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                  <div className="bg-white border border-slate-200 rounded-lg p-4">
+                    <p className="text-xs text-slate-500">Total Customers</p>
+                    <p className="font-display font-bold text-xl text-[#10243A] tabular-nums">
+                      {directoryCounts.totalCustomers}
+                    </p>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded-lg p-4">
+                    <p className="text-xs text-slate-500">Total Drivers</p>
+                    <p className="font-display font-bold text-xl text-[#10243A] tabular-nums">
+                      {directoryCounts.totalDrivers}
+                    </p>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded-lg p-4">
+                    <p className="text-xs text-slate-500">Pending Drivers</p>
+                    <p className="font-display font-bold text-xl text-amber-700 tabular-nums">
+                      {directoryCounts.pendingDrivers}
+                    </p>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded-lg p-4">
+                    <p className="text-xs text-slate-500">Blocked Accounts</p>
+                    <p className="font-display font-bold text-xl text-rose-700 tabular-nums">
+                      {directoryCounts.blockedUsers}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-center gap-3">
+                  <div className="relative flex-1 min-w-[220px]">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                    <input
+                      type="text"
+                      value={userSearch}
+                      onChange={(e) => setUserSearch(e.target.value)}
+                      placeholder="Search by name, email, phone, license, or vehicle plate..."
+                      className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-md text-xs"
+                    />
+                  </div>
+                  <select
+                    value={userRoleFilter}
+                    onChange={(e) => setUserRoleFilter(e.target.value as any)}
+                    className="px-3 py-2 border border-slate-300 rounded-md text-xs bg-white"
+                  >
+                    <option value="all">All Roles</option>
+                    <option value="customer">Customer</option>
+                    <option value="driver">Driver</option>
+                    <option value="admin">Admin</option>
+                  </select>
+                  <select
+                    value={userStatusFilter}
+                    onChange={(e) => setUserStatusFilter(e.target.value as any)}
+                    className="px-3 py-2 border border-slate-300 rounded-md text-xs bg-white"
+                  >
+                    <option value="all">All Statuses</option>
+                    <option value="active">Active</option>
+                    <option value="pending">Pending Approval</option>
+                    <option value="blocked">Blocked</option>
+                  </select>
+                </div>
+
+                <div className="bg-white border border-slate-200 rounded-lg overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-[#F2F5F8] border-b border-slate-200 text-slate-600">
+                      <tr>
+                        <th className="py-3 px-4">User</th>
+                        <th className="py-3 px-4">Role</th>
+                        <th className="py-3 px-4">Driver / Company Details</th>
+                        <th className="py-3 px-4">Status</th>
+                        <th className="py-3 px-4">Admin Email OTP</th>
+                        <th className="py-3 px-4">Actions</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {filteredAllUsers.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="py-8 text-center text-slate-500">
+                            No accounts match your search or filters.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredAllUsers.map((u) => (
+                          <tr key={u.id} className="align-top">
+                            <td className="py-3 px-4">
+                              <p className="font-semibold text-[#10243A]">{u.name}</p>
+                              <p className="text-slate-600">{u.email}</p>
+                              {u.phone && (
+                                <p className="font-mono text-[11px] text-slate-500">{u.phone}</p>
+                              )}
+                            </td>
+                            <td className="py-3 px-4">
+                              <select
+                                value={u.role}
+                                disabled={u.id === user.id}
+                                onChange={async (e) => {
+                                  await apiFetch(`/api/admin/users/${u.id}`, {
+                                    method: 'PATCH',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({
+                                      role: e.target.value,
+                                      isActive: u.isActive,
+                                      otpEnabled: u.otpEnabled,
+                                    }),
+                                  });
+                                  flash(`Updated role for ${u.email}.`);
+                                  await loadAll();
+                                }}
+                                className="px-2 py-1 border border-slate-300 rounded bg-white text-xs capitalize disabled:opacity-60"
+                              >
+                                <option value="customer">customer</option>
+                                <option value="driver">driver</option>
+                                <option value="admin">admin</option>
+                              </select>
+                            </td>
+                            <td className="py-3 px-4">
+                              {u.role === 'driver' ? (
+                                <div>
+                                  <p className="font-mono text-[#10243A]">
+                                    {u.licenseNumber || 'No license'}
+                                  </p>
+                                  <p className="text-[11px] text-slate-500">
+                                    {u.vehicleType || '—'}
+                                    {u.vehicleNumber ? ` · ${u.vehicleNumber}` : ''}
+                                  </p>
+                                </div>
+                              ) : (
+                                <span className="text-slate-600">{u.companyName || '—'}</span>
+                              )}
+                            </td>
+                            <td className="py-3 px-4">
+                              <span
+                                className={`inline-block px-2 py-0.5 border rounded text-[11px] font-semibold capitalize ${statusBadgeClass(
+                                  u.status
+                                )}`}
+                              >
+                                {u.status}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4">
+                              <input
+                                type="checkbox"
+                                checked={u.otpEnabled}
+                                disabled={u.role !== 'admin'}
+                                onChange={async (e) => {
+                                  await apiFetch(`/api/admin/users/${u.id}`, {
+                                    method: 'PATCH',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({
+                                      role: u.role,
+                                      isActive: u.isActive,
+                                      otpEnabled: e.target.checked,
+                                    }),
+                                  });
+                                  await loadAll();
+                                }}
+                              />
+                            </td>
+                            <td className="py-3 px-4">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => void openUserDetail(u.id)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 border border-slate-300 rounded text-[11px] font-semibold text-[#10243A] hover:bg-slate-50 cursor-pointer"
+                                >
+                                  <Eye className="w-3 h-3" />
+                                  View
+                                </button>
+                                {u.status === 'pending' && (
+                                  <button
+                                    type="button"
+                                    disabled={actionLoadingId === u.id}
+                                    onClick={() => void handleUserStatusAction(u.id, 'approve')}
+                                    className="px-2 py-1 bg-emerald-700 text-white rounded text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    Approve
+                                  </button>
+                                )}
+                                {u.id !== user.id && u.status !== 'blocked' && (
+                                  <button
+                                    type="button"
+                                    disabled={actionLoadingId === u.id}
+                                    onClick={() => void handleUserStatusAction(u.id, 'block')}
+                                    className="px-2 py-1 border border-amber-300 text-amber-800 rounded text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    Block
+                                  </button>
+                                )}
+                                {u.status === 'blocked' && (
+                                  <button
+                                    type="button"
+                                    disabled={actionLoadingId === u.id}
+                                    onClick={() => void handleUserStatusAction(u.id, 'unblock')}
+                                    className="px-2 py-1 border border-emerald-300 text-emerald-800 rounded text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    Unblock
+                                  </button>
+                                )}
+                                {u.id !== user.id && (
+                                  confirmDeleteUserId === u.id ? (
+                                    <div className="inline-flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        disabled={actionLoadingId === u.id}
+                                        onClick={() => void handleDeleteUser(u.id)}
+                                        className="px-2 py-1 bg-rose-700 text-white rounded text-[11px] font-semibold cursor-pointer"
+                                      >
+                                        Confirm
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteUserId(null)}
+                                        className="px-2 py-1 border border-slate-300 rounded text-[11px] cursor-pointer"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteUserId(u.id)}
+                                      className="text-rose-700 hover:underline text-[11px] font-semibold px-1 cursor-pointer"
+                                    >
+                                      Delete
+                                    </button>
+                                  )
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
 
@@ -1890,20 +2698,535 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                   </button>
                 </form>
 
-                <div className="bg-white border border-slate-200 rounded-lg p-6 text-xs space-y-2">
-                  <h3 className="font-display font-bold text-sm text-[#10243A]">
-                    Email & Security Integration Status
-                  </h3>
-                  <p className="text-slate-600">
-                    <strong>SMTP Email Delivery & Admin OTP:</strong>{' '}
-                    {smtpConfigured
-                      ? 'Configured via server environment secrets.'
-                      : 'Not yet configured. Add SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, and SMTP_FROM in server secrets to enable live email alerts and Admin Email OTP codes.'}
-                  </p>
+                <div className="bg-white border border-slate-200 rounded-lg p-6 text-xs space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+                    <div className="flex items-center gap-2">
+                      <Mail className="w-5 h-5 text-[#10243A]" />
+                      <div>
+                        <h3 className="font-display font-bold text-sm text-[#10243A]">
+                          SMTP Authentication & Email Delivery Diagnostics
+                        </h3>
+                        <p className="text-[11px] text-slate-500">
+                          Status:{' '}
+                          <span
+                            className={`font-semibold ${
+                              (smtpDiagnostics?.smtpConfigured ?? smtpConfigured)
+                                ? 'text-emerald-700'
+                                : 'text-rose-700'
+                            }`}
+                          >
+                            {(smtpDiagnostics?.smtpConfigured ?? smtpConfigured)
+                              ? 'Connected & Ready'
+                              : `Diagnostic Failure (${smtpDiagnostics?.failureCategory || 'unconfigured'})`}
+                          </span>
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={smtpProbing}
+                      onClick={async () => {
+                        setSmtpProbing(true);
+                        setError(null);
+                        try {
+                          const res = await apiFetch('/api/admin/smtp-diagnostic', {
+                            method: 'POST',
+                          });
+                          const d = await safeParseJson(res);
+                          if (res.ok) {
+                            setSmtpDiagnostics({
+                              smtpConfigured: Boolean(d.smtpConfigured),
+                              smtpIssue: d.smtpIssue || null,
+                              failureCategory: d.failureCategory || 'unknown',
+                              logs: d.logs || [],
+                            });
+                            setSmtpConfigured(Boolean(d.smtpConfigured));
+                            setSmtpIssue(d.smtpIssue || null);
+                            flash(
+                              d.probe?.sent
+                                ? 'Live SMTP connection and login verified.'
+                                : `SMTP Probe [${d.probe?.category || 'failed'}]: ${d.probe?.reason || 'Verification failed'}`
+                            );
+                          }
+                        } catch {
+                          setError('Unable to run live SMTP diagnostic probe.');
+                        } finally {
+                          setSmtpProbing(false);
+                        }
+                      }}
+                      className="px-3.5 py-1.5 bg-[#10243A] text-white rounded text-xs font-semibold hover:bg-[#193555] disabled:opacity-60 cursor-pointer inline-flex items-center gap-1.5"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${smtpProbing ? 'animate-spin' : ''}`} />
+                      {smtpProbing ? 'Probing SMTP...' : 'Run Live SMTP Probe'}
+                    </button>
+                  </div>
+
+                  {(smtpDiagnostics?.smtpIssue || smtpIssue) && (
+                    <div className="p-3 bg-rose-50 border border-rose-200 rounded-md text-rose-900 space-y-1">
+                      <p className="font-semibold uppercase text-[10px] tracking-wider">
+                        Detected Category: {smtpDiagnostics?.failureCategory || 'credentials'}
+                      </p>
+                      <p>{smtpDiagnostics?.smtpIssue || smtpIssue}</p>
+                    </div>
+                  )}
+
+                  {smtpDiagnostics?.logs && smtpDiagnostics.logs.length > 0 ? (
+                    <div className="overflow-x-auto border border-slate-200 rounded-md">
+                      <table className="w-full text-left text-[11px]">
+                        <thead className="bg-[#F2F5F8] text-[#10243A] border-b border-slate-200">
+                          <tr>
+                            <th className="py-2 px-3 font-semibold">Timestamp</th>
+                            <th className="py-2 px-3 font-semibold">Auth Flow</th>
+                            <th className="py-2 px-3 font-semibold">Recipient</th>
+                            <th className="py-2 px-3 font-semibold">Category</th>
+                            <th className="py-2 px-3 font-semibold">Code</th>
+                            <th className="py-2 px-3 font-semibold">Latency</th>
+                            <th className="py-2 px-3 font-semibold">Diagnostic Summary</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {smtpDiagnostics.logs.map((entry) => (
+                            <tr key={entry.id} className="hover:bg-slate-50/70">
+                              <td className="py-2 px-3 font-mono whitespace-nowrap text-slate-500">
+                                {new Date(entry.timestamp).toLocaleTimeString()}
+                              </td>
+                              <td className="py-2 px-3 font-mono font-semibold text-[#10243A]">
+                                {entry.flow}
+                              </td>
+                              <td className="py-2 px-3 font-mono text-slate-600">
+                                {entry.recipient}
+                              </td>
+                              <td className="py-2 px-3">
+                                <span
+                                  className={`px-2 py-0.5 rounded font-semibold uppercase text-[10px] ${
+                                    entry.sent
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : entry.category === 'network_timeout'
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'bg-rose-100 text-rose-800'
+                                  }`}
+                                >
+                                  {entry.sent ? 'delivered' : entry.category}
+                                </span>
+                              </td>
+                              <td className="py-2 px-3 font-mono text-slate-600">
+                                {[entry.smtpCode, entry.responseCode].filter(Boolean).join(' / ') || '—'}
+                              </td>
+                              <td className="py-2 px-3 font-mono text-slate-600">
+                                {entry.durationMs}ms
+                              </td>
+                              <td className="py-2 px-3 text-slate-700 max-w-md">{entry.summary}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <p className="text-slate-500">
+                      No auth-flow SMTP events logged yet in this session. Trigger a login/signup
+                      email or click Run Live SMTP Probe.
+                    </p>
+                  )}
                 </div>
+
+                {securityStatus && (
+                  <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+                      <div className="flex items-center gap-2">
+                        {securityStatus.integrity?.status === 'clean' ? (
+                          <ShieldCheck className="w-5 h-5 text-emerald-700" />
+                        ) : (
+                          <ShieldAlert className="w-5 h-5 text-rose-700" />
+                        )}
+                        <div>
+                          <h3 className="font-display font-bold text-sm text-[#10243A]">
+                            Security Monitoring & File Integrity Baseline
+                          </h3>
+                          <p className="text-[11px] text-slate-500">
+                            Status:{' '}
+                            <span
+                              className={`font-semibold ${
+                                securityStatus.integrity?.status === 'clean'
+                                  ? 'text-emerald-700'
+                                  : 'text-rose-700'
+                              }`}
+                            >
+                              {securityStatus.integrity?.status === 'clean'
+                                ? 'Clean (Baseline Verified)'
+                                : 'Modified Files Detected'}
+                            </span>{' '}
+                            · {securityStatus.integrity?.monitoredFiles ?? 0} core files monitored
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void loadAll()}
+                        className="px-3 py-1.5 border border-slate-300 rounded text-xs font-semibold text-[#10243A] hover:bg-slate-50 cursor-pointer"
+                      >
+                        Re-verify Integrity
+                      </button>
+                    </div>
+
+                    {(securityStatus.integrity?.modifiedFiles?.length > 0 ||
+                      securityStatus.integrity?.missingFiles?.length > 0) && (
+                      <div className="bg-rose-50 border border-rose-200 rounded-md p-3 text-xs text-rose-900 space-y-1">
+                        <p className="font-semibold">Integrity Baseline Changes:</p>
+                        {securityStatus.integrity?.modifiedFiles?.length > 0 && (
+                          <p className="font-mono text-[11px]">
+                            Modified: {securityStatus.integrity.modifiedFiles.join(', ')}
+                          </p>
+                        )}
+                        {securityStatus.integrity?.missingFiles?.length > 0 && (
+                          <p className="font-mono text-[11px]">
+                            Missing: {securityStatus.integrity.missingFiles.join(', ')}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+                      <div className="bg-[#F2F5F8] rounded-md p-3">
+                        <p className="text-[11px] text-slate-500">Failed Logins</p>
+                        <p className="font-mono font-bold text-lg text-[#10243A]">
+                          {securityStatus.counters?.failedLogins ?? 0}
+                        </p>
+                      </div>
+                      <div className="bg-[#F2F5F8] rounded-md p-3">
+                        <p className="text-[11px] text-slate-500">Locked Accounts</p>
+                        <p className="font-mono font-bold text-lg text-[#10243A]">
+                          {securityStatus.counters?.currentlyLockedAccounts ?? 0}
+                        </p>
+                      </div>
+                      <div className="bg-[#F2F5F8] rounded-md p-3">
+                        <p className="text-[11px] text-slate-500">Blocked Uploads</p>
+                        <p className="font-mono font-bold text-lg text-[#10243A]">
+                          {securityStatus.counters?.blockedUploads ?? 0}
+                        </p>
+                      </div>
+                      <div className="bg-[#F2F5F8] rounded-md p-3">
+                        <p className="text-[11px] text-slate-500">Unauthorized Probes</p>
+                        <p className="font-mono font-bold text-lg text-[#10243A]">
+                          {securityStatus.counters?.unauthorizedAttempts ?? 0}
+                        </p>
+                      </div>
+                      <div className="bg-[#F2F5F8] rounded-md p-3">
+                        <p className="text-[11px] text-slate-500">Rate Limit Hits</p>
+                        <p className="font-mono font-bold text-lg text-[#10243A]">
+                          {securityStatus.counters?.rateLimitTriggers ?? 0}
+                        </p>
+                      </div>
+                      <div className="bg-[#F2F5F8] rounded-md p-3">
+                        <p className="text-[11px] text-slate-500">Suspicious Requests</p>
+                        <p className="font-mono font-bold text-lg text-[#10243A]">
+                          {securityStatus.counters?.suspiciousRequests ?? 0}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="text-[11px] text-slate-600 grid grid-cols-1 md:grid-cols-2 gap-2 pt-1">
+                      <p>
+                        <strong>Account Lockout Policy:</strong>{' '}
+                        {securityStatus.controls?.accountLockoutPolicy}
+                      </p>
+                      <p>
+                        <strong>Upload Malware & Polyglot Scanner:</strong>{' '}
+                        {securityStatus.controls?.uploadMalwareScanner ? 'Active' : 'Disabled'}
+                      </p>
+                      <p>
+                        <strong>Encrypted Backup Key:</strong>{' '}
+                        {securityStatus.controls?.backupKeyConfigured
+                          ? 'Configured'
+                          : 'Missing'}
+                      </p>
+                      <p>
+                        <strong>HTTP Security Headers:</strong>{' '}
+                        {(securityStatus.controls?.headersEnabled || []).join(', ')}
+                      </p>
+                    </div>
+
+                    {Array.isArray(securityStatus.recentAlerts) &&
+                      securityStatus.recentAlerts.length > 0 && (
+                        <div className="border-t border-slate-200 pt-3">
+                          <p className="text-xs font-semibold text-[#10243A] mb-2">
+                            Recent Security Alerts ({securityStatus.recentAlerts.length})
+                          </p>
+                          <div className="space-y-1.5 max-h-48 overflow-y-auto text-[11px]">
+                            {securityStatus.recentAlerts.slice(0, 10).map((al: any) => (
+                              <div
+                                key={al.id}
+                                className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded px-3 py-1.5"
+                              >
+                                <div>
+                                  <span className="font-mono font-semibold text-[#10243A]">
+                                    [{String(al.severity || 'info').toUpperCase()}] {al.action}
+                                  </span>{' '}
+                                  <span className="text-slate-600">
+                                    · {al.actorEmail} {al.details ? `(${al.details})` : ''}
+                                  </span>
+                                </div>
+                                <span className="font-mono text-slate-400">
+                                  {al.timestamp ? new Date(al.timestamp).toLocaleTimeString() : ''}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                  </div>
+                )}
+
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setError(null);
+                    if (pwForm.newPassword !== pwForm.confirmPassword) {
+                      setError('New password and confirmation do not match.');
+                      return;
+                    }
+                    setPwSubmitting(true);
+                    try {
+                      const res = await apiFetch('/api/auth/change-password', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(pwForm),
+                      });
+                      const data = await safeParseJson(res);
+                      if (!res.ok) {
+                        setError(data.error || 'Failed to update password.');
+                        return;
+                      }
+                      setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+                      flash('Administrator password updated.');
+                    } catch (err: any) {
+                      setError(err.message || 'Failed to update password.');
+                    } finally {
+                      setPwSubmitting(false);
+                    }
+                  }}
+                  className="bg-white border border-slate-200 rounded-lg p-6 space-y-4 max-w-2xl"
+                >
+                  <div className="flex items-center gap-2">
+                    <KeyRound className="w-4 h-4 text-[#10243A]" />
+                    <h3 className="font-display font-bold text-sm text-[#10243A]">
+                      Change Administrator Password
+                    </h3>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                    <input
+                      type="password"
+                      required
+                      placeholder="Current Password *"
+                      value={pwForm.currentPassword}
+                      onChange={(e) =>
+                        setPwForm({ ...pwForm, currentPassword: e.target.value })
+                      }
+                      className="px-3 py-2 border border-slate-300 rounded-md"
+                    />
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      placeholder="New Password (8+ chars, Aa1) *"
+                      value={pwForm.newPassword}
+                      onChange={(e) => setPwForm({ ...pwForm, newPassword: e.target.value })}
+                      className="px-3 py-2 border border-slate-300 rounded-md"
+                    />
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      placeholder="Confirm New Password *"
+                      value={pwForm.confirmPassword}
+                      onChange={(e) =>
+                        setPwForm({ ...pwForm, confirmPassword: e.target.value })
+                      }
+                      className="px-3 py-2 border border-slate-300 rounded-md"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={pwSubmitting}
+                    className="px-5 py-2.5 bg-[#10243A] text-white text-xs font-semibold rounded-md disabled:opacity-60 cursor-pointer"
+                  >
+                    {pwSubmitting ? 'Updating...' : 'Update Password'}
+                  </button>
+                </form>
               </div>
             )}
           </>
+        )}
+
+        {/* User Detail Modal */}
+        {(selectedUserDetail || detailLoading) && (
+          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+            <div className="bg-white border border-slate-200 rounded-lg max-w-lg w-full p-6 space-y-5 shadow-lg">
+              <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-3">
+                <div>
+                  <p className="text-[11px] font-mono uppercase tracking-wider text-slate-500">
+                    Account Inspection
+                  </p>
+                  <h3 className="font-display font-bold text-lg text-[#10243A]">
+                    {detailLoading ? 'Loading profile...' : selectedUserDetail?.name}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedUserDetail(null)}
+                  className="p-1 rounded hover:bg-slate-100 text-slate-500 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {!detailLoading && selectedUserDetail && (
+                <>
+                  <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <p className="text-slate-500">Email</p>
+                      <p className="font-semibold text-[#10243A] break-all">
+                        {selectedUserDetail.email}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500">Phone</p>
+                      <p className="font-mono font-semibold text-[#10243A]">
+                        {selectedUserDetail.phone || '—'}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500">Role</p>
+                      <p className="font-semibold text-[#10243A] capitalize">
+                        {selectedUserDetail.role}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500">Account Status</p>
+                      <span
+                        className={`inline-block mt-0.5 px-2 py-0.5 border rounded text-[11px] font-semibold capitalize ${statusBadgeClass(
+                          selectedUserDetail.status
+                        )}`}
+                      >
+                        {selectedUserDetail.status}
+                      </span>
+                    </div>
+                    <div>
+                      <p className="text-slate-500">Company</p>
+                      <p className="font-semibold text-[#10243A]">
+                        {selectedUserDetail.companyName || '—'}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500">Created On</p>
+                      <p className="font-mono text-[#10243A]">
+                        {selectedUserDetail.createdAt
+                          ? new Date(selectedUserDetail.createdAt).toLocaleDateString()
+                          : '—'}
+                      </p>
+                    </div>
+                    {selectedUserDetail.role === 'customer' && (
+                      <div>
+                        <p className="text-slate-500">Total Bookings</p>
+                        <p className="font-mono font-semibold text-[#10243A]">
+                          {selectedUserDetail.bookingCount ?? 0}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
+                  {selectedUserDetail.role === 'driver' && (
+                    <div className="bg-[#F2F5F8] border border-slate-200 rounded-md p-4 space-y-2 text-xs">
+                      <p className="font-semibold text-[#10243A]">
+                        Driver License & Vehicle Registration
+                      </p>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <span className="text-slate-500 block">License Number</span>
+                          <span className="font-mono font-semibold text-[#10243A]">
+                            {selectedUserDetail.driverProfile?.licenseNumber || 'Not provided'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 block">Vehicle Number</span>
+                          <span className="font-mono font-semibold text-[#10243A]">
+                            {selectedUserDetail.driverProfile?.vehicleNumber || 'Not provided'}
+                          </span>
+                        </div>
+                        <div className="col-span-2">
+                          <span className="text-slate-500 block">Vehicle Type</span>
+                          <span className="font-semibold text-[#10243A]">
+                            {selectedUserDetail.driverProfile?.vehicleType || 'Not provided'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-200">
+                    {selectedUserDetail.status === 'pending' && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={actionLoadingId === selectedUserDetail.id}
+                          onClick={() =>
+                            void handleUserStatusAction(selectedUserDetail.id, 'approve')
+                          }
+                          className="px-3 py-1.5 bg-emerald-700 text-white rounded text-xs font-semibold cursor-pointer"
+                        >
+                          Approve Driver
+                        </button>
+                        <button
+                          type="button"
+                          disabled={actionLoadingId === selectedUserDetail.id}
+                          onClick={() =>
+                            void handleUserStatusAction(selectedUserDetail.id, 'reject')
+                          }
+                          className="px-3 py-1.5 border border-rose-300 text-rose-700 rounded text-xs font-semibold cursor-pointer"
+                        >
+                          Reject
+                        </button>
+                      </>
+                    )}
+                    {selectedUserDetail.id !== user.id &&
+                      selectedUserDetail.status !== 'blocked' && (
+                        <button
+                          type="button"
+                          disabled={actionLoadingId === selectedUserDetail.id}
+                          onClick={() =>
+                            void handleUserStatusAction(selectedUserDetail.id, 'block')
+                          }
+                          className="px-3 py-1.5 border border-amber-300 text-amber-800 rounded text-xs font-semibold cursor-pointer"
+                        >
+                          Block User
+                        </button>
+                      )}
+                    {selectedUserDetail.status === 'blocked' && (
+                      <button
+                        type="button"
+                        disabled={actionLoadingId === selectedUserDetail.id}
+                        onClick={() =>
+                          void handleUserStatusAction(selectedUserDetail.id, 'unblock')
+                        }
+                        className="px-3 py-1.5 border border-emerald-300 text-emerald-800 rounded text-xs font-semibold cursor-pointer"
+                      >
+                        Unblock User
+                      </button>
+                    )}
+                    {selectedUserDetail.id !== user.id && (
+                      <button
+                        type="button"
+                        disabled={actionLoadingId === selectedUserDetail.id}
+                        onClick={() => void handleDeleteUser(selectedUserDetail.id)}
+                        className="px-3 py-1.5 bg-rose-700 text-white rounded text-xs font-semibold cursor-pointer"
+                      >
+                        Delete User
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
         )}
       </main>
     </div>

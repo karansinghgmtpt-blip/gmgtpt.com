@@ -11,7 +11,7 @@
 
 @layer base {
   html {
-    scroll-behavior: smooth;
+    scroll-behavior: auto;
     font-family: var(--font-sans);
   }
 
@@ -24,8 +24,378 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* ============================================================================
+   SIGNATURE VISUAL & MOTION PRIMITIVES (GPU transform & opacity only)
+   ============================================================================ */
+:root {
+  --ease-expo: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+@property --border-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes gmgBlobDrift {
+  0% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(4vw, -3vh, 0) scale(1.07); }
+  100% { transform: translate3d(-3vw, 4vh, 0) scale(0.95); }
+}
+
+@keyframes gmgSpinBorder {
+  to { --border-angle: 360deg; }
+}
+
+@keyframes gmgMarqueeScroll {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(-50%, 0, 0); }
+}
+
+@keyframes gmgRipple {
+  to {
+    transform: scale(3.6);
+    opacity: 0;
+  }
+}
+
+@keyframes gmgSkeletonShimmer {
+  to {
+    background-position: -200% 0;
+  }
+}
+
+.gmg-mesh-blob {
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(95px);
+  will-change: transform;
+  animation: gmgBlobDrift 22s ease-in-out infinite alternate;
+  pointer-events: none;
+}
+
+.gmg-grain-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 65;
+  pointer-events: none;
+  opacity: 0.032;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+.gmg-scroll-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 3px;
+  z-index: 90;
+  transform-origin: left center;
+  transform: scaleX(0);
+  background: linear-gradient(90deg, #D6A83E 0%, #38BDF8 55%, #F6E2A8 100%);
+  pointer-events: none;
+  will-change: transform;
+}
+
+.gmg-gradient-text {
+  background: linear-gradient(125deg, #FFFFFF 12%, #F3D48B 54%, #38BDF8 96%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.gmg-var-weight {
+  font-variation-settings: "wght" 500;
+  transition: font-variation-settings 320ms var(--ease-expo);
+}
+.gmg-var-weight:hover {
+  font-variation-settings: "wght" 780;
+}
+
+.gmg-outline-fill {
+  color: transparent;
+  -webkit-text-stroke: 1.4px rgba(16, 36, 58, 0.38);
+  background: linear-gradient(90deg, #10243A, #D6A83E) no-repeat;
+  background-size: 0% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  transition: background-size 550ms var(--ease-expo);
+}
+.gmg-outline-fill:hover,
+.gmg-outline-fill.is-filled {
+  background-size: 100% 100%;
+}
+
+.gmg-outline-fill-dark {
+  color: transparent;
+  -webkit-text-stroke: 1.4px rgba(255, 255, 255, 0.38);
+  background: linear-gradient(90deg, #FFFFFF, #D6A83E) no-repeat;
+  background-size: 0% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  transition: background-size 550ms var(--ease-expo);
+}
+.gmg-outline-fill-dark:hover,
+.gmg-outline-fill-dark.is-filled {
+  background-size: 100% 100%;
+}
+
+.gmg-glass-card {
+  position: relative;
+  overflow: hidden;
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  transform-style: preserve-3d;
+}
+
+.gmg-glass-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(
+    340px circle at var(--mx, -999px) var(--my, -999px),
+    rgba(214, 168, 62, 0.16),
+    rgba(56, 189, 248, 0.08) 45%,
+    transparent 70%
+  );
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 280ms ease;
+}
+
+.gmg-glass-card:hover::before {
+  opacity: 1;
+}
+
+.gmg-glow-border::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1px;
+  border-radius: inherit;
+  background: conic-gradient(
+    from var(--border-angle, 0deg),
+    transparent 62%,
+    #D6A83E 78%,
+    #38BDF8 90%,
+    transparent 98%
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+  opacity: 0.45;
+  animation: gmgSpinBorder 8s linear infinite;
+}
+
+.gmg-tilt-glare {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(
+    240px circle at var(--gx, 50%) var(--gy, 50%),
+    rgba(255, 255, 255, 0.14),
+    transparent 62%
+  );
+  opacity: 0;
+  transition: opacity 250ms ease;
+}
+.gmg-glass-card:hover .gmg-tilt-glare {
+  opacity: 1;
+}
+
+.gmg-marquee-track {
+  display: flex;
+  width: max-content;
+  gap: 2.5rem;
+  animation: gmgMarqueeScroll 28s linear infinite;
+}
+.gmg-marquee-wrap:hover .gmg-marquee-track {
+  animation-play-state: paused;
+}
+
+.gmg-ripple-btn {
+  position: relative;
+  overflow: hidden;
+}
+.gmg-ripple-el {
+  position: absolute;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.35);
+  transform: scale(0);
+  animation: gmgRipple 520ms var(--ease-expo) forwards;
+  pointer-events: none;
+}
+
+.gmg-switch-knob {
+  transition: transform 420ms var(--ease-bounce), background-color 240ms ease;
+}
+
+.gmg-skeleton-line {
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.06) 25%,
+    rgba(255, 255, 255, 0.14) 50%,
+    rgba(255, 255, 255, 0.06) 75%
+  );
+  background-size: 200% 100%;
+  animation: gmgSkeletonShimmer 1.3s ease-in-out infinite;
+}
+
+/* Animated Floating Label Fields */
+.gmg-float-field {
+  position: relative;
+}
+.gmg-float-field input,
+.gmg-float-field textarea {
+  width: 100%;
+  padding: 1.25rem 0.95rem 0.55rem;
+  border-radius: 0.5rem;
+  transition: border-color 240ms ease, background-color 240ms ease;
+}
+.gmg-float-field label {
+  position: absolute;
+  left: 0.95rem;
+  top: 0.95rem;
+  font-size: 0.85rem;
+  pointer-events: none;
+  transform-origin: left top;
+  transition: transform 240ms var(--ease-expo), color 240ms ease;
+}
+.gmg-float-field input:focus + label,
+.gmg-float-field input:not(:placeholder-shown) + label,
+.gmg-float-field textarea:focus + label,
+.gmg-float-field textarea:not(:placeholder-shown) + label {
+  transform: translate3d(0, -0.58rem, 0) scale(0.78);
+  color: #D6A83E;
+}
+
+/* Desktop Custom Cursor + Floating Hover Preview */
+.gmg-cursor-dot,
+.gmg-cursor-ring {
+  position: fixed;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  z-index: 120;
+  border-radius: 9999px;
+  opacity: 0;
+  transform: translate3d(-120px, -120px, 0);
+  transition:
+    opacity 200ms ease,
+    width 240ms var(--ease-expo),
+    height 240ms var(--ease-expo),
+    border-color 240ms ease,
+    background-color 240ms ease;
+}
+.gmg-cursor-dot {
+  width: 7px;
+  height: 7px;
+  margin: -3.5px 0 0 -3.5px;
+  background: #D6A83E;
+}
+.gmg-cursor-ring {
+  width: 34px;
+  height: 34px;
+  margin: -17px 0 0 -17px;
+  border: 1.5px solid rgba(214, 168, 62, 0.55);
+}
+body.gmg-has-cursor .gmg-cursor-dot,
+body.gmg-has-cursor .gmg-cursor-ring {
+  opacity: 1;
+}
+body.gmg-has-cursor.gmg-cursor-active .gmg-cursor-ring {
+  width: 54px;
+  height: 54px;
+  margin: -27px 0 0 -27px;
+  border-color: #38BDF8;
+  background-color: rgba(56, 189, 248, 0.08);
+}
+
+.gmg-hover-preview {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 240px;
+  height: 150px;
+  border-radius: 0.75rem;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 110;
+  opacity: 0;
+  border: 1px solid rgba(214, 168, 62, 0.35);
+  box-shadow: 0 24px 60px rgba(6, 14, 26, 0.55);
+  transform: translate3d(-400px, -400px, 0) scale(0.92);
+  transition: opacity 240ms var(--ease-expo), transform 240ms var(--ease-expo);
+}
+.gmg-hover-preview.is-visible {
+  opacity: 1;
+}
+
+/* Curtain & Section Clip-Path Reveals (GPU clip-path + opacity only) */
+.gmg-preloader-curtain {
+  clip-path: inset(0 0 0 0);
+  transition: clip-path 620ms var(--ease-expo), opacity 420ms ease;
+}
+.gmg-preloader-curtain.is-opening {
+  clip-path: inset(0 0 100% 0);
+}
+
+.gmg-clip-wipe {
+  clip-path: inset(0 0 0 0);
+  will-change: clip-path, transform;
+}
+
+/* Subtle RGB-Split / Chromatic Aberration Hover on Selected Fleet Media */
+.gmg-rgb-glitch {
+  position: relative;
+  overflow: hidden;
+}
+.gmg-rgb-glitch-layer {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+  mix-blend-mode: screen;
+  transition: transform 280ms var(--ease-expo), opacity 240ms ease;
+}
+.gmg-rgb-glitch:hover .gmg-rgb-glitch-r {
+  opacity: 0.34;
+  transform: translate3d(-4px, 0, 0);
+}
+.gmg-rgb-glitch:hover .gmg-rgb-glitch-b {
+  opacity: 0.34;
+  transform: translate3d(4px, 0, 0);
+}
+
+/* Morphing SVG Liquid Shape Drift */
+@keyframes gmgLiquidFloat {
+  0% { transform: translate3d(0, 0, 0) rotate(0deg) scale(1); }
+  50% { transform: translate3d(18px, -14px, 0) rotate(8deg) scale(1.06); }
+  100% { transform: translate3d(-12px, 12px, 0) rotate(-6deg) scale(0.96); }
+}
+.gmg-liquid-blob {
+  animation: gmgLiquidFloat 16s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  html {
-    scroll-behavior: auto;
+  .gmg-mesh-blob,
+  .gmg-marquee-track,
+  .gmg-glow-border::after,
+  .gmg-skeleton-line,
+  .gmg-liquid-blob {
+    animation: none !important;
+  }
+  .gmg-cursor-dot,
+  .gmg-cursor-ring,
+  .gmg-hover-preview,
+  .gmg-rgb-glitch-layer {
+    display: none !important;
+  }
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
   }
 }

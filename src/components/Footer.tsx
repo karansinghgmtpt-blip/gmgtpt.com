@@ -80,8 +80,18 @@ export function Footer({ onNavigate }: { onNavigate: (path: string) => void }) {
                 </button>
               </li>
               <li>
-                <button type="button" onClick={() => onNavigate('/login')} className="hover:text-white cursor-pointer">
-                  Customer / Driver / Admin Login
+                <button type="button" onClick={() => onNavigate('/customer/login')} className="hover:text-white cursor-pointer">
+                  Customer Portal
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => onNavigate('/driver/login')} className="hover:text-white cursor-pointer">
+                  Driver Portal
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => onNavigate('/admin/login')} className="hover:text-white cursor-pointer">
+                  Admin Login
                 </button>
               </li>
             </ul>

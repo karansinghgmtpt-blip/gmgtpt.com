@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { CheckCircle2, Send } from 'lucide-react';
+import { fetchJsonWithRetry } from '../lib/http';
 import { MapsRoutePicker, type RouteSelection } from '../components/MapsRoutePicker';
 
 export function QuotePage({ initialService = '' }: { initialService?: string }) {
@@ -32,7 +33,7 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
     setError(null);
     setSubmitting(true);
     try {
-      const res = await fetch('/api/enquiries', {
+      const { res, data } = await fetchJsonWithRetry('/api/enquiries', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -52,7 +53,6 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
               : ''),
         }),
       });
-      const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to submit quote request.');
       setSubmitted(true);
     } catch (err: any) {

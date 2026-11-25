@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowRight, Bell, Check, CheckCircle2, Clock, Mail, MapPin, Search, Truck } from 'lucide-react';
+import { fetchJsonWithRetry } from '../lib/http';
 
 interface TrackBookingPayload {
   booking: {
@@ -85,8 +86,9 @@ export function TrackMyBooking({
     setAlertsOptIn(false);
     setLoading(true);
     try {
-      const res = await fetch(`/api/bookings/track?ref=${encodeURIComponent(normalized)}`);
-      const data = await res.json();
+      const { res, data } = await fetchJsonWithRetry(
+        `/api/bookings/track?ref=${encodeURIComponent(normalized)}`
+      );
       if (!res.ok) {
         throw new Error(data.error || 'Booking reference not found.');
       }
@@ -119,7 +121,7 @@ export function TrackMyBooking({
     setAlertSuccess(null);
     setAlertSubmitting(true);
     try {
-      const res = await fetch('/api/bookings/track/alerts', {
+      const { res, data } = await fetchJsonWithRetry('/api/bookings/track/alerts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -127,7 +129,6 @@ export function TrackMyBooking({
           email: alertEmail.trim(),
         }),
       });
-      const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || 'Unable to enable email updates.');
       }

@@ -1,4 +1,5 @@
 export type UserRole = 'admin' | 'driver' | 'customer';
+export type UserStatus = 'active' | 'pending' | 'blocked';
 
 export interface AuthUser {
   id: number;
@@ -7,6 +8,37 @@ export interface AuthUser {
   companyName?: string | null;
   phone?: string | null;
   role: UserRole;
+  status?: UserStatus;
+  createdAt?: string;
+}
+
+export interface DriverProfileRecord {
+  id: number;
+  userId: number;
+  licenseNumber: string;
+  vehicleType: string;
+  vehicleNumber: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface DirectoryUserRecord {
+  id: number;
+  email: string;
+  name: string;
+  companyName: string | null;
+  phone: string | null;
+  role: UserRole;
+  status: UserStatus;
+  isActive: boolean;
+  otpEnabled: boolean;
+  createdAt: string;
+  licenseNumber: string | null;
+  vehicleType: string | null;
+  vehicleNumber: string | null;
+  fleetStatus: string | null;
+  bookingCount: number;
+  totalBilledAed: number;
 }
 
 export interface FleetUnit {

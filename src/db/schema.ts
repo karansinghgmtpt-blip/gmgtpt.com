@@ -16,9 +16,36 @@ export const users = pgTable('users', {
   companyName: text('company_name'),
   phone: text('phone'),
   role: text('role').notNull().default('customer'), // 'admin' | 'driver' | 'customer'
+  status: text('status').notNull().default('active'), // 'active' | 'pending' | 'blocked'
   passwordHash: text('password_hash'),
   otpEnabled: boolean('otp_enabled').notNull().default(true),
   isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const driversProfile = pgTable('drivers_profile', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull()
+    .unique(),
+  licenseNumber: text('license_number').notNull().unique(),
+  vehicleType: text('vehicle_type').notNull(),
+  vehicleNumber: text('vehicle_number').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const passwordResets = pgTable('password_resets', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  email: text('email').notNull(),
+  role: text('role').notNull(),
+  tokenHash: text('token_hash').notNull().unique(),
+  expiresAt: timestamp('expires_at').notNull(),
+  used: boolean('used').notNull().default(false),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
