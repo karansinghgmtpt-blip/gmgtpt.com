@@ -12,12 +12,14 @@ import {
 import { useSite } from '../context/SiteContext';
 import { SafeImage } from '../components/SafeImage';
 import { TrackMyBooking } from '../components/TrackMyBooking';
+import { HeroStory } from '../components/HeroStory';
 import { fetchJsonWithRetry } from '../lib/http';
 import { EFFECTS_CONFIG } from '../config/effectsConfig';
 import {
   emitHoverPreview,
   isFinePointerDesktop,
   prefersReducedMotion,
+  safeStartViewTransition,
 } from '../components/MotionShell';
 import {
   ConstellationCanvas,
@@ -272,7 +274,6 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
   const totalFleetCount = fleet.length || 9;
 
   const pageRef = useRef<HTMLDivElement | null>(null);
-  const heroBgRef = useRef<HTMLDivElement | null>(null);
   const storyPinRef = useRef<HTMLDivElement | null>(null);
   const expandVideoRef = useRef<HTMLDivElement | null>(null);
   const horizWrapRef = useRef<HTMLDivElement | null>(null);
@@ -325,19 +326,6 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
           stagger: 0.045,
           ease: 'power3.out',
           clearProps: 'transform,opacity',
-        });
-      }
-
-      if (EFFECTS_CONFIG.heroParallax && heroBgRef.current) {
-        gsap.to(heroBgRef.current, {
-          yPercent: 14,
-          ease: 'none',
-          scrollTrigger: {
-            trigger: heroBgRef.current,
-            start: 'top top',
-            end: 'bottom top',
-            scrub: true,
-          },
         });
       }
 
@@ -478,18 +466,7 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
   }, [filteredGallery.length]);
 
   const handleFilterChange = (nextFilter: 'All' | 'Container' | 'Flatbed') => {
-    const docAny = document as Document & {
-      startViewTransition?: (cb: () => void) => void;
-    };
-    if (
-      EFFECTS_CONFIG.viewTransitionsApi &&
-      typeof docAny.startViewTransition === 'function' &&
-      !prefersReducedMotion()
-    ) {
-      docAny.startViewTransition(() => setGalleryFilter(nextFilter));
-    } else {
-      setGalleryFilter(nextFilter);
-    }
+    safeStartViewTransition(() => setGalleryFilter(nextFilter));
   };
 
   const handleQuickEnquirySubmit = async (e: React.FormEvent) => {
@@ -534,45 +511,12 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
 
   return (
     <div ref={pageRef} className="overflow-x-clip">
-      {/* 1. CINEMATIC HERO WITH BACKGROUND VIDEO + POSTER FALLBACK + THREE.JS + PARALLAX */}
-      <section className="relative bg-[#07111E] text-white overflow-hidden min-h-[620px] flex items-center">
-        <div
-          className="gmg-mesh-blob w-[460px] h-[460px] -top-28 -left-24 bg-[#D6A83E]/20"
-          aria-hidden="true"
-        />
-        <div
-          className="gmg-mesh-blob w-[520px] h-[520px] -bottom-32 right-0 bg-[#38BDF8]/15"
-          style={{ animationDelay: '-8s' }}
-          aria-hidden="true"
-        />
-
-        {/* Parallax Hero Video with Poster Fallback (swaps to still image on reduced-motion) */}
-        <div ref={heroBgRef} className="absolute -inset-y-10 inset-x-0 z-0 opacity-40">
-          {useHeroVideo ? (
-            <video
-              autoPlay
-              loop
-              muted
-              playsInline
-              poster="/src/assets/images/hero_dubai_container_truck_1795545269245.jpg"
-              className="w-full h-full object-cover object-center"
-            >
-              <source src="/assets/videos/hero-fleet.mp4" type="video/mp4" />
-            </video>
-          ) : (
-            <SafeImage
-              src="/src/assets/images/hero_dubai_container_truck_1795545269245.jpg"
-              alt="GMG TRANSPORT LLC container truck operating near Jebel Ali Port in Dubai"
-              className="w-full h-full object-cover object-center"
-            />
-          )}
-          <div className="absolute inset-0 bg-gradient-to-r from-[#07111E] via-[#07111E]/85 to-[#07111E]/50" />
-        </div>
-
+      {/* 1. CINEMATIC PINNED HERO STORY (8-FRAME SCROLL-SCRUBBED CONTAINER JOURNEY + THREE.JS) */}
+      <HeroStory>
         <HeroWebGL />
 
-        <div className="relative z-20 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-20 lg:py-28 w-full">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
+        <div className="relative z-20 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 lg:py-20 w-full flex-1 flex items-center">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center w-full">
             <div className="lg:col-span-7 space-y-6">
               <p className="font-mono text-xs tracking-wider uppercase text-[#F3D48B]">
                 <ScrambleText text="ESTABLISHED 2022 · UNITED ARAB EMIRATES · FREIGHT LOGISTICS" />
@@ -688,7 +632,7 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
             </div>
           </div>
         </div>
-      </section>
+      </HeroStory>
 
       {/* 2. INFINITE MARQUEE + VIDEO MASKED HEADLINE */}
       {EFFECTS_CONFIG.marqueeTicker && (

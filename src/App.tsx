@@ -24,7 +24,8 @@ import {
 } from './pages/CustomerDashboard';
 import { DriverDashboard } from './pages/DriverDashboard';
 import { AdminDashboard } from './pages/AdminDashboard';
-import { MotionShell, prefersReducedMotion } from './components/MotionShell';
+import { MotionShell, safeStartViewTransition } from './components/MotionShell';
+import { DEFAULT_PUBLIC_ORIGIN, resolveSeoForPath } from './lib/seoMeta';
 
 const KNOWN_ROUTES = [
   '/',
@@ -67,6 +68,53 @@ function AppShell() {
     };
   }, []);
 
+  useEffect(() => {
+    const isLocalOrigin = /^(localhost|127\.0\.0\.1|0\.0\.0\.0)$/i.test(window.location.hostname);
+    const origin = isLocalOrigin ? DEFAULT_PUBLIC_ORIGIN : window.location.origin;
+    const seo = resolveSeoForPath(path, origin);
+
+    document.title = seo.title;
+
+    const upsertMeta = (attrName: 'name' | 'property', key: string, value: string) => {
+      let el = document.head.querySelector<HTMLMetaElement>(`meta[${attrName}="${key}"]`);
+      if (!el) {
+        el = document.createElement('meta');
+        el.setAttribute(attrName, key);
+        document.head.appendChild(el);
+      }
+      el.setAttribute('content', value);
+    };
+
+    let canonicalEl = document.head.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    if (!canonicalEl) {
+      canonicalEl = document.createElement('link');
+      canonicalEl.setAttribute('rel', 'canonical');
+      document.head.appendChild(canonicalEl);
+    }
+    canonicalEl.setAttribute('href', seo.canonicalUrl);
+
+    upsertMeta('name', 'description', seo.description);
+    upsertMeta('name', 'robots', seo.robots);
+    upsertMeta('property', 'og:site_name', seo.siteName);
+    upsertMeta('property', 'og:type', seo.ogType);
+    upsertMeta('property', 'og:title', seo.title);
+    upsertMeta('property', 'og:description', seo.description);
+    upsertMeta('property', 'og:url', seo.url);
+    upsertMeta('property', 'og:image', seo.imageUrl);
+    if (seo.imageUrl.startsWith('https://')) {
+      upsertMeta('property', 'og:image:secure_url', seo.imageUrl);
+    }
+    upsertMeta('property', 'og:image:type', seo.imageType);
+    upsertMeta('property', 'og:image:width', String(seo.imageWidth));
+    upsertMeta('property', 'og:image:height', String(seo.imageHeight));
+    upsertMeta('property', 'og:image:alt', seo.imageAlt);
+    upsertMeta('name', 'twitter:card', seo.twitterCard);
+    upsertMeta('name', 'twitter:title', seo.title);
+    upsertMeta('name', 'twitter:description', seo.description);
+    upsertMeta('name', 'twitter:image', seo.imageUrl);
+    upsertMeta('name', 'twitter:image:alt', seo.imageAlt);
+  }, [path]);
+
   const navigate = useCallback((nextPath: string) => {
     const nextPathname = nextPath.split('?')[0] || '/';
     if (nextPath !== window.location.pathname + window.location.search) {
@@ -78,17 +126,7 @@ function AppShell() {
       window.scrollTo({ top: 0, behavior: 'auto' });
     };
 
-    const docAny = document as Document & {
-      startViewTransition?: (cb: () => void) => { finished: Promise<void> };
-    };
-
-    if (typeof docAny.startViewTransition === 'function' && !prefersReducedMotion()) {
-      docAny.startViewTransition(() => {
-        applyNav();
-      });
-    } else {
-      applyNav();
-    }
+    safeStartViewTransition(applyNav);
   }, []);
 
   const isInternalConsole = [

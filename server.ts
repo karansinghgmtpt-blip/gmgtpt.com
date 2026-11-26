@@ -106,6 +106,11 @@ import {
   requireAuth,
   requireRole,
 } from './src/middleware/auth.ts';
+import {
+  DEFAULT_PUBLIC_ORIGIN,
+  renderSeoMetaBlock,
+  resolveSeoForPath,
+} from './src/lib/seoMeta.ts';
 
 const PORT = 3000;
 const UPLOAD_ROOT = path.resolve(process.cwd(), 'uploads');
@@ -118,18 +123,42 @@ function parsePositiveId(val: unknown): number | null {
 }
 
 function getAppBaseUrl(req?: express.Request): string {
+  if (req) {
+    const rawForwardedHost = Array.isArray(req.headers['x-forwarded-host'])
+      ? req.headers['x-forwarded-host'][0]
+      : req.headers['x-forwarded-host'];
+    const rawHost = (rawForwardedHost || req.get('host') || '').split(',')[0].trim();
+    if (
+      rawHost &&
+      /^[a-z0-9.-]+(:\d+)?$/i.test(rawHost) &&
+      !/^(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/i.test(rawHost)
+    ) {
+      const rawProto = Array.isArray(req.headers['x-forwarded-proto'])
+        ? req.headers['x-forwarded-proto'][0]
+        : req.headers['x-forwarded-proto'];
+      const proto =
+        (rawProto || '').split(',')[0].trim().toLowerCase() === 'http'
+          ? 'http'
+          : (rawProto || '').split(',')[0].trim().toLowerCase() === 'https'
+            ? 'https'
+            : 'https';
+      return `${proto}://${rawHost}`;
+    }
+  }
   const envUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
   if (envUrl && /^https?:\/\//i.test(envUrl)) {
     return envUrl;
   }
-  if (req) {
-    const proto = req.headers['x-forwarded-proto'] === 'https' ? 'https' : req.protocol || 'http';
-    const host = req.get('host');
-    if (host && /^[a-z0-9.-]+(:\d+)?$/i.test(host)) {
-      return `${proto}://${host}`;
-    }
-  }
-  return 'http://localhost:3000';
+  return DEFAULT_PUBLIC_ORIGIN;
+}
+
+function injectRouteSeoMeta(html: string, req: express.Request) {
+  const seoMeta = resolveSeoForPath(req.path, getAppBaseUrl(req));
+  const renderedBlock = `<!-- SEO_META_START -->\n    ${renderSeoMetaBlock(seoMeta)}\n    <!-- SEO_META_END -->`;
+  const updatedHtml = /<!-- SEO_META_START -->[\s\S]*?<!-- SEO_META_END -->/.test(html)
+    ? html.replace(/<!-- SEO_META_START -->[\s\S]*?<!-- SEO_META_END -->/, renderedBlock)
+    : html.replace('</head>', `    ${renderedBlock}\n  </head>`);
+  return { html: updatedHtml, seoMeta };
 }
 
 async function notifyBookingSubscribers(params: {
@@ -294,7 +323,7 @@ async function startServer() {
           details: `Untrusted Origin rejected`,
           ipAddress: req.ip,
         });
-        return res.status(403).json({ error: 'Forbidden: Cross-origin request denied.' });
+        return res.status(401).json({ error: 'Forbidden: Cross-origin request denied.' });
       }
 
       res.setHeader('Access-Control-Allow-Origin', origin);
@@ -845,13 +874,13 @@ async function startServer() {
     try {
       await ensureInitialSeed();
       if (process.env.ADMIN_PASSCODE || process.env.ADMIN_PASSWORD) {
-        return res.status(403).json({
+        return res.status(409).json({
           error: 'Administrator credentials are managed via server environment configuration.',
         });
       }
       const alreadyClaimed = await hasAnyClaimedAdmin();
       if (alreadyClaimed) {
-        return res.status(403).json({
+        return res.status(409).json({
           error: 'Administrator account has already been claimed. Please sign in.',
         });
       }
@@ -963,7 +992,7 @@ async function startServer() {
           actorRole: existingUser.role,
           ipAddress: req.ip,
         });
-        return res.status(403).json({
+        return res.status(401).json({
           error: 'Access denied: Only administrator accounts can sign in through the Admin Portal.',
         });
       }
@@ -1021,7 +1050,7 @@ async function startServer() {
       }
 
       if (adminUser.status === 'blocked' || !adminUser.isActive) {
-        return res.status(403).json({
+        return res.status(401).json({
           error: 'This administrator account has been disabled or blocked.',
         });
       }
@@ -1052,7 +1081,7 @@ async function startServer() {
               details: `[${mailResult.category || 'unknown'}] ${mailResult.reason || 'SMTP delivery failed'}`,
               ipAddress: req.ip,
             });
-            return res.status(502).json({
+            return res.status(500).json({
               error: `${mailResult.reason || 'Unable to send OTP email.'} Update SMTP_PASS in Secrets or sign in with Owner Google Sign-In.`,
               emailDeliveryFailed: true,
               smtpDiagnostic: mailResult.diagnostic || null,
@@ -1139,7 +1168,7 @@ async function startServer() {
 
       const adminUser = await getUserByEmail(challenge.email);
       if (!adminUser || adminUser.role !== 'admin' || !adminUser.isActive || adminUser.status !== 'active') {
-        return res.status(403).json({ error: 'Administrator account unavailable.' });
+        return res.status(401).json({ error: 'Administrator account unavailable.' });
       }
 
       const otpCode = String(crypto.randomInt(100000, 999999));
@@ -1154,7 +1183,7 @@ async function startServer() {
 
       if (!mailResult.sent) {
         if (otpRecord?.id) await markOtpUsed(otpRecord.id);
-        return res.status(502).json({
+        return res.status(500).json({
           error: mailResult.reason || 'Unable to resend OTP email.',
           smtpDiagnostic: mailResult.diagnostic || null,
         });
@@ -1228,7 +1257,7 @@ async function startServer() {
         !adminUser.isActive ||
         adminUser.status !== 'active'
       ) {
-        return res.status(403).json({ error: 'Administrator account unavailable.' });
+        return res.status(401).json({ error: 'Administrator account unavailable.' });
       }
 
       resetLoginRateLimit(req);
@@ -1435,7 +1464,7 @@ async function startServer() {
           actorRole: user.role,
           ipAddress: req.ip,
         });
-        return res.status(403).json({
+        return res.status(401).json({
           error: 'Access denied: Please sign in through the Customer or Admin portal for this account.',
         });
       }
@@ -1455,14 +1484,14 @@ async function startServer() {
       }
 
       if (user.status === 'pending') {
-        return res.status(403).json({
+        return res.status(422).json({
           error:
             'Your driver account is still pending administrator approval. Please check back once approved.',
         });
       }
 
       if (user.status === 'blocked' || !user.isActive) {
-        return res.status(403).json({
+        return res.status(401).json({
           error: 'Your driver account has been blocked or deactivated. Please contact administration.',
         });
       }
@@ -1711,7 +1740,7 @@ async function startServer() {
           actorRole: user.role,
           ipAddress: req.ip,
         });
-        return res.status(403).json({
+        return res.status(401).json({
           error: 'Access denied: Please use the Driver or Admin portal to sign in with this account.',
         });
       }
@@ -1731,7 +1760,7 @@ async function startServer() {
       }
 
       if (user.status === 'blocked' || !user.isActive) {
-        return res.status(403).json({
+        return res.status(401).json({
           error: 'Your customer account has been blocked or deactivated. Please contact support.',
         });
       }
@@ -2422,7 +2451,7 @@ async function startServer() {
         const driver = driverRows[0];
         if (!driver) {
           cleanupPodFile();
-          return res.status(403).json({ error: 'Driver profile not found.' });
+          return res.status(404).json({ error: 'Driver profile not found.' });
         }
 
         const tripRows = await db.select().from(trips).where(eq(trips.id, tripId)).limit(1);
@@ -2550,7 +2579,7 @@ async function startServer() {
           .limit(1);
         const b = rows[0];
         if (!b || b.email.toLowerCase() !== req.user!.email.toLowerCase()) {
-          return res.status(403).json({ error: 'Forbidden' });
+          return res.status(401).json({ error: 'Forbidden' });
         }
         return sendHardenedFile();
       }
@@ -2570,7 +2599,7 @@ async function startServer() {
           .from(drivers)
           .where(eq(drivers.userId, req.user!.id))
           .limit(1);
-        if (dRows[0]?.id !== t.driverId) return res.status(403).json({ error: 'Forbidden' });
+        if (dRows[0]?.id !== t.driverId) return res.status(401).json({ error: 'Forbidden' });
         return sendHardenedFile();
       }
 
@@ -2580,7 +2609,7 @@ async function startServer() {
           return sendHardenedFile();
         }
       }
-      return res.status(403).json({ error: 'Forbidden' });
+      return res.status(401).json({ error: 'Forbidden' });
     } catch {
       res.status(500).json({ error: 'Unable to retrieve file.' });
     }
@@ -4119,18 +4148,91 @@ async function startServer() {
     }
   );
 
+  // Public Open Graph preview images (accessible without login, cross-origin safe for social scrapers)
+  const ogImagesDir = path.resolve(process.cwd(), 'public/assets/og');
+  app.use(
+    '/assets/og',
+    (_req, res, next) => {
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=3600');
+      next();
+    },
+    express.static(ogImagesDir, {
+      fallthrough: true,
+      maxAge: '1d',
+      etag: true,
+      lastModified: true,
+    })
+  );
+
   // Vite middleware in dev or static dist in production
+  const shouldServeRouteHtml = (reqPath: string): boolean => {
+    if (
+      reqPath.startsWith('/api') ||
+      reqPath.startsWith('/assets/') ||
+      reqPath.startsWith('/uploads/') ||
+      reqPath.startsWith('/@') ||
+      reqPath.startsWith('/src/') ||
+      reqPath.startsWith('/node_modules/')
+    ) {
+      return false;
+    }
+    const lastSegment = reqPath.split('/').pop() || '';
+    return !/\.[a-z0-9]{1,8}$/i.test(lastSegment);
+  };
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },
-      appType: 'spa',
+      appType: 'custom',
     });
+
+    app.get('*', async (req, res, next) => {
+      if (!shouldServeRouteHtml(req.path)) {
+        return next();
+      }
+      try {
+        const indexPath = path.resolve(process.cwd(), 'index.html');
+        const rawTemplate = fs.readFileSync(indexPath, 'utf-8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawTemplate);
+        const { html, seoMeta } = injectRouteSeoMeta(transformed, req);
+        res.status(200);
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader(
+          'Cache-Control',
+          seoMeta.isPublicPage
+            ? 'public, max-age=300, must-revalidate'
+            : 'no-store, max-age=0'
+        );
+        res.end(html);
+      } catch (err) {
+        vite.ssrFixStacktrace(err as Error);
+        next(err);
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+    const distIndexPath = path.join(distPath, 'index.html');
+    const cachedDistTemplate = fs.existsSync(distIndexPath)
+      ? fs.readFileSync(distIndexPath, 'utf-8')
+      : '';
+
+    app.use(express.static(distPath, { index: false }));
+    app.get('*', (req, res) => {
+      const template = cachedDistTemplate || fs.readFileSync(distIndexPath, 'utf-8');
+      const { html, seoMeta } = injectRouteSeoMeta(template, req);
+      res.status(200);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader(
+        'Cache-Control',
+        seoMeta.isPublicPage
+          ? 'public, max-age=300, must-revalidate'
+          : 'no-store, max-age=0'
+      );
+      res.end(html);
     });
   }
 

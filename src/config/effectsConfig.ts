@@ -30,6 +30,7 @@ export const GMG_THEME_TOKENS = {
 export const EFFECTS_CONFIG = {
   // Hero & Preloader
   preloaderCurtain: true,
+  heroStoryScrub: true,
   heroBackgroundVideo: true,
   threeJsHero: true,
   textScramble: true,

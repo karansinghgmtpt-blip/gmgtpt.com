@@ -18,6 +18,65 @@ export function emitHoverPreview(payload: HoverPreviewPayload) {
   window.dispatchEvent(new CustomEvent<HoverPreviewPayload>('gmg:hover-preview', { detail: payload }));
 }
 
+type SafeViewTransition = {
+  finished?: Promise<void>;
+  ready?: Promise<void>;
+  updateCallbackDone?: Promise<void>;
+  skipTransition?: () => void;
+};
+
+let activeViewTransition: SafeViewTransition | null = null;
+
+export function safeStartViewTransition(updateCb: () => void) {
+  if (
+    typeof document === 'undefined' ||
+    !EFFECTS_CONFIG.viewTransitionsApi ||
+    prefersReducedMotion()
+  ) {
+    updateCb();
+    return;
+  }
+
+  const docAny = document as Document & {
+    startViewTransition?: (cb: () => void) => SafeViewTransition;
+  };
+
+  if (typeof docAny.startViewTransition !== 'function') {
+    updateCb();
+    return;
+  }
+
+  if (activeViewTransition) {
+    try {
+      activeViewTransition.skipTransition?.();
+    } catch {
+      // ignore skip errors
+    }
+    activeViewTransition = null;
+    updateCb();
+    return;
+  }
+
+  try {
+    const vt = docAny.startViewTransition(() => {
+      updateCb();
+    });
+    activeViewTransition = vt;
+    vt.updateCallbackDone?.catch(() => {});
+    vt.ready?.catch(() => {});
+    vt.finished
+      ?.catch(() => {})
+      .finally(() => {
+        if (activeViewTransition === vt) {
+          activeViewTransition = null;
+        }
+      });
+  } catch {
+    activeViewTransition = null;
+    updateCb();
+  }
+}
+
 export function prefersReducedMotion(): boolean {
   if (typeof window === 'undefined' || !window.matchMedia) return false;
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches;

@@ -106,7 +106,7 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
       details: `${req.method} rejected by cookie CSRF protection`,
       ipAddress: req.ip,
     });
-    return res.status(403).json({ error: 'Forbidden: Cross-site request check failed' });
+    return res.status(401).json({ error: 'Forbidden: Cross-site request check failed' });
   }
 
   try {
@@ -152,7 +152,7 @@ export const requireRole = (...roles: Array<'admin' | 'driver' | 'customer'>) =>
         details: `Role ${req.user.role} attempted ${req.method} requiring [${roles.join(', ')}]`,
         ipAddress: req.ip,
       });
-      return res.status(403).json({ error: 'Forbidden: Insufficient permissions for this portal' });
+      return res.status(401).json({ error: 'Forbidden: Insufficient permissions for this portal' });
     }
     next();
   };
