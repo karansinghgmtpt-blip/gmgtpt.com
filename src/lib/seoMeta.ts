@@ -35,12 +35,11 @@ export interface ResolvedSeoMeta {
 
 export const DEFAULT_HOME_SEO: RouteSeoEntry = {
   path: '/',
-  title: 'GMG Transport LLC | UAE Logistics & Transportation Services',
+  title: 'GMG TRANSPORT LLC – UAE Container & Freight Logistics',
   description:
-    'Your trusted logistics partner in the UAE. We provide reliable 20ft and 40ft container transportation, port-to-warehouse delivery, flatbed trailer services, and nationwide logistics solutions.',
+    'Reliable 20ft & 40ft container transportation, port-to-warehouse haulage, and flatbed logistics across Dubai, Jebel Ali, Abu Dhabi, and all Emirates.',
   imageFile: 'og-home.jpg',
-  imageAlt:
-    'GMG Transport LLC heavy container truck operating at Jebel Ali corridor in Dubai, UAE',
+  imageAlt: 'GMG Transport LLC 20ft and 40ft container trucks operating in Dubai and Jebel Ali Port',
   robots: 'index, follow',
 };
 
@@ -58,32 +57,32 @@ export const ROUTE_SEO_MAP: Record<string, RouteSeoEntry> = {
   },
   '/services': {
     path: '/services',
-    title: 'Logistics & Container Transport Services UAE | GMG Transport LLC',
+    title: 'Container Transport UAE & Oman | 20ft & 40ft | GMG Transport LLC',
     description:
-      'Explore our 20ft & 40ft container haulage, Jebel Ali port-to-warehouse delivery, empty container shifting, flatbed trailer transport, and dedicated contract logistics.',
+      'Container transport UAE, Jebel Ali & Khalifa port pickup, and cross-border trucking Oman for 20ft and 40ft containers across all 7 Emirates.',
     imageFile: 'og-services.jpg',
     imageAlt:
-      'GMG Transport LLC port-to-warehouse container haulage operations at Jebel Ali Port',
+      'GMG Transport LLC 20ft and 40ft container trucking and port pickup across UAE and Oman',
     robots: 'index, follow',
   },
   '/fleet': {
     path: '/fleet',
-    title: 'Our Container Truck & Trailer Fleet UAE | GMG Transport LLC',
+    title: '20ft & 40ft Container Truck Fleet UAE & Oman | GMG Transport LLC',
     description:
-      'Inspect GMG Transport LLC’s 9-truck commercial fleet equipped with GPS tracking, 20ft skeletal chassis, 40ft extendable container trailers, and heavy flatbed units.',
+      'Modern container trucks in UAE and 20ft 40ft trailer fleet for heavy truck transport across all 7 UAE Emirates and Oman with live GPS tracking.',
     imageFile: 'og-fleet.jpg',
     imageAlt:
-      'GMG Transport LLC 20ft and 40ft container chassis fleet ready for dispatch across UAE',
+      'GMG Transport LLC 20ft and 40ft container trucks and trailers operating in UAE and Oman',
     robots: 'index, follow',
   },
   '/coverage': {
     path: '/coverage',
-    title: 'UAE Ports & Emirates Coverage | GMG Transport LLC',
+    title: '20ft & 40ft Container Trucking UAE & Oman | GMG Transport LLC',
     description:
-      'Nationwide UAE freight coverage linking Jebel Ali Port, Port Rashid, Khalifa Port KIZAD, Sharjah, Ajman, Fujairah, and Ras Al Khaimah industrial zones.',
+      '20ft and 40ft container trucking across all 7 UAE Emirates and Oman. Port pickups at Jebel Ali, Khalifa Port, Sohar & Salalah with customs paperwork support.',
     imageFile: 'og-coverage.jpg',
     imageAlt:
-      'GMG Transport LLC container transport corridor across UAE highways at sunrise',
+      'GMG Transport LLC 20ft and 40ft container trucking routes across UAE Emirates and Oman',
     robots: 'index, follow',
   },
   '/book': {
@@ -235,6 +234,14 @@ export const ROUTE_SEO_MAP: Record<string, RouteSeoEntry> = {
     imageAlt: 'GMG Transport LLC Dispatch Control Center',
     robots: 'noindex, nofollow',
   },
+  '/otp-demo': {
+    path: '/otp-demo',
+    title: 'Email OTP Verification | GMG Transport LLC',
+    description: 'Interactive frosted-glass email OTP verification flow.',
+    imageFile: 'og-home.jpg',
+    imageAlt: 'GMG Transport LLC Email OTP Verification',
+    robots: 'noindex, nofollow',
+  },
 };
 
 export function normalizeSeoPath(rawPath: string): string {
@@ -324,5 +331,158 @@ export function renderSeoMetaBlock(meta: ResolvedSeoMeta): string {
     `    <meta name="twitter:description" content="${description}" />`,
     `    <meta name="twitter:image" content="${image}" />`,
     `    <meta name="twitter:image:alt" content="${imageAlt}" />`,
+    ...(meta.path === '/coverage'
+      ? [
+          `    <script type="application/ld+json">${JSON.stringify({
+            '@context': 'https://schema.org',
+            '@type': 'LocalBusiness',
+            name: 'GMG TRANSPORT LLC',
+            url,
+            description: meta.description,
+            serviceType: '20ft and 40ft Container Trucking',
+            areaServed: [
+              'Dubai',
+              'Abu Dhabi',
+              'Sharjah',
+              'Ajman',
+              'Umm Al Quwain',
+              'Ras Al Khaimah',
+              'Fujairah',
+              'Oman',
+              'Jebel Ali Port',
+              'Khalifa Port',
+              'Khalid Port',
+              'Sohar Port',
+              'Muscat',
+              'Duqm Port',
+              'Salalah Port',
+            ].map((place) => ({ '@type': 'Place', name: place })),
+          })}</script>`,
+        ]
+      : []),
+    ...(meta.path === '/fleet'
+      ? [
+          `    <script type="application/ld+json">${JSON.stringify([
+            {
+              '@context': 'https://schema.org',
+              '@type': 'LocalBusiness',
+              name: 'GMG TRANSPORT LLC',
+              url,
+              description: meta.description,
+              areaServed: [
+                'Dubai',
+                'Abu Dhabi',
+                'Sharjah',
+                'Ajman',
+                'Umm Al Quwain',
+                'Ras Al Khaimah',
+                'Fujairah',
+                'Oman',
+              ].map((place) => ({ '@type': 'Place', name: place })),
+            },
+            {
+              '@context': 'https://schema.org',
+              '@type': 'Service',
+              name: '20ft & 40ft Container Truck & Trailer Fleet',
+              provider: { '@type': 'LocalBusiness', name: 'GMG TRANSPORT LLC' },
+              serviceType: 'Heavy container truck transport across UAE and Oman',
+              areaServed: [
+                'United Arab Emirates',
+                'Oman',
+                'Jebel Ali Port',
+                'Khalifa Port',
+                'Khalid Port',
+                'Fujairah Port',
+                'Sohar Port',
+                'Muscat',
+                'Salalah Port',
+              ],
+            },
+          ])}</script>`,
+        ]
+      : []),
+    ...(meta.path === '/services'
+      ? [
+          `    <script type="application/ld+json">${JSON.stringify([
+            {
+              '@context': 'https://schema.org',
+              '@type': 'LocalBusiness',
+              name: 'GMG TRANSPORT LLC',
+              url,
+              description: meta.description,
+              areaServed: [
+                'Dubai',
+                'Abu Dhabi',
+                'Sharjah',
+                'Ajman',
+                'Umm Al Quwain',
+                'Ras Al Khaimah',
+                'Fujairah',
+                'Oman',
+              ].map((place) => ({ '@type': 'Place', name: place })),
+            },
+            ...[
+              {
+                name: 'Port Pickup and Delivery',
+                description:
+                  '20ft and 40ft container collection from Jebel Ali, Khalifa Port, Khalid Port, Fujairah, and Khorfakkan delivered to your warehouse or factory.',
+              },
+              {
+                name: 'Import and Export Container Transport',
+                description:
+                  'Door-to-port and port-to-door movement for loaded 20ft and 40ft containers with terminal slot coordination.',
+              },
+              {
+                name: 'Cross-Border Transport to Oman',
+                description:
+                  'Regular 20ft and 40ft container trucking from the UAE to Sohar, Muscat, Salalah, Duqm, Sur, Nizwa, and Al Buraimi.',
+              },
+              {
+                name: 'Inter-Emirate Container Haulage',
+                description:
+                  'Daily 20ft and 40ft container haulage between Dubai, Abu Dhabi, Sharjah, Ajman, Umm Al Quwain, Ras Al Khaimah, and Fujairah.',
+              },
+              {
+                name: 'Free Zone and Industrial Area Transfers',
+                description:
+                  'Container transfers serving JAFZA, KIZAD, Hamriyah, SAIF, RAKEZ, and Fujairah Free Zone.',
+              },
+              {
+                name: 'Empty Container Return and Repositioning',
+                description:
+                  'Return of empty 20ft and 40ft containers to shipping line depots and port terminals across UAE and Oman.',
+              },
+              {
+                name: 'Dedicated and Contract Trucking',
+                description:
+                  'Reserved prime movers, container trailers, and drivers for recurring commercial shipments.',
+              },
+              {
+                name: 'Overweight and Special Permit Handling',
+                description:
+                  'Overweight road permit coordination and route approvals for heavy 20ft and 40ft containers.',
+              },
+            ].map((svc) => ({
+              '@context': 'https://schema.org',
+              '@type': 'Service',
+              name: svc.name,
+              description: svc.description,
+              serviceType: '20ft and 40ft Container Transport',
+              provider: { '@type': 'LocalBusiness', name: 'GMG TRANSPORT LLC' },
+              areaServed: [
+                'United Arab Emirates',
+                'Oman',
+                'Jebel Ali Port',
+                'Khalifa Port',
+                'Khalid Port',
+                'Fujairah Port',
+                'Sohar Port',
+                'Muscat',
+                'Salalah Port',
+              ],
+            })),
+          ])}</script>`,
+        ]
+      : []),
   ].join('\n');
 }

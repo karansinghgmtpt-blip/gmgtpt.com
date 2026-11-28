@@ -3,7 +3,12 @@ import fs from 'fs';
 import path from 'path';
 import { getSettingValue, logAudit } from '../db/repository.ts';
 import { sendSecurityAlertEmail } from './mailer.ts';
-import { getActiveLockedAccountCount } from './security.ts';
+import {
+  getActiveLockedAccountCount,
+  isClamAvEnabled,
+  isSafeExternalWebhookUrl,
+  isTurnstileConfigured,
+} from './security.ts';
 
 export type SecuritySeverity = 'low' | 'medium' | 'high' | 'critical';
 
@@ -26,9 +31,12 @@ const CRITICAL_WATCH_FILES = [
   'src/lib/security.ts',
   'src/lib/securityMonitor.ts',
   'src/lib/mailer.ts',
+  'src/lib/seoMeta.ts',
   'src/middleware/auth.ts',
   'src/db/schema.ts',
   'src/db/repository.ts',
+  'scripts/backup-and-verify.ts',
+  '.env.example',
 ];
 
 const fileBaseline = new Map<string, string>();
@@ -182,12 +190,39 @@ export async function recordSecurityEvent(params: {
       } catch {
         // Non-fatal alert dispatch failure
       }
+
+      const webhookUrl = (process.env.SECURITY_WEBHOOK_URL || '').trim();
+      if (webhookUrl && isSafeExternalWebhookUrl(webhookUrl)) {
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 4000);
+          await fetch(webhookUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              service: 'GMG TRANSPORT LLC',
+              severity: params.severity,
+              category: params.category,
+              action: params.action,
+              actorEmail: safeActor,
+              details: safeDetails,
+              ipAddress: params.ipAddress,
+              timestamp: alert.timestamp,
+            }),
+            signal: controller.signal,
+          });
+          clearTimeout(timer);
+        } catch {
+          // Non-fatal SIEM webhook failure
+        }
+      }
     }
   }
 }
 
 export function getSecurityMonitoringSnapshot() {
   const integrity = verifyFileIntegrity();
+  const webhookUrl = (process.env.SECURITY_WEBHOOK_URL || '').trim();
   return {
     integrity,
     counters: {
@@ -198,15 +233,26 @@ export function getSecurityMonitoringSnapshot() {
     controls: {
       sessionSecretConfigured: Boolean(process.env.SESSION_SECRET),
       backupKeyConfigured: Boolean(process.env.BACKUP_ENCRYPTION_KEY || process.env.SESSION_SECRET),
+      turnstileConfigured: isTurnstileConfigured(),
+      clamavEnabled: isClamAvEnabled(),
+      siemWebhookConfigured: Boolean(webhookUrl && isSafeExternalWebhookUrl(webhookUrl)),
+      nonceCspEnabled: true,
+      passkeysSupported: true,
+      totpSupported: true,
+      rlsProtectedTables: 19,
       headersEnabled: [
-        'Content-Security-Policy',
+        'Content-Security-Policy (Nonce)',
         'Strict-Transport-Security',
         'X-Content-Type-Options',
         'Referrer-Policy',
         'Permissions-Policy',
+        'Cross-Origin-Resource-Policy',
+        'Cross-Origin-Opener-Policy',
+        'X-Permitted-Cross-Domain-Policies',
       ],
       uploadMalwareScanner: true,
-      accountLockoutPolicy: '5 failed attempts / 15-minute lock',
+      accountLockoutPolicy: '5 failed attempts / 15-minute persistent lock',
+      sessionIdleTimeout: '15 minutes inactivity auto-logout (Customer, Driver, Admin)',
     },
   };
 }

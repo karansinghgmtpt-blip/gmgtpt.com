@@ -47,6 +47,7 @@ import { useAuth } from '../context/AuthContext';
 import { useSite } from '../context/SiteContext';
 import { safeParseJson } from '../lib/http';
 import { downloadInvoicePdf, downloadQuotationPdf } from '../lib/pdf';
+import { SecurityCredentialsPanel } from '../components/SecurityCredentialsPanel';
 import { ForbiddenPage } from './ForbiddenPage';
 import type {
   AuditLogRecord,
@@ -96,7 +97,7 @@ const MODULES: Array<{ id: AdminModule; label: string; icon: React.ComponentType
 ];
 
 export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => void }) {
-  const { user, loading: authLoading, logout, apiFetch } = useAuth();
+  const { user, loading: authLoading, logout, apiFetch, updateUserState } = useAuth();
   const { refreshSite } = useSite();
   const [active, setActive] = useState<AdminModule>('overview');
   const [loading, setLoading] = useState(true);
@@ -2930,8 +2931,9 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                         {securityStatus.controls?.accountLockoutPolicy}
                       </p>
                       <p>
-                        <strong>Upload Malware & Polyglot Scanner:</strong>{' '}
+                        <strong>Upload Malware &amp; EICAR Scanner:</strong>{' '}
                         {securityStatus.controls?.uploadMalwareScanner ? 'Active' : 'Disabled'}
+                        {securityStatus.controls?.clamavEnabled ? ' + ClamAV' : ''}
                       </p>
                       <p>
                         <strong>Encrypted Backup Key:</strong>{' '}
@@ -2940,6 +2942,27 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                           : 'Missing'}
                       </p>
                       <p>
+                        <strong>PostgreSQL Row Level Security:</strong>{' '}
+                        {securityStatus.controls?.rlsProtectedTables ?? 19} Tables Enforced
+                      </p>
+                      <p>
+                        <strong>Bot Protection (Turnstile):</strong>{' '}
+                        {securityStatus.controls?.turnstileConfigured
+                          ? 'Active'
+                          : 'Optional (Configure in Secrets)'}
+                      </p>
+                      <p>
+                        <strong>SIEM Alert Webhook:</strong>{' '}
+                        {securityStatus.controls?.siemWebhookConfigured
+                          ? 'Connected'
+                          : 'Optional (Configure SECURITY_WEBHOOK_URL)'}
+                      </p>
+                      <p>
+                        <strong>Session Idle Timeout:</strong>{' '}
+                        {securityStatus.controls?.sessionIdleTimeout ||
+                          '15 minutes inactivity auto-logout'}
+                      </p>
+                      <p className="md:col-span-2">
                         <strong>HTTP Security Headers:</strong>{' '}
                         {(securityStatus.controls?.headersEnabled || []).join(', ')}
                       </p>
@@ -2976,6 +2999,10 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                   </div>
                 )}
 
+                <div className="max-w-2xl">
+                  <SecurityCredentialsPanel showTotp={true} />
+                </div>
+
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
@@ -2997,6 +3024,9 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                         return;
                       }
                       setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+                      if (user) {
+                        updateUserState({ ...user, hasPassword: true });
+                      }
                       flash('Administrator password updated.');
                     } catch (err: any) {
                       setError(err.message || 'Failed to update password.');
@@ -3009,20 +3039,34 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                   <div className="flex items-center gap-2">
                     <KeyRound className="w-4 h-4 text-[#10243A]" />
                     <h3 className="font-display font-bold text-sm text-[#10243A]">
-                      Change Administrator Password
+                      {user?.hasPassword === false
+                        ? 'Set Administrator Password'
+                        : 'Change Administrator Password'}
                     </h3>
                   </div>
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-                    <input
-                      type="password"
-                      required
-                      placeholder="Current Password *"
-                      value={pwForm.currentPassword}
-                      onChange={(e) =>
-                        setPwForm({ ...pwForm, currentPassword: e.target.value })
-                      }
-                      className="px-3 py-2 border border-slate-300 rounded-md"
-                    />
+                  {user?.hasPassword === false && (
+                    <p className="text-xs text-slate-600">
+                      Your admin account currently signs in via Google. Set a password here so you
+                      can also sign in with email + password and Email OTP 2FA.
+                    </p>
+                  )}
+                  <div
+                    className={`grid grid-cols-1 ${
+                      user?.hasPassword === false ? 'md:grid-cols-2' : 'md:grid-cols-3'
+                    } gap-3 text-xs`}
+                  >
+                    {user?.hasPassword !== false && (
+                      <input
+                        type="password"
+                        required
+                        placeholder="Current Password *"
+                        value={pwForm.currentPassword}
+                        onChange={(e) =>
+                          setPwForm({ ...pwForm, currentPassword: e.target.value })
+                        }
+                        className="px-3 py-2 border border-slate-300 rounded-md"
+                      />
+                    )}
                     <input
                       type="password"
                       required
@@ -3049,7 +3093,11 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                     disabled={pwSubmitting}
                     className="px-5 py-2.5 bg-[#10243A] text-white text-xs font-semibold rounded-md disabled:opacity-60 cursor-pointer"
                   >
-                    {pwSubmitting ? 'Updating...' : 'Update Password'}
+                    {pwSubmitting
+                      ? 'Saving...'
+                      : user?.hasPassword === false
+                        ? 'Set Administrator Password'
+                        : 'Update Password'}
                   </button>
                 </form>
               </div>

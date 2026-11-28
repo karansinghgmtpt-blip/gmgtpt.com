@@ -1,5 +1,5 @@
 /// <reference types="google.maps" />
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   APIProvider,
   AdvancedMarker,
@@ -8,7 +8,16 @@ import {
   useMap,
   useMapsLibrary,
 } from '@vis.gl/react-google-maps';
-import { MapPin, Navigation } from 'lucide-react';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { ArrowLeftRight, MapPin, Navigation } from 'lucide-react';
+import {
+  BOOKING_TIMING,
+  EASE_OUT,
+  makePopoverVariants,
+  makeStaggerListVariants,
+  rtlDir,
+} from '../config/bookingAnimations';
+import { AnimatedRouteLine } from './BookingMotionParts';
 
 export interface RouteSelection {
   pickupLocation: string;
@@ -36,6 +45,29 @@ export const UAE_HUBS = [
 ];
 
 const MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) || '';
+
+/** Fallback road estimate between UAE coordinates when Google Routes isn't loaded. */
+function estimateCorridorDistance(
+  lat1: number | null,
+  lng1: number | null,
+  lat2: number | null,
+  lng2: number | null
+): { km: number; mins: number } | null {
+  if (lat1 === null || lng1 === null || lat2 === null || lng2 === null) return null;
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLng = ((lng2 - lng1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLng / 2) *
+      Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  const roadKm = Math.max(8, Number((R * c * 1.24).toFixed(1)));
+  const truckMins = Math.max(18, Math.round((roadKm / 68) * 60 + 12));
+  return { km: roadKm, mins: truckMins };
+}
 
 function useAutocompleteSuggestions(input: string) {
   const placesLib = useMapsLibrary('places');
@@ -82,26 +114,213 @@ function useAutocompleteSuggestions(input: string) {
   return { suggestions, resetSession };
 }
 
-function PlacesSearchField({
+/* ---------------------------------------------------------------------------
+   Animated Floating-Label Location Field (Focus lift + glow + staggered dropdown)
+   --------------------------------------------------------------------------- */
+function AnimatedLocationInput({
   label,
   value,
   placeholder,
+  required = true,
+  isRtl = false,
+  swapKey,
+  onChangeText,
+  onSelectPreset,
+  extraSuggestions = [],
+  onSelectExtra,
+}: {
+  label: string;
+  value: string;
+  placeholder: string;
+  required?: boolean;
+  isRtl?: boolean;
+  swapKey: number;
+  onChangeText: (val: string) => void;
+  onSelectPreset: (hub: (typeof UAE_HUBS)[number]) => void;
+  extraSuggestions?: google.maps.places.AutocompleteSuggestion[];
+  onSelectExtra?: (suggestion: google.maps.places.AutocompleteSuggestion) => void;
+}) {
+  const reduced = Boolean(useReducedMotion());
+  const [focused, setFocused] = useState(false);
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onDocDown = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+        setFocused(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocDown);
+    return () => document.removeEventListener('mousedown', onDocDown);
+  }, []);
+
+  const filteredHubs = useMemo(() => {
+    const q = value.trim().toLowerCase();
+    if (!q) return UAE_HUBS;
+    const matches = UAE_HUBS.filter((h) => h.label.toLowerCase().includes(q));
+    return matches.length > 0 ? matches : UAE_HUBS.slice(0, 5);
+  }, [value]);
+
+  const hasContent = Boolean(value.trim());
+  const floated = focused || hasContent;
+
+  const dropdownVariants = makePopoverVariants(reduced);
+  const listVariants = makeStaggerListVariants(reduced, 0.035);
+  const itemVariants = {
+    hidden: reduced ? { opacity: 1 } : { opacity: 0, x: -6 * rtlDir(isRtl) },
+    visible: {
+      opacity: 1,
+      x: 0,
+      transition: { duration: reduced ? 0 : BOOKING_TIMING.fast, ease: EASE_OUT },
+    },
+  };
+
+  return (
+    <div ref={containerRef} className="relative">
+      {/* Lift + Border-Glow container on focus */}
+      <motion.div
+        animate={
+          reduced
+            ? undefined
+            : {
+                y: focused ? -2 : 0,
+              }
+        }
+        transition={{ duration: 0.2, ease: EASE_OUT }}
+        className={`relative rounded-md border bg-white transition-shadow duration-200 ${
+          focused
+            ? 'border-[#D6A83E] shadow-[0_8px_22px_-10px_rgba(214,168,62,0.55),0_0_0_3px_rgba(214,168,62,0.16)]'
+            : 'border-slate-300'
+        }`}
+      >
+        <MapPin
+          className={`w-4 h-4 absolute top-4 pointer-events-none transition-colors ${
+            focused ? 'text-[#D6A83E]' : 'text-slate-400'
+          } ${isRtl ? 'right-3' : 'left-3'}`}
+        />
+
+        {/* Animated Floating Label */}
+        <motion.label
+          initial={false}
+          animate={
+            reduced
+              ? undefined
+              : {
+                  top: floated ? 6 : 15,
+                  fontSize: floated ? '10px' : '12px',
+                }
+          }
+          transition={{ duration: 0.18, ease: EASE_OUT }}
+          className={`pointer-events-none absolute font-semibold leading-none ${
+            floated ? 'text-[#10243A]' : 'text-slate-500'
+          } ${isRtl ? 'right-9' : 'left-9'}`}
+        >
+          {label}
+        </motion.label>
+
+        {/* Cross-fade text input on swap */}
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.input
+            key={swapKey}
+            type="text"
+            required={required}
+            value={value}
+            placeholder={focused ? placeholder : ''}
+            onFocus={() => {
+              setFocused(true);
+              setOpen(true);
+            }}
+            onChange={(e) => {
+              onChangeText(e.target.value);
+              setOpen(true);
+            }}
+            initial={reduced ? { opacity: 1 } : { opacity: 0.45 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0.45 }}
+            transition={{ duration: 0.18 }}
+            className={`w-full min-h-[50px] pt-5 pb-1.5 text-sm text-[#10243A] bg-transparent focus:outline-none ${
+              isRtl ? 'pr-9 pl-3' : 'pl-9 pr-3'
+            }`}
+          />
+        </AnimatePresence>
+      </motion.div>
+
+      {/* Suggestions Dropdown (Scale + Fade + Staggered Area Names) */}
+      <AnimatePresence>
+        {open && (extraSuggestions.length > 0 || filteredHubs.length > 0) && (
+          <motion.ul
+            variants={dropdownVariants}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            style={{ transformOrigin: isRtl ? 'top right' : 'top left' }}
+            className="absolute z-30 mt-1.5 w-full bg-white border border-slate-200 rounded-lg shadow-xl max-h-56 overflow-auto py-1"
+          >
+            <motion.div variants={listVariants} initial="hidden" animate="visible">
+              {extraSuggestions.map((s, idx) => (
+                <motion.li key={`gp-${idx}`} variants={itemVariants}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectExtra?.(s);
+                      setOpen(false);
+                      setFocused(false);
+                    }}
+                    className="w-full min-h-[40px] text-left px-3 py-2 text-xs text-slate-700 hover:bg-[#F2F5F8] flex items-center gap-2 transition-colors cursor-pointer"
+                  >
+                    <MapPin className="w-3.5 h-3.5 text-[#D6A83E] shrink-0" />
+                    <span className="truncate">{s.placePrediction?.text.text}</span>
+                  </button>
+                </motion.li>
+              ))}
+
+              <li className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                {isRtl ? 'مناطق وموانئ الإمارات' : 'UAE Logistics Hubs'}
+              </li>
+              {filteredHubs.map((hub) => (
+                <motion.li key={hub.label} variants={itemVariants}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectPreset(hub);
+                      setOpen(false);
+                      setFocused(false);
+                    }}
+                    className="w-full min-h-[40px] text-left px-3 py-2 text-xs text-slate-700 hover:bg-[#F2F5F8] flex items-center gap-2 transition-colors cursor-pointer"
+                  >
+                    <MapPin className="w-3.5 h-3.5 text-[#10243A]/60 shrink-0" />
+                    <span className="truncate">{hub.label}</span>
+                  </button>
+                </motion.li>
+              ))}
+            </motion.div>
+          </motion.ul>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+function GooglePlacesLocationWrapper({
+  label,
+  value,
+  placeholder,
+  isRtl,
+  swapKey,
   onSelect,
 }: {
   label: string;
   value: string;
   placeholder: string;
+  isRtl: boolean;
+  swapKey: number;
   onSelect: (text: string, lat: number | null, lng: number | null) => void;
 }) {
-  const [query, setQuery] = useState(value);
-  const [open, setOpen] = useState(false);
-  const { suggestions, resetSession } = useAutocompleteSuggestions(open ? query : '');
+  const { suggestions, resetSession } = useAutocompleteSuggestions(value);
 
-  useEffect(() => {
-    setQuery(value);
-  }, [value]);
-
-  const handlePickSuggestion = async (suggestion: google.maps.places.AutocompleteSuggestion) => {
+  const handlePickGoogle = async (suggestion: google.maps.places.AutocompleteSuggestion) => {
     if (!suggestion.placePrediction) return;
     try {
       const place = suggestion.placePrediction.toPlace();
@@ -114,8 +333,6 @@ function PlacesSearchField({
         suggestion.placePrediction.text.text;
       const lat = place.location ? place.location.lat() : null;
       const lng = place.location ? place.location.lng() : null;
-      setQuery(text);
-      setOpen(false);
       resetSession();
       onSelect(text, lat, lng);
     } catch (err) {
@@ -124,40 +341,20 @@ function PlacesSearchField({
   };
 
   return (
-    <div className="relative">
-      <label className="block text-xs font-semibold text-[#10243A] mb-1.5">{label}</label>
-      <div className="relative">
-        <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none" />
-        <input
-          type="text"
-          value={query}
-          placeholder={placeholder}
-          onFocus={() => setOpen(true)}
-          onChange={(e) => {
-            setQuery(e.target.value);
-            setOpen(true);
-            onSelect(e.target.value, null, null);
-          }}
-          className="w-full pl-9 pr-3 py-2.5 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-[#D6A83E] bg-white"
-        />
-      </div>
-
-      {open && suggestions.length > 0 && (
-        <ul className="absolute z-30 mt-1 w-full bg-white border border-slate-200 rounded-md shadow-lg max-h-52 overflow-auto">
-          {suggestions.map((s, idx) => (
-            <li key={idx}>
-              <button
-                type="button"
-                onClick={() => void handlePickSuggestion(s)}
-                className="w-full text-left px-3 py-2 text-xs text-slate-700 hover:bg-[#F2F5F8] transition-colors"
-              >
-                {s.placePrediction?.text.text}
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
+    <AnimatedLocationInput
+      label={label}
+      value={value}
+      placeholder={placeholder}
+      isRtl={isRtl}
+      swapKey={swapKey}
+      onChangeText={(txt) => onSelect(txt, null, null)}
+      onSelectPreset={(hub) => {
+        resetSession();
+        onSelect(hub.label, hub.lat, hub.lng);
+      }}
+      extraSuggestions={suggestions}
+      onSelectExtra={(s) => void handlePickGoogle(s)}
+    />
   );
 }
 
@@ -255,60 +452,113 @@ function RouteLayer({
 export function MapsRoutePicker({
   value,
   onChange,
+  isRtl = false,
+  labels,
 }: {
   value: RouteSelection;
   onChange: React.Dispatch<React.SetStateAction<RouteSelection>> | ((next: RouteSelection) => void);
+  isRtl?: boolean;
+  labels?: {
+    pickup?: string;
+    delivery?: string;
+    swap?: string;
+  };
 }) {
+  const reduced = Boolean(useReducedMotion());
   const valueRef = useRef(value);
   valueRef.current = value;
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
 
+  const [swapCount, setSwapCount] = useState(0);
+
+  const pickupLabel =
+    labels?.pickup || (isRtl ? 'موقع التحميل (الإمارات) *' : 'Pickup Location (UAE) *');
+  const deliveryLabel =
+    labels?.delivery || (isRtl ? 'موقع التسليم (الإمارات) *' : 'Delivery Location (UAE) *');
+  const swapLabel = labels?.swap || (isRtl ? 'تبديل المواقع' : 'Swap locations');
+
+  const computeWithFallback = (
+    pLat: number | null,
+    pLng: number | null,
+    dLat: number | null,
+    dLng: number | null
+  ) => {
+    const est = estimateCorridorDistance(pLat, pLng, dLat, dLng);
+    return {
+      estimatedDistanceKm: est ? est.km : null,
+      estimatedDurationMin: est ? est.mins : null,
+    };
+  };
+
   const handlePickup = (text: string, lat: number | null, lng: number | null) => {
+    const cur = valueRef.current;
+    const est = computeWithFallback(lat, lng, cur.deliveryLat, cur.deliveryLng);
     onChangeRef.current({
-      ...valueRef.current,
+      ...cur,
       pickupLocation: text,
       pickupLat: lat,
       pickupLng: lng,
-      estimatedDistanceKm: null,
-      estimatedDurationMin: null,
+      estimatedDistanceKm: est.estimatedDistanceKm,
+      estimatedDurationMin: est.estimatedDurationMin,
       routeSource: 'manual',
     });
   };
 
   const handleDelivery = (text: string, lat: number | null, lng: number | null) => {
+    const cur = valueRef.current;
+    const est = computeWithFallback(cur.pickupLat, cur.pickupLng, lat, lng);
     onChangeRef.current({
-      ...valueRef.current,
+      ...cur,
       deliveryLocation: text,
       deliveryLat: lat,
       deliveryLng: lng,
-      estimatedDistanceKm: null,
-      estimatedDurationMin: null,
+      estimatedDistanceKm: est.estimatedDistanceKm,
+      estimatedDurationMin: est.estimatedDurationMin,
       routeSource: 'manual',
+    });
+  };
+
+  const handleSwap = () => {
+    const cur = valueRef.current;
+    setSwapCount((c) => c + 1);
+    const est = computeWithFallback(
+      cur.deliveryLat,
+      cur.deliveryLng,
+      cur.pickupLat,
+      cur.pickupLng
+    );
+    onChangeRef.current({
+      pickupLocation: cur.deliveryLocation,
+      pickupLat: cur.deliveryLat,
+      pickupLng: cur.deliveryLng,
+      deliveryLocation: cur.pickupLocation,
+      deliveryLat: cur.pickupLat,
+      deliveryLng: cur.pickupLng,
+      estimatedDistanceKm: cur.estimatedDistanceKm ?? est.estimatedDistanceKm,
+      estimatedDurationMin: cur.estimatedDurationMin ?? est.estimatedDurationMin,
+      routeSource: cur.routeSource,
     });
   };
 
   const handleRouteComputed = useCallback(
     (distanceKm: number | null, durationMin: number | null) => {
+      const cur = valueRef.current;
+      const fallback = estimateCorridorDistance(
+        cur.pickupLat,
+        cur.pickupLng,
+        cur.deliveryLat,
+        cur.deliveryLng
+      );
       onChangeRef.current({
-        ...valueRef.current,
-        estimatedDistanceKm: distanceKm,
-        estimatedDurationMin: durationMin,
+        ...cur,
+        estimatedDistanceKm: distanceKm ?? fallback?.km ?? null,
+        estimatedDurationMin: durationMin ?? fallback?.mins ?? null,
         routeSource: distanceKm !== null ? 'google-routes' : 'manual',
       });
     },
     []
   );
-
-  const applyHubPreset = (target: 'pickup' | 'delivery', hubIndex: string) => {
-    const hub = UAE_HUBS[Number(hubIndex)];
-    if (!hub) return;
-    if (target === 'pickup') {
-      handlePickup(hub.label, hub.lat, hub.lng);
-    } else {
-      handleDelivery(hub.label, hub.lat, hub.lng);
-    }
-  };
 
   const pickupPos =
     value.pickupLat !== null && value.pickupLng !== null
@@ -319,125 +569,100 @@ export function MapsRoutePicker({
       ? { lat: value.deliveryLat, lng: value.deliveryLng }
       : null;
 
+  const swapButton = (
+    <div className="flex items-center justify-center md:self-center">
+      <motion.button
+        type="button"
+        onClick={handleSwap}
+        title={swapLabel}
+        aria-label={swapLabel}
+        animate={reduced ? undefined : { rotate: swapCount * (isRtl ? -180 : 180) }}
+        transition={{ duration: 0.35, ease: EASE_OUT }}
+        whileTap={reduced ? undefined : { scale: 0.92 }}
+        className="w-11 h-11 rounded-full border border-slate-300 bg-[#F2F5F8] hover:border-[#D6A83E] hover:bg-white text-[#10243A] flex items-center justify-center shadow-xs transition-colors cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#D6A83E]"
+      >
+        <ArrowLeftRight className="w-4 h-4" />
+      </motion.button>
+    </div>
+  );
+
   if (!MAPS_API_KEY) {
     return (
-      <div className="space-y-4">
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-xs font-semibold text-[#10243A] mb-1.5">
-              Pickup Location (UAE) *
-            </label>
-            <input
-              type="text"
-              required
-              value={value.pickupLocation}
-              onChange={(e) => handlePickup(e.target.value, null, null)}
-              placeholder="e.g. Jebel Ali Port Gate 7, Dubai"
-              className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-[#D6A83E] bg-white"
-            />
-            <select
-              onChange={(e) => applyHubPreset('pickup', e.target.value)}
-              defaultValue=""
-              className="mt-1.5 w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded bg-[#F2F5F8] text-slate-700"
-            >
-              <option value="" disabled>
-                Quick-fill UAE logistics hub...
-              </option>
-              {UAE_HUBS.map((h, i) => (
-                <option key={h.label} value={i}>
-                  {h.label}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-[#10243A] mb-1.5">
-              Delivery Location (UAE) *
-            </label>
-            <input
-              type="text"
-              required
-              value={value.deliveryLocation}
-              onChange={(e) => handleDelivery(e.target.value, null, null)}
-              placeholder="e.g. KIZAD Industrial Zone, Abu Dhabi"
-              className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-[#D6A83E] bg-white"
-            />
-            <select
-              onChange={(e) => applyHubPreset('delivery', e.target.value)}
-              defaultValue=""
-              className="mt-1.5 w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded bg-[#F2F5F8] text-slate-700"
-            >
-              <option value="" disabled>
-                Quick-fill UAE logistics hub...
-              </option>
-              {UAE_HUBS.map((h, i) => (
-                <option key={h.label} value={i}>
-                  {h.label}
-                </option>
-              ))}
-            </select>
-          </div>
+      <div className="space-y-3.5">
+        <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] gap-3 items-start">
+          <AnimatedLocationInput
+            label={pickupLabel}
+            value={value.pickupLocation}
+            placeholder="e.g. Jebel Ali Port Gate 7, Dubai"
+            isRtl={isRtl}
+            swapKey={swapCount}
+            onChangeText={(txt) => handlePickup(txt, null, null)}
+            onSelectPreset={(hub) => handlePickup(hub.label, hub.lat, hub.lng)}
+          />
+
+          {swapButton}
+
+          <AnimatedLocationInput
+            label={deliveryLabel}
+            value={value.deliveryLocation}
+            placeholder="e.g. KIZAD Industrial Zone, Abu Dhabi"
+            isRtl={isRtl}
+            swapKey={swapCount}
+            onChangeText={(txt) => handleDelivery(txt, null, null)}
+            onSelectPreset={(hub) => handleDelivery(hub.label, hub.lat, hub.lng)}
+          />
         </div>
-        <p className="text-xs text-slate-500">
-          Interactive Google Maps route preview will activate automatically once `VITE_GOOGLE_MAPS_API_KEY` is loaded in the environment.
-        </p>
+
+        <AnimatePresence>
+          <AnimatedRouteLine
+            pickup={value.pickupLocation}
+            delivery={value.deliveryLocation}
+            distanceKm={value.estimatedDistanceKm}
+            durationMin={value.estimatedDurationMin}
+            isRtl={isRtl}
+          />
+        </AnimatePresence>
       </div>
     );
   }
 
   return (
-    <APIProvider apiKey={MAPS_API_KEY} language="en" region="AE">
+    <APIProvider apiKey={MAPS_API_KEY} language={isRtl ? 'ar' : 'en'} region="AE">
       <div className="space-y-4">
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div>
-            <PlacesSearchField
-              label="Pickup Location (UAE) *"
-              value={value.pickupLocation}
-              placeholder="Search port, terminal, or warehouse..."
-              onSelect={handlePickup}
-            />
-            <select
-              onChange={(e) => applyHubPreset('pickup', e.target.value)}
-              defaultValue=""
-              className="mt-1.5 w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded bg-[#F2F5F8] text-slate-700"
-            >
-              <option value="" disabled>
-                Quick-select UAE logistics hub...
-              </option>
-              {UAE_HUBS.map((h, i) => (
-                <option key={h.label} value={i}>
-                  {h.label}
-                </option>
-              ))}
-            </select>
-          </div>
+        <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] gap-3 items-start">
+          <GooglePlacesLocationWrapper
+            label={pickupLabel}
+            value={value.pickupLocation}
+            placeholder="Search port, terminal, or warehouse..."
+            isRtl={isRtl}
+            swapKey={swapCount}
+            onSelect={handlePickup}
+          />
 
-          <div>
-            <PlacesSearchField
-              label="Delivery Location (UAE) *"
-              value={value.deliveryLocation}
-              placeholder="Search delivery destination in UAE..."
-              onSelect={handleDelivery}
-            />
-            <select
-              onChange={(e) => applyHubPreset('delivery', e.target.value)}
-              defaultValue=""
-              className="mt-1.5 w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded bg-[#F2F5F8] text-slate-700"
-            >
-              <option value="" disabled>
-                Quick-select UAE logistics hub...
-              </option>
-              {UAE_HUBS.map((h, i) => (
-                <option key={h.label} value={i}>
-                  {h.label}
-                </option>
-              ))}
-            </select>
-          </div>
+          {swapButton}
+
+          <GooglePlacesLocationWrapper
+            label={deliveryLabel}
+            value={value.deliveryLocation}
+            placeholder="Search delivery destination in UAE..."
+            isRtl={isRtl}
+            swapKey={swapCount}
+            onSelect={handleDelivery}
+          />
         </div>
 
+        <AnimatePresence>
+          <AnimatedRouteLine
+            pickup={value.pickupLocation}
+            delivery={value.deliveryLocation}
+            distanceKm={value.estimatedDistanceKm}
+            durationMin={value.estimatedDurationMin}
+            isRtl={isRtl}
+          />
+        </AnimatePresence>
+
         <div className="border border-slate-200 rounded-lg overflow-hidden bg-[#F2F5F8]">
-          <div className="h-[320px] w-full">
+          <div className="h-[300px] w-full">
             <GoogleMap
               mapId="DEMO_MAP_ID"
               defaultCenter={{ lat: 24.95, lng: 55.15 }}
@@ -471,7 +696,7 @@ export function MapsRoutePicker({
               <Navigation className="w-3.5 h-3.5 text-[#D6A83E]" />
               {value.routeSource === 'google-routes' && value.estimatedDistanceKm !== null
                 ? `Google Maps Route: ${value.estimatedDistanceKm} km · Est. ${value.estimatedDurationMin} mins driving`
-                : 'Select both pickup and delivery locations from suggestions or UAE hub presets to calculate route distance.'}
+                : 'Select both pickup and delivery locations from suggestions to compute route distance.'}
             </span>
             <span className="text-slate-400">UAE Regional Routing</span>
           </div>

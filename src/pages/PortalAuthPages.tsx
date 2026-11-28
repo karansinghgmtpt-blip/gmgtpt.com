@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
+import { startAuthentication } from '@simplewebauthn/browser';
 import {
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
   Clock,
+  Fingerprint,
   KeyRound,
   Lock,
   Mail,
@@ -14,6 +16,13 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { fetchJsonWithRetry, safeParseJson } from '../lib/http';
+import { GlassOTP } from '../components/GlassOTP';
+import { TurnstileWidget } from '../components/TurnstileWidget';
+import {
+  PasskeyIframeBlockedError,
+  formatWebAuthnError,
+  getPasskeyEnvironmentStatus,
+} from '../lib/webauthnClient';
 import type { UserRole } from '../types';
 
 type SmtpFailureCategory =
@@ -147,22 +156,70 @@ function isStrongPasswordClient(pw: string): boolean {
   return pw.length >= 8 && /[A-Z]/.test(pw) && /[a-z]/.test(pw) && /\d/.test(pw);
 }
 
+async function authenticateWithPasskey(
+  portalRole: UserRole,
+  email?: string
+): Promise<{ token: string; user: any }> {
+  const { res: optRes, data: optData } = await fetchJsonWithRetry('/api/auth/passkey/login-options', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+    },
+    body: JSON.stringify({ portalRole, email: email?.trim() || '' }),
+  });
+  if (!optRes.ok) {
+    throw new Error(optData.error || 'Unable to start passkey sign-in.');
+  }
+
+  const startedAt = Date.now();
+  let assertion;
+  try {
+    assertion = await startAuthentication({ optionsJSON: optData.options });
+  } catch (err: any) {
+    throw formatWebAuthnError(err, 'login', Date.now() - startedAt);
+  }
+
+  const { res: verRes, data: verData } = await fetchJsonWithRetry('/api/auth/passkey/login-verify', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+    },
+    body: JSON.stringify({
+      challengeToken: optData.challengeToken,
+      response: assertion,
+    }),
+  });
+  if (!verRes.ok) {
+    throw new Error(verData.error || 'Passkey sign-in verification failed.');
+  }
+  return { token: verData.token, user: verData.user };
+}
+
 function ForgotPasswordBox({
   portalRole,
   accentClass,
+  initialEmail = '',
+  onGoogleSignIn,
   onBack,
 }: {
   portalRole: UserRole;
   accentClass: string;
+  initialEmail?: string;
+  onGoogleSignIn?: () => Promise<void>;
   onBack: () => void;
 }) {
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(initialEmail);
   const [loading, setLoading] = useState(false);
   const [resending, setResending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sentMessage, setSentMessage] = useState<string | null>(null);
   const [diagnostic, setDiagnostic] = useState<SmtpDiagnosticInfo | null>(null);
   const [cooldown, startCooldown] = useCooldown(0);
+  const [cfTurnstileToken, setCfTurnstileToken] = useState('');
 
   const requestReset = async (isResend = false) => {
     setError(null);
@@ -176,7 +233,7 @@ function ForgotPasswordBox({
           'Content-Type': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
         },
-        body: JSON.stringify({ email, portalRole }),
+        body: JSON.stringify({ email, portalRole, cfTurnstileToken }),
       });
       if (res.status === 429 && typeof data.retryAfterSec === 'number') {
         startCooldown(data.retryAfterSec);
@@ -226,29 +283,61 @@ function ForgotPasswordBox({
 
       {sentMessage ? (
         <div className="space-y-3">
-          <div className="p-4 bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs rounded-md space-y-2">
-            <div className="flex items-center gap-2 font-semibold">
-              <Mail className="w-4 h-4 shrink-0" />
-              <span>Password Reset Processed</span>
-            </div>
-            <p>{sentMessage}</p>
-          </div>
+          {diagnostic && !diagnostic.sent ? (
+            <>
+              <div className="p-4 bg-amber-50 border border-amber-200 text-amber-950 text-xs rounded-md space-y-2">
+                <div className="flex items-center gap-2 font-semibold">
+                  <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span>Reset Email Could Not Be Delivered</span>
+                </div>
+                <p className="leading-relaxed">
+                  {portalRole === 'admin'
+                    ? 'Gmail rejected the configured SMTP_PASS secret (535). You can sign in right now with Owner Google Sign-In and set your password under Dashboard → Settings, or update SMTP_PASS in Secrets to a 16-character Google App Password.'
+                    : 'Our mail server could not deliver the reset email right now. Please try again shortly or contact GMG Dispatch support.'}
+                </p>
+              </div>
 
-          <SmtpDiagnosticPanel diagnostic={diagnostic} title="Reset Email SMTP Status" />
+              <SmtpDiagnosticPanel diagnostic={diagnostic} title="Reset Email SMTP Status" />
 
-          <button
-            type="button"
-            disabled={resending || cooldown > 0}
-            onClick={() => void requestReset(true)}
-            className="w-full py-2.5 px-4 border border-slate-300 rounded-md text-xs font-semibold text-[#10243A] hover:bg-slate-50 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center gap-2"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${resending ? 'animate-spin' : ''}`} />
-            {resending
-              ? 'Resending Reset Link...'
-              : cooldown > 0
-              ? `Resend Reset Link in ${cooldown}s`
-              : 'Resend Reset Link'}
-          </button>
+              {portalRole === 'admin' && onGoogleSignIn && (
+                <button
+                  type="button"
+                  onClick={() => void onGoogleSignIn()}
+                  className="w-full py-2.5 px-4 bg-[#10243A] text-white text-xs font-semibold rounded-md hover:bg-[#193555] transition-colors cursor-pointer"
+                >
+                  Sign In Now with Owner Google Sign-In
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <div className="p-4 bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs rounded-md space-y-2">
+                <div className="flex items-center gap-2 font-semibold">
+                  <Mail className="w-4 h-4 shrink-0" />
+                  <span>Password Reset Processed</span>
+                </div>
+                <p>{sentMessage}</p>
+              </div>
+
+              <SmtpDiagnosticPanel diagnostic={diagnostic} title="Reset Email SMTP Status" />
+            </>
+          )}
+
+          {diagnostic?.category !== 'credentials' && (
+            <button
+              type="button"
+              disabled={resending || cooldown > 0}
+              onClick={() => void requestReset(true)}
+              className="w-full py-2.5 px-4 border border-slate-300 rounded-md text-xs font-semibold text-[#10243A] hover:bg-slate-50 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center gap-2"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${resending ? 'animate-spin' : ''}`} />
+              {resending
+                ? 'Resending Reset Link...'
+                : cooldown > 0
+                ? `Resend Reset Link in ${cooldown}s`
+                : 'Resend Reset Link'}
+            </button>
+          )}
         </div>
       ) : (
         <form onSubmit={handleSubmit} className="space-y-3.5">
@@ -265,6 +354,7 @@ function ForgotPasswordBox({
               className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-[#10243A]"
             />
           </div>
+          <TurnstileWidget onToken={setCfTurnstileToken} />
           <button
             type="submit"
             disabled={loading}
@@ -286,8 +376,12 @@ export function CustomerAuthPage({
   mode: 'login' | 'signup';
   onNavigate: (path: string) => void;
 }) {
-  const { user, signInWithGoogle, setSession } = useAuth();
+  const { user, signInWithGoogle, setSession, logoutReason, timedOutRole, clearLogoutNotice } =
+    useAuth();
   const [forgotMode, setForgotMode] = useState(false);
+  const showIdleNotice =
+    (logoutReason === 'inactivity' && (!timedOutRole || timedOutRole === 'customer')) ||
+    new URLSearchParams(window.location.search).get('reason') === 'idle';
 
   const [fullName, setFullName] = useState('');
   const [companyName, setCompanyName] = useState('');
@@ -306,6 +400,10 @@ export function CustomerAuthPage({
   const [signupCooldown, startSignupCooldown] = useCooldown(0);
   const [resendingWelcome, setResendingWelcome] = useState(false);
   const [resendNotice, setResendNotice] = useState<string | null>(null);
+  const [cfTurnstileToken, setCfTurnstileToken] = useState('');
+  const passkeyEnv = getPasskeyEnvironmentStatus('publickey-credentials-get');
+  const [passkeyIframeBlocked, setPasskeyIframeBlocked] = useState(passkeyEnv.blockedByIframePolicy);
+  const webAuthnAvailable = passkeyEnv.supported;
 
   useEffect(() => {
     setError(null);
@@ -328,6 +426,24 @@ export function CustomerAuthPage({
       onNavigate(dashboardForRole(logged.role));
     } catch (err: any) {
       setError(err.message || 'Google Sign-In failed.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCustomerPasskey = async () => {
+    setError(null);
+    setLoading(true);
+    try {
+      const result = await authenticateWithPasskey('customer', email);
+      setPasskeyIframeBlocked(false);
+      setSession(result.token, result.user);
+      onNavigate('/customer/dashboard');
+    } catch (err: any) {
+      if (err instanceof PasskeyIframeBlockedError) {
+        setPasskeyIframeBlocked(true);
+      }
+      setError(err?.message || 'Passkey sign-in failed.');
     } finally {
       setLoading(false);
     }
@@ -356,8 +472,8 @@ export function CustomerAuthPage({
         mode === 'signup' ? '/api/auth/customer/signup' : '/api/auth/customer/login';
       const payload =
         mode === 'signup'
-          ? { fullName, companyName, phone, email, password, confirmPassword }
-          : { email, password };
+          ? { fullName, companyName, phone, email, password, confirmPassword, cfTurnstileToken }
+          : { email, password, cfTurnstileToken };
 
       const { res, data } = await fetchJsonWithRetry(endpoint, {
         method: 'POST',
@@ -513,20 +629,62 @@ export function CustomerAuthPage({
             </div>
           ) : (
             <>
-              {error && (
-                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-md">
-                  {error}
+              {showIdleNotice && (
+                <div className="p-3 bg-amber-50 border border-amber-200 text-amber-950 text-xs rounded-md flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2">
+                    <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                    <span>
+                      You were automatically signed out after 15 minutes of inactivity for your
+                      session security.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={clearLogoutNotice}
+                    className="text-[11px] font-semibold underline shrink-0 cursor-pointer"
+                  >
+                    Dismiss
+                  </button>
                 </div>
               )}
 
-              <button
-                type="button"
-                disabled={loading}
-                onClick={handleGoogle}
-                className="w-full py-2.5 px-4 border border-slate-300 rounded-md text-xs font-semibold text-[#10243A] hover:bg-slate-50 transition-colors cursor-pointer"
-              >
-                Continue with Google Account
-              </button>
+              {error && (
+                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-md space-y-1.5">
+                  <p>{error}</p>
+                  {passkeyIframeBlocked && typeof window !== 'undefined' && (
+                    <a
+                      href={window.location.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-block font-semibold underline text-[#10243A]"
+                    >
+                      Open Standalone Browser Tab to Use Passkey →
+                    </a>
+                  )}
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={handleGoogle}
+                  className="w-full py-2.5 px-4 border border-slate-300 rounded-md text-xs font-semibold text-[#10243A] hover:bg-slate-50 transition-colors cursor-pointer"
+                >
+                  Continue with Google Account
+                </button>
+                {mode === 'login' && webAuthnAvailable && (
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void handleCustomerPasskey()}
+                    className="w-full py-2.5 px-4 border border-slate-300 rounded-md text-xs font-semibold text-[#10243A] hover:bg-slate-50 transition-colors cursor-pointer inline-flex items-center justify-center gap-2"
+                  >
+                    <Fingerprint className="w-4 h-4 text-[#D6A83E]" />
+                    Sign In with Passkey
+                  </button>
+                )}
+              </div>
 
               <div className="relative flex items-center justify-center">
                 <div className="border-t border-slate-200 w-full" />
@@ -638,6 +796,8 @@ export function CustomerAuthPage({
                   </div>
                 )}
 
+                <TurnstileWidget onToken={setCfTurnstileToken} />
+
                 <button
                   type="submit"
                   disabled={loading}
@@ -692,8 +852,11 @@ export function DriverAuthPage({
   mode: 'login' | 'signup';
   onNavigate: (path: string) => void;
 }) {
-  const { user, setSession } = useAuth();
+  const { user, setSession, logoutReason, timedOutRole, clearLogoutNotice } = useAuth();
   const [forgotMode, setForgotMode] = useState(false);
+  const showIdleNotice =
+    (logoutReason === 'inactivity' && (!timedOutRole || timedOutRole === 'driver')) ||
+    new URLSearchParams(window.location.search).get('reason') === 'idle';
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -712,6 +875,10 @@ export function DriverAuthPage({
   const [driverResendMessage, setDriverResendMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [cfTurnstileToken, setCfTurnstileToken] = useState('');
+  const passkeyEnv = getPasskeyEnvironmentStatus('publickey-credentials-get');
+  const [passkeyIframeBlocked, setPasskeyIframeBlocked] = useState(passkeyEnv.blockedByIframePolicy);
+  const webAuthnAvailable = passkeyEnv.supported;
 
   useEffect(() => {
     setError(null);
@@ -727,6 +894,24 @@ export function DriverAuthPage({
       onNavigate(dashboardForRole(user.role));
     }
   }, [user, onNavigate]);
+
+  const handleDriverPasskey = async () => {
+    setError(null);
+    setLoading(true);
+    try {
+      const result = await authenticateWithPasskey('driver', email);
+      setPasskeyIframeBlocked(false);
+      setSession(result.token, result.user);
+      onNavigate('/driver/dashboard');
+    } catch (err: any) {
+      if (err instanceof PasskeyIframeBlockedError) {
+        setPasskeyIframeBlocked(true);
+      }
+      setError(err?.message || 'Passkey sign-in failed.');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -759,8 +944,9 @@ export function DriverAuthPage({
               vehicleNumber,
               password,
               confirmPassword,
+              cfTurnstileToken,
             }
-          : { email, password };
+          : { email, password, cfTurnstileToken };
 
       const { res, data } = await fetchJsonWithRetry(endpoint, {
         method: 'POST',
@@ -914,9 +1100,38 @@ export function DriverAuthPage({
             </div>
           ) : (
             <>
+              {showIdleNotice && (
+                <div className="p-3 bg-amber-50 border border-amber-200 text-amber-950 text-xs rounded-md flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2">
+                    <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                    <span>
+                      You were automatically signed out after 15 minutes of inactivity for your
+                      session security.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={clearLogoutNotice}
+                    className="text-[11px] font-semibold underline shrink-0 cursor-pointer"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              )}
+
               {error && (
-                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-md">
-                  {error}
+                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-md space-y-1.5">
+                  <p>{error}</p>
+                  {passkeyIframeBlocked && typeof window !== 'undefined' && (
+                    <a
+                      href={window.location.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-block font-semibold underline text-[#10243A]"
+                    >
+                      Open Standalone Browser Tab to Use Passkey →
+                    </a>
+                  )}
                 </div>
               )}
 
@@ -1067,6 +1282,8 @@ export function DriverAuthPage({
                   )}
                 </div>
 
+                <TurnstileWidget onToken={setCfTurnstileToken} />
+
                 <button
                   type="submit"
                   disabled={loading}
@@ -1078,6 +1295,17 @@ export function DriverAuthPage({
                     ? 'Submit Driver Registration'
                     : 'Sign In to Driver Portal'}
                 </button>
+                {mode === 'login' && webAuthnAvailable && (
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void handleDriverPasskey()}
+                    className="w-full py-2.5 px-4 border border-slate-300 rounded-md text-xs font-semibold text-[#10243A] hover:bg-slate-50 transition-colors cursor-pointer inline-flex items-center justify-center gap-2"
+                  >
+                    <Fingerprint className="w-4 h-4 text-[#D6A83E]" />
+                    Sign In with Passkey
+                  </button>
+                )}
               </form>
 
               <div className="pt-3 border-t border-slate-200 flex items-center justify-between text-xs text-slate-600">
@@ -1115,8 +1343,12 @@ export function DriverAuthPage({
 
 /* ---------------- ADMIN PORTAL LOGIN (NO PUBLIC SIGNUP) ---------------- */
 export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => void }) {
-  const { user, signInWithGoogle, setSession } = useAuth();
+  const { user, signInWithGoogle, setSession, logoutReason, timedOutRole, clearLogoutNotice } =
+    useAuth();
   const [forgotMode, setForgotMode] = useState(false);
+  const showIdleNotice =
+    (logoutReason === 'inactivity' && (!timedOutRole || timedOutRole === 'admin')) ||
+    new URLSearchParams(window.location.search).get('reason') === 'idle';
 
   const [email, setEmail] = useState('');
   const [name, setName] = useState('');
@@ -1129,11 +1361,17 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
   const [otpChallengeToken, setOtpChallengeToken] = useState<string | null>(null);
   const [otpDiagnostic, setOtpDiagnostic] = useState<SmtpDiagnosticInfo | null>(null);
   const [otpCooldown, startOtpCooldown] = useCooldown(0);
-  const [resendingOtp, setResendingOtp] = useState(false);
-  const [resendOtpNotice, setResendOtpNotice] = useState<string | null>(null);
-  const [otpCode, setOtpCode] = useState('');
+  const [pendingOtpSession, setPendingOtpSession] = useState<{
+    token: string;
+    user: any;
+  } | null>(null);
+  const [passwordNotSet, setPasswordNotSet] = useState(false);
+  const [cfTurnstileToken, setCfTurnstileToken] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const passkeyEnv = getPasskeyEnvironmentStatus('publickey-credentials-get');
+  const [passkeyIframeBlocked, setPasskeyIframeBlocked] = useState(passkeyEnv.blockedByIframePolicy);
+  const webAuthnAvailable = passkeyEnv.supported;
 
   useEffect(() => {
     fetch('/api/auth/setup-status')
@@ -1166,11 +1404,27 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
     }
   };
 
+  const handleAdminPasskey = async () => {
+    setError(null);
+    setLoading(true);
+    try {
+      const result = await authenticateWithPasskey('admin', email);
+      setPasskeyIframeBlocked(false);
+      setSession(result.token, result.user);
+      onNavigate('/admin/dashboard');
+    } catch (err: any) {
+      if (err instanceof PasskeyIframeBlockedError) {
+        setPasskeyIframeBlocked(true);
+      }
+      setError(err?.message || 'Passkey sign-in failed.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleResendOtp = async () => {
     if (!otpChallengeToken) return;
     setError(null);
-    setResendOtpNotice(null);
-    setResendingOtp(true);
     try {
       const { res, data } = await fetchJsonWithRetry('/api/auth/admin/resend-otp', {
         method: 'POST',
@@ -1192,36 +1446,42 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
         throw new Error(data.error || 'Unable to resend verification code.');
       }
       startOtpCooldown(data.cooldownSeconds ?? 60);
-      setResendOtpNotice(data.message || 'A new 6-digit verification code was sent.');
     } catch (err: any) {
       setError(err.message);
-    } finally {
-      setResendingOtp(false);
+    }
+  };
+
+  const handleVerifyGlassOtp = async (submittedCode: string): Promise<boolean> => {
+    if (!otpStepEmail) return false;
+    setError(null);
+    try {
+      const { res, data } = await fetchJsonWithRetry('/api/auth/admin/verify-otp', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: JSON.stringify({ email: otpStepEmail, otp: submittedCode, otpChallengeToken }),
+      });
+      if (!res.ok) {
+        setError(data.error || 'OTP verification failed.');
+        return false;
+      }
+      setPendingOtpSession({ token: data.token, user: data.user });
+      return true;
+    } catch (err: any) {
+      setError(err.message || 'OTP verification failed.');
+      return false;
     }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    setResendOtpNotice(null);
+    setPasswordNotSet(false);
     setLoading(true);
     try {
-      if (otpStepEmail) {
-        const { res, data } = await fetchJsonWithRetry('/api/auth/admin/verify-otp', {
-          method: 'POST',
-          credentials: 'include',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Requested-With': 'XMLHttpRequest',
-          },
-          body: JSON.stringify({ email: otpStepEmail, otp: otpCode }),
-        });
-        if (!res.ok) throw new Error(data.error || 'OTP verification failed.');
-        setSession(data.token, data.user);
-        onNavigate('/admin/dashboard');
-        return;
-      }
-
       const endpoint = needsAdminClaim ? '/api/auth/admin/claim' : '/api/auth/admin/login';
       const { res, data } = await fetchJsonWithRetry(endpoint, {
         method: 'POST',
@@ -1230,12 +1490,19 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
           'Content-Type': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
         },
-        body: JSON.stringify(needsAdminClaim ? { email, name, password } : { email, password }),
+        body: JSON.stringify(
+          needsAdminClaim
+            ? { email, name, password, cfTurnstileToken }
+            : { email, password, cfTurnstileToken }
+        ),
       });
       if (data.smtpDiagnostic) {
         setOtpDiagnostic(data.smtpDiagnostic);
       }
-      if (!res.ok) throw new Error(data.error || 'Administrator sign-in failed.');
+      if (!res.ok) {
+        setPasswordNotSet(Boolean(data.passwordNotSet));
+        throw new Error(data.error || 'Administrator sign-in failed.');
+      }
 
       if (data.requiresOtp) {
         setOtpStepEmail(data.email);
@@ -1262,6 +1529,32 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
         }
       : null);
 
+  if (otpStepEmail) {
+    return (
+      <GlassOTP
+        email={otpStepEmail}
+        length={6}
+        resendCooldownSeconds={otpCooldown || 30}
+        errorMessage={error}
+        showDemoToolbar={false}
+        onVerify={handleVerifyGlassOtp}
+        onResend={handleResendOtp}
+        onBack={() => {
+          setOtpStepEmail(null);
+          setOtpChallengeToken(null);
+          setPendingOtpSession(null);
+          setError(null);
+        }}
+        onContinue={() => {
+          if (pendingOtpSession) {
+            setSession(pendingOtpSession.token, pendingOtpSession.user);
+            onNavigate('/admin/dashboard');
+          }
+        }}
+      />
+    );
+  }
+
   return (
     <div className="bg-[#09131F] min-h-[calc(100vh-140px)] py-14 px-4">
       <div className="max-w-md mx-auto bg-white border border-slate-800 rounded-lg overflow-hidden shadow-2xl">
@@ -1284,19 +1577,58 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
             <ForgotPasswordBox
               portalRole="admin"
               accentClass="bg-[#10243A] text-white hover:bg-[#193555]"
+              initialEmail={email}
+              onGoogleSignIn={handleGoogleAdmin}
               onBack={() => setForgotMode(false)}
             />
           ) : (
             <>
-              {error && (
-                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-md">
-                  {error}
+              {showIdleNotice && (
+                <div className="p-3 bg-amber-50 border border-amber-200 text-amber-950 text-xs rounded-md flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2">
+                    <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                    <span>
+                      You were automatically signed out after 15 minutes of inactivity for your
+                      session security.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={clearLogoutNotice}
+                    className="text-[11px] font-semibold underline shrink-0 cursor-pointer"
+                  >
+                    Dismiss
+                  </button>
                 </div>
               )}
 
-              {resendOtpNotice && (
-                <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-md">
-                  {resendOtpNotice}
+              {error && (
+                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-md space-y-2">
+                  <p>{error}</p>
+                  {passkeyIframeBlocked && typeof window !== 'undefined' && (
+                    <a
+                      href={window.location.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-block font-semibold underline text-[#10243A]"
+                    >
+                      Open Standalone Browser Tab to Use Passkey →
+                    </a>
+                  )}
+                  {passwordNotSet && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError(null);
+                        setPasswordNotSet(false);
+                        setForgotMode(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#10243A] text-white text-[11px] font-semibold rounded hover:bg-[#193555] cursor-pointer"
+                    >
+                      <Mail className="w-3.5 h-3.5" />
+                      Set Admin Password via Email
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -1308,16 +1640,29 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
                 </span>
               </p>
 
-              {!otpStepEmail && !needsAdminClaim && (
+              {!needsAdminClaim && (
                 <>
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={handleGoogleAdmin}
-                    className="w-full py-2.5 px-4 border border-slate-300 rounded-md text-xs font-semibold text-[#10243A] hover:bg-slate-50 transition-colors cursor-pointer"
-                  >
-                    Owner Google Sign-In
-                  </button>
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={handleGoogleAdmin}
+                      className="w-full py-2.5 px-4 border border-slate-300 rounded-md text-xs font-semibold text-[#10243A] hover:bg-slate-50 transition-colors cursor-pointer"
+                    >
+                      Owner Google Sign-In
+                    </button>
+                    {webAuthnAvailable && (
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => void handleAdminPasskey()}
+                        className="w-full py-2.5 px-4 border border-slate-300 rounded-md text-xs font-semibold text-[#10243A] hover:bg-slate-50 transition-colors cursor-pointer inline-flex items-center justify-center gap-2"
+                      >
+                        <Fingerprint className="w-4 h-4 text-[#D6A83E]" />
+                        Sign In with Passkey
+                      </button>
+                    )}
+                  </div>
                   <div className="relative flex items-center justify-center">
                     <div className="border-t border-slate-200 w-full" />
                     <span className="px-3 text-[11px] text-slate-400 bg-white">
@@ -1328,59 +1673,7 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
                 </>
               )}
 
-              {otpStepEmail ? (
-                <form onSubmit={handleSubmit} className="space-y-4">
-                  <div className="p-3 bg-amber-50 border border-amber-200 text-amber-900 text-xs rounded-md">
-                    A 6-digit Email OTP code was sent to <strong>{otpStepEmail}</strong>.
-                  </div>
-                  <SmtpDiagnosticPanel diagnostic={otpDiagnostic} title="OTP Email SMTP Diagnostic" />
-                  <input
-                    type="text"
-                    required
-                    maxLength={6}
-                    value={otpCode}
-                    onChange={(e) => setOtpCode(e.target.value)}
-                    placeholder="6-digit OTP"
-                    className="w-full px-3 py-2.5 text-center font-mono text-lg tracking-widest border border-slate-300 rounded-md"
-                  />
-                  <button
-                    type="submit"
-                    disabled={loading}
-                    className="w-full py-2.5 bg-[#10243A] text-white text-sm font-semibold rounded-md hover:bg-[#193555] cursor-pointer"
-                  >
-                    {loading ? 'Verifying...' : 'Verify & Open Admin Dashboard'}
-                  </button>
-                  {otpChallengeToken && (
-                    <button
-                      type="button"
-                      disabled={resendingOtp || otpCooldown > 0}
-                      onClick={() => void handleResendOtp()}
-                      className="w-full py-2.5 px-4 border border-slate-300 rounded-md text-xs font-semibold text-[#10243A] hover:bg-slate-50 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center gap-2"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${resendingOtp ? 'animate-spin' : ''}`} />
-                      {resendingOtp
-                        ? 'Resending Verification Code...'
-                        : otpCooldown > 0
-                        ? `Resend Verification Code in ${otpCooldown}s`
-                        : 'Resend Verification Code'}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOtpStepEmail(null);
-                      setOtpChallengeToken(null);
-                      setOtpCode('');
-                      setError(null);
-                      setResendOtpNotice(null);
-                    }}
-                    className="w-full py-2 text-xs font-semibold text-slate-600 hover:text-[#10243A] cursor-pointer"
-                  >
-                    Back to Sign-In Options
-                  </button>
-                </form>
-              ) : (
-                <form onSubmit={handleSubmit} className="space-y-3.5">
+              <form onSubmit={handleSubmit} className="space-y-3.5">
                   {needsAdminClaim && (
                     <div className="p-3 bg-[#F2F5F8] border border-slate-200 rounded-md text-xs text-[#10243A] space-y-1">
                       <p className="font-semibold flex items-center gap-1.5">
@@ -1460,6 +1753,8 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
                     </p>
                   )}
 
+                  <TurnstileWidget onToken={setCfTurnstileToken} />
+
                   <button
                     type="submit"
                     disabled={loading}
@@ -1472,7 +1767,6 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
                       : 'Sign In to Admin Dashboard'}
                   </button>
                 </form>
-              )}
             </>
           )}
         </div>

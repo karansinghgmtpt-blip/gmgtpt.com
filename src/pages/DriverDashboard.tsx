@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Camera, CheckCircle2, KeyRound, LogOut, MapPin, Truck, User } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { safeParseJson } from '../lib/http';
+import { SecurityCredentialsPanel } from '../components/SecurityCredentialsPanel';
 import { ForbiddenPage } from './ForbiddenPage';
 import type { DriverProfileRecord, TripRecord } from '../types';
 
@@ -622,6 +623,11 @@ export function DriverDashboard({ onNavigate }: { onNavigate: (path: string) => 
               {pwSaving ? 'Updating...' : 'Update Password'}
             </button>
           </form>
+        )}
+        {tab === 'security' && (
+          <div className="max-w-xl mt-6">
+            <SecurityCredentialsPanel showTotp={false} />
+          </div>
         )}
       </div>
     </div>

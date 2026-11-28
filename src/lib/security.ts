@@ -1,9 +1,26 @@
 import crypto from 'crypto';
+import { execFile } from 'child_process';
 import fs from 'fs';
 import path from 'path';
+import { promisify } from 'util';
 import type { Request, Response, NextFunction } from 'express';
 
+const execFileAsync = promisify(execFile);
+
 const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+
+if (process.env.NODE_ENV === 'production') {
+  if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 16) {
+    console.error(
+      '[SECURITY WARNING] SESSION_SECRET is not set in production. Sessions will invalidate on restart.'
+    );
+  }
+  if (!process.env.BACKUP_ENCRYPTION_KEY && !process.env.SESSION_SECRET) {
+    console.error(
+      '[SECURITY WARNING] BACKUP_ENCRYPTION_KEY is not set in production. Encrypted backups cannot be decrypted after restart.'
+    );
+  }
+}
 
 export function getSessionSecret(): string {
   return process.env.SESSION_SECRET || EPHEMERAL_SESSION_SECRET;
@@ -75,27 +92,37 @@ export interface SessionPayload {
   exp: number;
 }
 
-const revokedTokenIds = new Map<string, number>();
+export const INACTIVITY_TIMEOUT_SECONDS = 15 * 60; // 15 minutes
 
-function pruneRevokedTokens() {
+const revokedTokenIds = new Map<string, number>();
+const idleExpiredTokenIds = new Map<string, number>();
+const sessionLastActivity = new Map<string, { lastActiveAt: number; exp: number }>();
+
+function pruneTokenMap<T extends number | { exp: number }>(map: Map<string, T>) {
   const nowSec = Math.floor(Date.now() / 1000);
-  for (const [jti, exp] of revokedTokenIds.entries()) {
-    if (exp < nowSec) revokedTokenIds.delete(jti);
+  for (const [jti, val] of map.entries()) {
+    const exp = typeof val === 'number' ? val : val.exp;
+    if (exp < nowSec) map.delete(jti);
   }
-  if (revokedTokenIds.size > 5000) {
-    const excess = revokedTokenIds.size - 5000;
-    const keys = revokedTokenIds.keys();
+  if (map.size > 5000) {
+    const excess = map.size - 5000;
+    const keys = map.keys();
     for (let i = 0; i < excess; i++) {
       const k = keys.next().value;
-      if (k) revokedTokenIds.delete(k);
+      if (k) map.delete(k);
     }
   }
 }
 
+function recordSessionActivity(jti: string, exp: number, nowSec: number) {
+  pruneTokenMap(sessionLastActivity);
+  sessionLastActivity.set(jti, { lastActiveAt: nowSec, exp });
+}
+
 export function defaultTtlForRole(role: SessionPayload['role']): number {
-  if (role === 'admin') return 4 * 3600; // 4h automatic expiration for admin sessions
-  if (role === 'driver') return 12 * 3600; // 12h shift window for drivers
-  return 24 * 3600; // 24h for customers
+  if (role === 'admin') return 4 * 3600; // 4h hard max lifetime for admin sessions (idle timeout is 15m)
+  if (role === 'driver') return 12 * 3600; // 12h shift hard max lifetime for drivers (idle timeout is 15m)
+  return 24 * 3600; // 24h hard max lifetime for customers (idle timeout is 15m)
 }
 
 export function signSessionToken(
@@ -104,12 +131,14 @@ export function signSessionToken(
 ): string {
   const ttl = ttlSeconds ?? defaultTtlForRole(payload.role);
   const nowSec = Math.floor(Date.now() / 1000);
+  const jti = crypto.randomBytes(12).toString('hex');
   const fullPayload: SessionPayload = {
     ...payload,
-    jti: crypto.randomBytes(12).toString('hex'),
+    jti,
     iat: nowSec,
     exp: nowSec + ttl,
   };
+  recordSessionActivity(jti, fullPayload.exp, nowSec);
   const encoded = Buffer.from(JSON.stringify(fullPayload)).toString('base64url');
   const sig = crypto
     .createHmac('sha256', getSessionSecret())
@@ -118,12 +147,15 @@ export function signSessionToken(
   return `gmg.${encoded}.${sig}`;
 }
 
-export function verifySessionToken(token: string): SessionPayload | null {
-  if (!token.startsWith('gmg.')) return null;
+export function verifySessionTokenDetailed(
+  token: string,
+  options?: { touchIdle?: boolean; enforceIdle?: boolean }
+): { payload: SessionPayload | null; idleExpired?: boolean } {
+  if (!token.startsWith('gmg.')) return { payload: null };
   const parts = token.split('.');
-  if (parts.length !== 3) return null;
+  if (parts.length !== 3) return { payload: null };
   const [, encoded, sig] = parts;
-  if (!encoded || !sig) return null;
+  if (!encoded || !sig) return { payload: null };
 
   const expectedSig = crypto
     .createHmac('sha256', getSessionSecret())
@@ -133,30 +165,64 @@ export function verifySessionToken(token: string): SessionPayload | null {
   const sigBuf = Buffer.from(sig);
   const expectedBuf = Buffer.from(expectedSig);
   if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
-    return null;
+    return { payload: null };
   }
 
   try {
     const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as SessionPayload;
     const nowSec = Math.floor(Date.now() / 1000);
     if (!parsed.exp || parsed.exp < nowSec) {
-      return null;
+      return { payload: null };
+    }
+    if (parsed.jti && idleExpiredTokenIds.has(parsed.jti)) {
+      const exp = idleExpiredTokenIds.get(parsed.jti)!;
+      if (exp < nowSec) {
+        idleExpiredTokenIds.delete(parsed.jti);
+        return { payload: null };
+      }
+      return { payload: null, idleExpired: true };
     }
     if (parsed.jti && isTokenRevoked(parsed.jti)) {
-      return null;
+      return { payload: null };
     }
-    return parsed;
+    if (parsed.jti) {
+      const activity = sessionLastActivity.get(parsed.jti);
+      if (
+        options?.enforceIdle !== false &&
+        activity &&
+        nowSec - activity.lastActiveAt > INACTIVITY_TIMEOUT_SECONDS
+      ) {
+        pruneTokenMap(revokedTokenIds);
+        pruneTokenMap(idleExpiredTokenIds);
+        revokedTokenIds.set(parsed.jti, parsed.exp);
+        idleExpiredTokenIds.set(parsed.jti, parsed.exp);
+        sessionLastActivity.delete(parsed.jti);
+        return { payload: null, idleExpired: true };
+      }
+      if (options?.touchIdle !== false) {
+        recordSessionActivity(parsed.jti, parsed.exp, nowSec);
+      }
+    }
+    return { payload: parsed };
   } catch {
-    return null;
+    return { payload: null };
   }
+}
+
+export function verifySessionToken(
+  token: string,
+  options?: { touchIdle?: boolean; enforceIdle?: boolean }
+): SessionPayload | null {
+  return verifySessionTokenDetailed(token, options).payload;
 }
 
 export function revokeSessionToken(token: string | null | undefined) {
   if (!token || !token.startsWith('gmg.')) return;
-  const parsed = verifySessionToken(token);
+  const parsed = verifySessionToken(token, { touchIdle: false, enforceIdle: false });
   if (parsed?.jti) {
-    pruneRevokedTokens();
+    pruneTokenMap(revokedTokenIds);
     revokedTokenIds.set(parsed.jti, parsed.exp);
+    sessionLastActivity.delete(parsed.jti);
   }
 }
 
@@ -318,6 +384,13 @@ function checkBucket(
 export function loginRateLimiter(req: Request, res: Response, next: NextFunction) {
   const ip = req.ip || req.socket.remoteAddress || 'unknown';
   const email = typeof req.body?.email === 'string' ? req.body.email.toLowerCase().trim() : '';
+  const challengeHint =
+    !email && typeof req.body?.token === 'string'
+      ? `tok:${req.body.token.slice(0, 12)}`
+      : !email && typeof req.body?.otpChallengeToken === 'string'
+      ? `chal:${req.body.otpChallengeToken.slice(0, 16)}`
+      : '';
+  const pairIdentifier = email || challengeHint || req.path;
 
   // Per-IP global auth cap (prevents credential-stuffing across many emails)
   const ipCheck = checkBucket(ipLoginAttempts, ip, 25, 15 * 60 * 1000);
@@ -330,8 +403,8 @@ export function loginRateLimiter(req: Request, res: Response, next: NextFunction
     });
   }
 
-  // Per-IP+email cap
-  const pairCheck = checkBucket(loginAttempts, `${ip}:${email}`, 10, 15 * 60 * 1000);
+  // Per-IP+identifier cap
+  const pairCheck = checkBucket(loginAttempts, `${ip}:${pairIdentifier}`, 10, 15 * 60 * 1000);
   if (!pairCheck.allowed) {
     res.setHeader('Retry-After', String(pairCheck.retryAfterSec));
     return res.status(429).json({
@@ -344,9 +417,14 @@ export function loginRateLimiter(req: Request, res: Response, next: NextFunction
   next();
 }
 
-export function resetLoginRateLimit(req: Request) {
+export function resetLoginRateLimit(req: Request, emailOverride?: string) {
   const ip = req.ip || req.socket.remoteAddress || 'unknown';
-  const email = typeof req.body?.email === 'string' ? req.body.email.toLowerCase().trim() : '';
+  const email = (
+    emailOverride ??
+    (typeof req.body?.email === 'string' ? req.body.email.toLowerCase().trim() : '')
+  )
+    .toLowerCase()
+    .trim();
   loginAttempts.delete(`${ip}:${email}`);
   if (email) accountLockouts.delete(email);
 }
@@ -494,6 +572,9 @@ const SUSPICIOUS_PDF_PATTERNS = [
   /\/RichMedia\b/i,
 ];
 
+const EICAR_TEST_SIGNATURE =
+  'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*';
+
 export function inspectUploadedBuffer(
   buf: Buffer,
   originalFilename: string,
@@ -501,6 +582,12 @@ export function inspectUploadedBuffer(
 ): FileInspectionResult {
   if (!buf || buf.length === 0) {
     return { safe: false, reason: 'Empty file uploaded.' };
+  }
+
+  // Block EICAR standard antivirus test payload and malware markers immediately
+  const headText = buf.subarray(0, Math.min(buf.length, 4096)).toString('latin1');
+  if (headText.includes(EICAR_TEST_SIGNATURE)) {
+    return { safe: false, reason: 'Malware test signature (EICAR) detected and blocked.' };
   }
 
   // Block known executable & archive binary headers immediately (PE/MZ, ELF, Mach-O, Shebang, ZIP/JAR/DOCM)
@@ -561,8 +648,8 @@ export function inspectUploadedBuffer(
     };
   }
 
-  // Inspect printable ASCII window for embedded HTML/PHP/script polyglots or risky PDF actions
-  const inspectSlice = buf.subarray(0, Math.min(buf.length, 512 * 1024)).toString('latin1');
+  // Inspect full uploaded buffer (up to 10MB Multer limit) for embedded HTML/PHP/script polyglots or risky PDF actions
+  const inspectSlice = buf.subarray(0, Math.min(buf.length, 10 * 1024 * 1024)).toString('latin1');
   for (const rx of SUSPICIOUS_SCRIPT_PATTERNS) {
     if (rx.test(inspectSlice)) {
       return {
@@ -603,6 +690,40 @@ export function inspectUploadedFileOnDisk(
   }
 }
 
+export function isClamAvEnabled(): boolean {
+  return process.env.ENABLE_CLAMAV === 'true';
+}
+
+export async function scanFileWithClamAv(filePath: string): Promise<{
+  clean: boolean;
+  scanned: boolean;
+  reason?: string;
+}> {
+  if (!isClamAvEnabled()) {
+    return { clean: true, scanned: false };
+  }
+  try {
+    await execFileAsync('clamdscan', ['--no-summary', '--fdpass', filePath], {
+      timeout: 15000,
+    });
+    return { clean: true, scanned: true };
+  } catch (err: any) {
+    // Exit code 1 means virus signature detected; other errors indicate scanner failure
+    if (err && typeof err.code === 'number' && err.code === 1) {
+      return {
+        clean: false,
+        scanned: true,
+        reason: 'Malware signature detected by ClamAV antivirus scanner.',
+      };
+    }
+    return {
+      clean: false,
+      scanned: true,
+      reason: 'Antivirus scanner check could not verify this file safely.',
+    };
+  }
+}
+
 /* ---------------- INPUT VALIDATION & SANITIZATION ---------------- */
 
 export function isValidEmail(email: string): boolean {
@@ -612,6 +733,11 @@ export function isValidEmail(email: string): boolean {
 export function cleanString(val: unknown, maxLen = 500): string {
   if (typeof val !== 'string') return '';
   return val.replace(/\0/g, '').trim().slice(0, maxLen);
+}
+
+export function cleanSingleLineString(val: unknown, maxLen = 500): string {
+  if (typeof val !== 'string') return '';
+  return val.replace(/[\0\r\n]+/g, ' ').trim().slice(0, maxLen);
 }
 
 export function isSafeImageOrAssetUrl(url: string): boolean {
@@ -763,4 +889,210 @@ export function verifyCsrfForCookieAuth(req: Request): boolean {
     }
   }
   return false;
+}
+
+/* ---------------- FIELD-LEVEL SECRET ENCRYPTION (TOTP / SENSITIVE TOKENS) ---------------- */
+
+function getFieldEncryptionKey(): Buffer {
+  const raw =
+    process.env.BACKUP_ENCRYPTION_KEY ||
+    process.env.SESSION_SECRET ||
+    EPHEMERAL_SESSION_SECRET;
+  return crypto.createHash('sha256').update(`gmg-field:${raw}`).digest();
+}
+
+export function encryptSecretValue(plaintext: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', getFieldEncryptionKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return `v1:${iv.toString('base64url')}:${authTag.toString('base64url')}:${encrypted.toString('base64url')}`;
+}
+
+export function decryptSecretValue(stored: string | null | undefined): string | null {
+  if (!stored || !stored.startsWith('v1:')) return null;
+  const parts = stored.split(':');
+  if (parts.length !== 4) return null;
+  try {
+    const iv = Buffer.from(parts[1], 'base64url');
+    const authTag = Buffer.from(parts[2], 'base64url');
+    const ciphertext = Buffer.from(parts[3], 'base64url');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', getFieldEncryptionKey(), iv);
+    decipher.setAuthTag(authTag);
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
+/* ---------------- BOT PROTECTION (CLOUDFLARE TURNSTILE) ---------------- */
+
+export function isTurnstileConfigured(): boolean {
+  return Boolean(
+    process.env.TURNSTILE_SECRET_KEY &&
+      process.env.TURNSTILE_SECRET_KEY.trim().length > 0 &&
+      process.env.VITE_TURNSTILE_SITE_KEY &&
+      process.env.VITE_TURNSTILE_SITE_KEY.trim().length > 0
+  );
+}
+
+export async function verifyTurnstile(req: Request, res: Response, next: NextFunction) {
+  const secret = (process.env.TURNSTILE_SECRET_KEY || '').trim();
+  if (!secret) {
+    return next();
+  }
+
+  const token = String(
+    req.body?.cfTurnstileToken || req.headers['x-turnstile-token'] || ''
+  ).trim();
+  if (!token) {
+    return res.status(400).json({
+      error: 'Human verification check is required. Please complete the challenge and try again.',
+    });
+  }
+
+  try {
+    const formData = new URLSearchParams({
+      secret,
+      response: token,
+      remoteip: req.ip || '',
+    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const resp = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      body: formData,
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    const result = (await resp.json()) as { success?: boolean };
+    if (!result.success) {
+      return res.status(403).json({
+        error: 'Bot verification failed. Please refresh the challenge and try again.',
+      });
+    }
+    next();
+  } catch {
+    return res.status(503).json({
+      error: 'Unable to verify bot protection challenge right now. Please try again shortly.',
+    });
+  }
+}
+
+/* ---------------- SSRF-SAFE EXTERNAL WEBHOOK VALIDATION ---------------- */
+
+export function isSafeExternalWebhookUrl(rawUrl: string): boolean {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      host === 'localhost' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host.startsWith('127.') ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      host.startsWith('169.254.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+      /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) ||
+      host.startsWith('fc') ||
+      host.startsWith('fd') ||
+      host.startsWith('fe80')
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/* ---------------- WEBAUTHN PASSKEY CHALLENGE TOKENS ---------------- */
+
+export interface WebAuthnChallengePayload {
+  challenge: string;
+  purpose: 'register' | 'login';
+  userId?: number;
+  portalRole?: 'admin' | 'driver' | 'customer';
+  jti: string;
+  exp: number;
+}
+
+const usedWebAuthnChallenges = new Map<string, number>();
+
+function pruneUsedWebAuthnChallenges() {
+  const nowSec = Math.floor(Date.now() / 1000);
+  for (const [jti, exp] of usedWebAuthnChallenges.entries()) {
+    if (exp < nowSec) usedWebAuthnChallenges.delete(jti);
+  }
+  if (usedWebAuthnChallenges.size > 5000) {
+    const excess = usedWebAuthnChallenges.size - 5000;
+    const iter = usedWebAuthnChallenges.keys();
+    for (let i = 0; i < excess; i++) {
+      const k = iter.next().value;
+      if (k) usedWebAuthnChallenges.delete(k);
+    }
+  }
+}
+
+export function signWebAuthnChallenge(
+  payload: Omit<WebAuthnChallengePayload, 'jti' | 'exp'>,
+  ttlSeconds = 300
+): string {
+  const fullPayload: WebAuthnChallengePayload = {
+    ...payload,
+    jti: crypto.randomBytes(12).toString('hex'),
+    exp: Math.floor(Date.now() / 1000) + ttlSeconds,
+  };
+  const encoded = Buffer.from(JSON.stringify(fullPayload)).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(`webauthn:${encoded}`)
+    .digest('base64url');
+  return `wac.${encoded}.${sig}`;
+}
+
+export function verifyWebAuthnChallenge(
+  token: string,
+  expectedPurpose: 'register' | 'login'
+): WebAuthnChallengePayload | null {
+  if (!token || !token.startsWith('wac.')) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [, encoded, sig] = parts;
+  if (!encoded || !sig) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(`webauthn:${encoded}`)
+    .digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expectedBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(encoded, 'base64url').toString('utf8')
+    ) as WebAuthnChallengePayload;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!parsed.exp || parsed.exp < nowSec) return null;
+    if (parsed.purpose !== expectedPurpose || !parsed.challenge || !parsed.jti) return null;
+    if (usedWebAuthnChallenges.has(parsed.jti)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function revokeWebAuthnChallenge(payload: WebAuthnChallengePayload) {
+  pruneUsedWebAuthnChallenges();
+  usedWebAuthnChallenges.set(payload.jti, payload.exp);
 }

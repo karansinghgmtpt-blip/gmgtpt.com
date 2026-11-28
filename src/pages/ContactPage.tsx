@@ -3,6 +3,7 @@ import { CheckCircle2, Mail, MapPin, MessageCircle, Phone, Send } from 'lucide-r
 import { useSite } from '../context/SiteContext';
 import { fetchJsonWithRetry } from '../lib/http';
 import { UAEHubsMap } from '../components/UAEHubsMap';
+import { TurnstileWidget } from '../components/TurnstileWidget';
 
 export function ContactPage() {
   const { content, getWhatsAppUrl } = useSite();
@@ -14,6 +15,7 @@ export function ContactPage() {
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [cfTurnstileToken, setCfTurnstileToken] = useState('');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -30,6 +32,7 @@ export function ContactPage() {
           email,
           phone,
           message,
+          cfTurnstileToken,
         }),
       });
       if (!res.ok) throw new Error(data.error || 'Unable to send message.');
@@ -186,6 +189,7 @@ export function ContactPage() {
                     className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-md"
                   />
                 </div>
+                <TurnstileWidget onToken={setCfTurnstileToken} />
                 <button
                   type="submit"
                   disabled={submitting}

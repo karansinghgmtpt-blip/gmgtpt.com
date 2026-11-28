@@ -9,6 +9,7 @@ export interface AuthUser {
   phone?: string | null;
   role: UserRole;
   status?: UserStatus;
+  hasPassword?: boolean;
   createdAt?: string;
 }
 
@@ -201,3 +202,33 @@ export interface AuditLogRecord {
   details: string | null;
   createdAt: string;
 }
+
+export type CustomerDocumentCategory =
+  | 'Bill of Lading'
+  | 'Invoice'
+  | 'Proof of Delivery'
+  | 'Customs & Packing'
+  | 'Other';
+
+export interface CustomerDocumentRecord {
+  id: number;
+  docUid: string;
+  customerUserId: number;
+  bookingId: number | null;
+  tripId: number | null;
+  bookingRef?: string | null;
+  tripRef?: string | null;
+  title: string;
+  category: CustomerDocumentCategory;
+  folder: string;
+  originalFilename: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  storageProvider: 'firebase_storage' | 'vault';
+  storagePath: string;
+  firebaseDownloadUrl: string | null;
+  notes: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+

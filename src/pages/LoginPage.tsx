@@ -125,6 +125,16 @@ export function LoginPage({ onNavigate }: { onNavigate: (path: string) => void }
             </div>
           </div>
         </div>
+
+        <div className="text-center pt-2">
+          <button
+            type="button"
+            onClick={() => onNavigate('/otp-demo')}
+            className="text-xs font-semibold text-slate-600 hover:text-[#10243A] underline underline-offset-4 cursor-pointer"
+          >
+            Preview Glassy Email OTP Verification Flow
+          </button>
+        </div>
       </div>
     </div>
   );

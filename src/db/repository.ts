@@ -1,12 +1,14 @@
-import { and, desc, eq, ne, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, lt, ne, sql } from 'drizzle-orm';
 import crypto from 'crypto';
 import { db } from './index.ts';
 import { hashPassword } from '../lib/security.ts';
 import {
   adminOtps,
   auditLogs,
+  authLockouts,
   bookingAlerts,
   bookings,
+  customerDocuments,
   drivers,
   driversProfile,
   enquiries,
@@ -20,6 +22,7 @@ import {
   siteContent,
   trips,
   users,
+  webauthnCredentials,
 } from './schema.ts';
 
 let seedPromise: Promise<void> | null = null;
@@ -204,6 +207,7 @@ export async function ensureInitialSeed(): Promise<void> {
               role: 'admin',
               status: 'active',
               isActive: true,
+              emailVerified: true,
               otpEnabled: false,
               passwordHash,
             });
@@ -267,6 +271,7 @@ export async function upsertFirebaseUser(params: {
   email: string;
   name: string;
   defaultRole: 'admin' | 'driver' | 'customer';
+  emailVerified?: boolean;
 }) {
   try {
     const emailLower = params.email.toLowerCase();
@@ -282,6 +287,7 @@ export async function upsertFirebaseUser(params: {
         .set({
           uid: params.uid,
           name: existingByEmail[0].name || params.name,
+          emailVerified: existingByEmail[0].emailVerified || Boolean(params.emailVerified),
           role:
             params.defaultRole === 'admin'
               ? 'admin'
@@ -298,11 +304,16 @@ export async function upsertFirebaseUser(params: {
         uid: params.uid,
         email: emailLower,
         name: params.name,
+        emailVerified: Boolean(params.emailVerified),
         role: params.defaultRole,
       })
       .onConflictDoUpdate({
         target: users.uid,
-        set: { email: emailLower, name: params.name },
+        set: {
+          email: emailLower,
+          name: params.name,
+          emailVerified: Boolean(params.emailVerified),
+        },
       })
       .returning();
     return inserted[0];
@@ -388,10 +399,16 @@ export async function getSettingValue(key: string, fallback = ''): Promise<strin
 
 export async function createAdminOtp(email: string, otpHash: string, expiresAt: Date) {
   try {
+    const emailLower = email.toLowerCase();
+    await db
+      .update(adminOtps)
+      .set({ used: true })
+      .where(and(eq(adminOtps.email, emailLower), eq(adminOtps.used, false)));
+
     const [created] = await db
       .insert(adminOtps)
       .values({
-        email: email.toLowerCase(),
+        email: emailLower,
         otpHash,
         expiresAt,
       })
@@ -418,12 +435,34 @@ export async function getLatestActiveOtp(email: string) {
 
 export async function incrementOtpAttempt(id: number) {
   try {
-    await db
+    const updated = await db
       .update(adminOtps)
       .set({ attempts: sql`${adminOtps.attempts} + 1` })
-      .where(eq(adminOtps.id, id));
+      .where(and(eq(adminOtps.id, id), eq(adminOtps.used, false), lt(adminOtps.attempts, 5)))
+      .returning({ attempts: adminOtps.attempts });
+    return updated[0]?.attempts ?? null;
   } catch (error) {
     wrapDbError('Failed to update OTP attempts.', error);
+  }
+}
+
+export async function consumeValidOtpAtomic(id: number): Promise<boolean> {
+  try {
+    const updated = await db
+      .update(adminOtps)
+      .set({ used: true })
+      .where(
+        and(
+          eq(adminOtps.id, id),
+          eq(adminOtps.used, false),
+          lt(adminOtps.attempts, 5),
+          gt(adminOtps.expiresAt, new Date())
+        )
+      )
+      .returning({ id: adminOtps.id });
+    return updated.length > 0;
+  } catch (error) {
+    wrapDbError('Failed to finalize OTP verification.', error);
   }
 }
 
@@ -432,6 +471,106 @@ export async function markOtpUsed(id: number) {
     await db.update(adminOtps).set({ used: true }).where(eq(adminOtps.id, id));
   } catch (error) {
     wrapDbError('Failed to finalize OTP verification.', error);
+  }
+}
+
+export async function checkPersistentAccountLockout(
+  key: string
+): Promise<{ locked: boolean; retryAfterSec: number }> {
+  const cleanKey = key.toLowerCase().trim();
+  if (!cleanKey) return { locked: false, retryAfterSec: 0 };
+  try {
+    const rows = await db
+      .select()
+      .from(authLockouts)
+      .where(eq(authLockouts.key, cleanKey))
+      .limit(1);
+    const entry = rows[0];
+    if (!entry) return { locked: false, retryAfterSec: 0 };
+    const now = Date.now();
+    if (entry.lockedUntil && entry.lockedUntil.getTime() > now) {
+      return {
+        locked: true,
+        retryAfterSec: Math.max(1, Math.ceil((entry.lockedUntil.getTime() - now) / 1000)),
+      };
+    }
+    return { locked: false, retryAfterSec: 0 };
+  } catch {
+    return { locked: false, retryAfterSec: 0 };
+  }
+}
+
+export async function recordPersistentFailedAttempt(
+  key: string,
+  maxFailuresBeforeLock = 5,
+  windowMs = 15 * 60 * 1000,
+  lockDurationMs = 15 * 60 * 1000
+): Promise<{ justLocked: boolean; failures: number; lockDurationMin: number }> {
+  const cleanKey = key.toLowerCase().trim();
+  if (!cleanKey) return { justLocked: false, failures: 0, lockDurationMin: 0 };
+  const now = new Date();
+  const nextWindow = new Date(now.getTime() + windowMs);
+  const lockMinutes = Math.round(lockDurationMs / 60000);
+
+  try {
+    const rows = await db
+      .select()
+      .from(authLockouts)
+      .where(eq(authLockouts.key, cleanKey))
+      .limit(1);
+    const existing = rows[0];
+
+    if (!existing || existing.windowResetAt.getTime() <= now.getTime()) {
+      await db
+        .insert(authLockouts)
+        .values({
+          key: cleanKey,
+          failures: 1,
+          windowResetAt: nextWindow,
+          lockedUntil: null,
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: authLockouts.key,
+          set: {
+            failures: 1,
+            windowResetAt: nextWindow,
+            lockedUntil: null,
+            updatedAt: now,
+          },
+        });
+      return { justLocked: false, failures: 1, lockDurationMin: lockMinutes };
+    }
+
+    const nextFailures = existing.failures + 1;
+    const currentlyLocked = existing.lockedUntil && existing.lockedUntil.getTime() > now.getTime();
+    const shouldLock = nextFailures >= maxFailuresBeforeLock && !currentlyLocked;
+    const nextLockedUntil = shouldLock
+      ? new Date(now.getTime() + lockDurationMs)
+      : existing.lockedUntil;
+
+    await db
+      .update(authLockouts)
+      .set({
+        failures: nextFailures,
+        lockedUntil: nextLockedUntil,
+        updatedAt: now,
+      })
+      .where(eq(authLockouts.id, existing.id));
+
+    return { justLocked: shouldLock, failures: nextFailures, lockDurationMin: lockMinutes };
+  } catch {
+    return { justLocked: false, failures: 1, lockDurationMin: lockMinutes };
+  }
+}
+
+export async function clearPersistentAccountLockout(key: string): Promise<void> {
+  const cleanKey = key.toLowerCase().trim();
+  if (!cleanKey) return;
+  try {
+    await db.delete(authLockouts).where(eq(authLockouts.key, cleanKey));
+  } catch {
+    // Non-fatal lockout cleanup
   }
 }
 
@@ -494,6 +633,7 @@ export {
   drivers,
   driversProfile,
   passwordResets,
+  authLockouts,
   bookings,
   trips,
   quotations,
@@ -505,4 +645,6 @@ export {
   settings,
   auditLogs,
   bookingAlerts,
+  customerDocuments,
+  webauthnCredentials,
 };

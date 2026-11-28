@@ -5,15 +5,27 @@ import dotenv from 'dotenv';
 import express from 'express';
 import multer from 'multer';
 import { createServer as createViteServer } from 'vite';
-import { and, desc, eq, ne, or } from 'drizzle-orm';
+import { and, desc, eq, inArray, ne, or } from 'drizzle-orm';
 
 dotenv.config();
 
 import {
+  generateAuthenticationOptions,
+  generateRegistrationOptions,
+  verifyAuthenticationResponse,
+  verifyRegistrationResponse,
+} from '@simplewebauthn/server';
+import * as OTPAuth from 'otpauth';
+import QRCode from 'qrcode';
+import {
   auditLogs,
   bookingAlerts,
   bookings,
+  checkPersistentAccountLockout,
+  clearPersistentAccountLockout,
+  consumeValidOtpAtomic,
   createAdminOtp,
+  customerDocuments,
   db,
   drivers,
   driversProfile,
@@ -36,27 +48,34 @@ import {
   passwordResets,
   payments,
   quotations,
+  recordPersistentFailedAttempt,
   settings,
   siteContent,
   trips,
   users,
+  webauthnCredentials,
 } from './src/db/repository.ts';
 import {
+  INACTIVITY_TIMEOUT_SECONDS,
   apiRateLimiter,
   checkAccountLockout,
   checkResendCooldown,
+  cleanSingleLineString,
   cleanString,
   clearSessionCookie,
   constantTimeEqualStrings,
   decryptBackupPayload,
+  decryptSecretValue,
   defaultTtlForRole,
   encryptBackupPayload,
+  encryptSecretValue,
   hashOtp,
   hashPassword,
   hashResetToken,
   inspectUploadedFileOnDisk,
   isSafeImageOrAssetUrl,
   isStrongPassword,
+  isTurnstileConfigured,
   isValidEmail,
   loginRateLimiter,
   markResendCooldown,
@@ -66,13 +85,19 @@ import {
   resetLoginRateLimit,
   resolveSafeUploadPath,
   revokeSessionToken,
+  revokeWebAuthnChallenge,
+  scanFileWithClamAv,
   setSessionCookie,
   sha256Hex,
   signActionChallengeToken,
   signSessionToken,
+  signWebAuthnChallenge,
   trackRateLimiter,
   verifyActionChallengeToken,
   verifyPassword,
+  verifySessionToken,
+  verifyTurnstile,
+  verifyWebAuthnChallenge,
 } from './src/lib/security.ts';
 import {
   getSecurityMonitoringSnapshot,
@@ -116,10 +141,97 @@ const PORT = 3000;
 const UPLOAD_ROOT = path.resolve(process.cwd(), 'uploads');
 const BOOKING_UPLOAD_DIR = path.join(UPLOAD_ROOT, 'bookings');
 const POD_UPLOAD_DIR = path.join(UPLOAD_ROOT, 'pod');
+const CUSTOMER_DOC_UPLOAD_DIR = path.join(UPLOAD_ROOT, 'documents');
+
+const ALLOWED_CUSTOMER_DOC_CATEGORIES = new Set([
+  'Bill of Lading',
+  'Invoice',
+  'Proof of Delivery',
+  'Customs & Packing',
+  'Other',
+]);
+
+let cachedFirebaseBucketName: string | null | undefined;
+function getConfiguredFirebaseBucket(): string | null {
+  if (cachedFirebaseBucketName !== undefined) return cachedFirebaseBucketName;
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { storageBucket?: string };
+      cachedFirebaseBucketName = parsed.storageBucket?.trim() || null;
+      return cachedFirebaseBucketName;
+    }
+  } catch {
+    // Ignore unreadable firebase config
+  }
+  cachedFirebaseBucketName = null;
+  return null;
+}
+
+let cachedBucketCheck: { checkedAt: number; available: boolean } | null = null;
+async function isFirebaseStorageBucketAvailable(): Promise<boolean> {
+  const bucket = getConfiguredFirebaseBucket();
+  if (!bucket) return false;
+  const now = Date.now();
+  if (cachedBucketCheck && now - cachedBucketCheck.checkedAt < 5 * 60 * 1000) {
+    return cachedBucketCheck.available;
+  }
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2500);
+    const resp = await fetch(
+      `https://storage.googleapis.com/storage/v1/b/${encodeURIComponent(bucket)}`,
+      { signal: controller.signal }
+    );
+    clearTimeout(timer);
+    const available = resp.status !== 404;
+    cachedBucketCheck = { checkedAt: now, available };
+    return available;
+  } catch {
+    return false;
+  }
+}
 
 function parsePositiveId(val: unknown): number | null {
   const num = Number(val);
   return Number.isInteger(num) && num > 0 ? num : null;
+}
+
+async function checkCombinedAccountLockout(
+  email: string
+): Promise<{ locked: boolean; retryAfterSec: number }> {
+  const mem = checkAccountLockout(email);
+  const persistent = await checkPersistentAccountLockout(`lock:${email}`);
+  if (mem.locked || persistent.locked) {
+    return {
+      locked: true,
+      retryAfterSec: Math.max(mem.retryAfterSec, persistent.retryAfterSec),
+    };
+  }
+  return { locked: false, retryAfterSec: 0 };
+}
+
+async function recordCombinedFailedLogin(email: string) {
+  const mem = recordFailedLoginAttempt(email);
+  const persistent = await recordPersistentFailedAttempt(`lock:${email}`);
+  return {
+    justLocked: mem.justLocked || persistent.justLocked,
+    failures: Math.max(mem.failures, persistent.failures),
+    lockDurationMin: Math.max(mem.lockDurationMin, persistent.lockDurationMin),
+  };
+}
+
+async function clearCombinedAccountLockout(req: express.Request, emailOverride?: string) {
+  const targetEmail = (
+    emailOverride ??
+    (typeof req.body?.email === 'string' ? req.body.email.toLowerCase().trim() : '')
+  )
+    .toLowerCase()
+    .trim();
+  resetLoginRateLimit(req, targetEmail);
+  if (targetEmail) {
+    await clearPersistentAccountLockout(`lock:${targetEmail}`);
+  }
 }
 
 function getAppBaseUrl(req?: express.Request): string {
@@ -152,13 +264,63 @@ function getAppBaseUrl(req?: express.Request): string {
   return DEFAULT_PUBLIC_ORIGIN;
 }
 
-function injectRouteSeoMeta(html: string, req: express.Request) {
+function injectRouteSeoMeta(html: string, req: express.Request, cspNonce?: string) {
   const seoMeta = resolveSeoForPath(req.path, getAppBaseUrl(req));
   const renderedBlock = `<!-- SEO_META_START -->\n    ${renderSeoMetaBlock(seoMeta)}\n    <!-- SEO_META_END -->`;
-  const updatedHtml = /<!-- SEO_META_START -->[\s\S]*?<!-- SEO_META_END -->/.test(html)
+  let updatedHtml = /<!-- SEO_META_START -->[\s\S]*?<!-- SEO_META_END -->/.test(html)
     ? html.replace(/<!-- SEO_META_START -->[\s\S]*?<!-- SEO_META_END -->/, renderedBlock)
     : html.replace('</head>', `    ${renderedBlock}\n  </head>`);
+  if (cspNonce) {
+    updatedHtml = updatedHtml.replace(
+      /<script(?![^>]*\bnonce=)/gi,
+      `<script nonce="${cspNonce}"`
+    );
+  }
   return { html: updatedHtml, seoMeta };
+}
+
+function getWebAuthnRpConfig(req: express.Request): {
+  rpName: string;
+  rpID: string;
+  expectedOrigin: string;
+} {
+  const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  if (originHeader && /^https?:\/\//i.test(originHeader)) {
+    try {
+      const parsedOrigin = new URL(originHeader);
+      return {
+        rpName: 'GMG TRANSPORT LLC',
+        rpID: parsedOrigin.hostname,
+        expectedOrigin: parsedOrigin.origin,
+      };
+    } catch {
+      // Fallback to getAppBaseUrl
+    }
+  }
+  const baseUrl = getAppBaseUrl(req);
+  const parsed = new URL(baseUrl);
+  return {
+    rpName: 'GMG TRANSPORT LLC',
+    rpID: parsed.hostname,
+    expectedOrigin: parsed.origin,
+  };
+}
+
+function verifyTotpCodeForUser(encryptedSecret: string | null | undefined, code: string): boolean {
+  const secretBase32 = decryptSecretValue(encryptedSecret);
+  if (!secretBase32 || !/^\d{6}$/.test(code)) return false;
+  try {
+    const totp = new OTPAuth.TOTP({
+      issuer: 'GMG TRANSPORT LLC',
+      algorithm: 'SHA1',
+      digits: 6,
+      period: 30,
+      secret: OTPAuth.Secret.fromBase32(secretBase32),
+    });
+    return totp.validate({ token: code, window: 1 }) !== null;
+  } catch {
+    return false;
+  }
 }
 
 async function notifyBookingSubscribers(params: {
@@ -218,6 +380,7 @@ async function notifyBookingSubscribers(params: {
 
 fs.mkdirSync(BOOKING_UPLOAD_DIR, { recursive: true });
 fs.mkdirSync(POD_UPLOAD_DIR, { recursive: true });
+fs.mkdirSync(CUSTOMER_DOC_UPLOAD_DIR, { recursive: true });
 
 const ALLOWED_DOC_MIMES = new Set([
   'application/pdf',
@@ -251,6 +414,7 @@ function makeMulter(destDir: string, allowedMimes: Set<string>) {
 
 const bookingUpload = makeMulter(BOOKING_UPLOAD_DIR, ALLOWED_DOC_MIMES);
 const podUpload = makeMulter(POD_UPLOAD_DIR, ALLOWED_IMG_MIMES);
+const customerDocUpload = makeMulter(CUSTOMER_DOC_UPLOAD_DIR, ALLOWED_DOC_MIMES);
 
 async function startServer() {
   const app = express();
@@ -261,28 +425,43 @@ async function startServer() {
     await logAudit(params);
   });
 
-  // Security Headers (CSP, HSTS, MIME-sniffing, Permissions-Policy, Referrer-Policy)
+  // Security Headers (Nonce CSP, HSTS, MIME-sniffing, Permissions-Policy, Referrer-Policy, COOP)
   // Note: frame-ancestors allows AI Studio preview parent frames while blocking arbitrary third-party clickjacking.
   app.use((req, res, next) => {
+    const cspNonce = crypto.randomBytes(16).toString('base64');
+    res.locals.cspNonce = cspNonce;
     const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
     if (isHttps) {
-      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
     }
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('X-DNS-Prefetch-Control', 'off');
-    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(self)');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+    res.setHeader('Origin-Agent-Cluster', '?1');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    res.setHeader(
+      'Permissions-Policy',
+      'camera=(), microphone=(), geolocation=(self), publickey-credentials-get=*, publickey-credentials-create=*'
+    );
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    if (process.env.STANDALONE_STRICT_FRAME === 'true') {
+      res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    }
+    const isProd = process.env.NODE_ENV === 'production';
+    const scriptSrc = isProd
+      ? `script-src 'self' 'nonce-${cspNonce}' https://maps.googleapis.com https://apis.google.com https://challenges.cloudflare.com`
+      : `script-src 'self' 'unsafe-inline' 'unsafe-eval' https://maps.googleapis.com https://apis.google.com https://challenges.cloudflare.com`;
     res.setHeader(
       'Content-Security-Policy',
       [
         "default-src 'self'",
-        "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://maps.googleapis.com https://apis.google.com",
+        scriptSrc,
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
         "font-src 'self' data: https://fonts.gstatic.com",
-        "img-src 'self' data: blob: https://maps.gstatic.com https://maps.googleapis.com https://lh3.googleusercontent.com",
-        "connect-src 'self' ws: wss: https://maps.googleapis.com https://routes.googleapis.com https://places.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.googleapis.com https://*.firebaseio.com",
-        "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com",
+        "img-src 'self' data: blob: https://maps.gstatic.com https://maps.googleapis.com https://lh3.googleusercontent.com https://firebasestorage.googleapis.com https://*.firebasestorage.app",
+        "connect-src 'self' ws: wss: https://maps.googleapis.com https://routes.googleapis.com https://places.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.googleapis.com https://*.firebaseio.com https://firebasestorage.googleapis.com https://*.firebasestorage.app https://storage.googleapis.com https://challenges.cloudflare.com",
+        "frame-src 'self' blob: https://accounts.google.com https://*.firebaseapp.com https://challenges.cloudflare.com",
         "object-src 'none'",
         "base-uri 'self'",
         "form-action 'self'",
@@ -323,13 +502,16 @@ async function startServer() {
           details: `Untrusted Origin rejected`,
           ipAddress: req.ip,
         });
-        return res.status(401).json({ error: 'Forbidden: Cross-origin request denied.' });
+        return res.status(403).json({ error: 'Forbidden: Cross-origin request denied.' });
       }
 
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Credentials', 'true');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, X-Requested-With, X-Turnstile-Token'
+      );
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     }
 
@@ -385,6 +567,9 @@ async function startServer() {
           process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY
         ),
         smtpConfigured: isSmtpConfigured(),
+        turnstileEnabled: isTurnstileConfigured(),
+        turnstileSiteKey: (process.env.VITE_TURNSTILE_SITE_KEY || '').trim(),
+        passkeysSupported: true,
       });
     } catch (error: any) {
       res.status(500).json({ error: error.message || 'Failed to load site data' });
@@ -404,6 +589,16 @@ async function startServer() {
         next();
       });
     },
+    async (req, res, next) => {
+      await verifyTurnstile(req, res, next);
+      if (res.headersSent && req.file?.path && fs.existsSync(req.file.path)) {
+        try {
+          fs.unlinkSync(req.file.path);
+        } catch {
+          // Ignore cleanup failure
+        }
+      }
+    },
     async (req: AuthRequest, res) => {
       const cleanupUploadedFile = () => {
         if (req.file?.path && fs.existsSync(req.file.path)) {
@@ -419,8 +614,10 @@ async function startServer() {
         await ensureInitialSeed();
         if (req.file) {
           const inspection = inspectUploadedFileOnDisk(req.file.path, req.file.originalname, true);
-          if (!inspection.safe) {
+          const avScan = inspection.safe ? await scanFileWithClamAv(req.file.path) : { clean: true, scanned: false };
+          if (!inspection.safe || !avScan.clean) {
             cleanupUploadedFile();
+            const blockReason = (!inspection.safe ? inspection.reason : avScan.reason) || 'File failed security inspection';
             await recordSecurityEvent({
               severity: 'high',
               category: 'MALICIOUS_UPLOAD',
@@ -429,10 +626,10 @@ async function startServer() {
               actorRole: req.user?.role || 'guest',
               entityType: 'upload',
               entityId: req.file.originalname.slice(0, 80),
-              details: inspection.reason || 'File failed security inspection',
+              details: blockReason,
               ipAddress: req.ip,
             });
-            return res.status(400).json({ error: inspection.reason || 'Uploaded file failed security verification.' });
+            return res.status(400).json({ error: blockReason });
           }
         }
 
@@ -538,6 +735,7 @@ async function startServer() {
             'Your truck request has been submitted for dispatch review. It is not a confirmed booking until approved by GMG TRANSPORT LLC.',
         });
       } catch (error: any) {
+        cleanupUploadedFile();
         console.error('Create booking failed:', error);
         res.status(500).json({ error: 'Unable to submit booking request. Please try again.' });
       }
@@ -786,7 +984,7 @@ async function startServer() {
   });
 
   // Public quote request & contact enquiry
-  app.post('/api/enquiries', publicWriteRateLimiter, async (req, res) => {
+  app.post('/api/enquiries', publicWriteRateLimiter, verifyTurnstile, async (req, res) => {
     try {
       await ensureInitialSeed();
       const enquiryType =
@@ -856,12 +1054,19 @@ async function startServer() {
         process.env.ADMIN_PASSCODE || process.env.ADMIN_PASSWORD
       );
       const claimed = await hasAnyClaimedAdmin();
+      const smtpReady = isSmtpConfigured();
       const smtpIssueDetail = getSmtpDetailedIssue();
       res.json({
         needsAdminClaim: !envPasscodeConfigured && !claimed,
-        smtpConfigured: isSmtpConfigured(),
-        smtpIssue: getSmtpValidationIssue(),
-        smtpCategory: smtpIssueDetail?.category ?? 'none',
+        smtpConfigured: smtpReady,
+        smtpIssue: smtpReady
+          ? null
+          : 'SMTP email delivery requires valid credentials in Secrets. You can sign in using Owner Google Sign-In.',
+        smtpCategory: smtpReady ? 'none' : (smtpIssueDetail?.category ?? 'unconfigured'),
+        turnstileEnabled: isTurnstileConfigured(),
+        turnstileSiteKey: (process.env.VITE_TURNSTILE_SITE_KEY || '').trim(),
+        passkeysSupported: true,
+        totpSupported: true,
       });
     } catch (error) {
       console.error('Setup status check failed:', error);
@@ -903,7 +1108,7 @@ async function startServer() {
       if (existing) {
         const [updated] = await db
           .update(users)
-          .set({ role: 'admin', status: 'active', passwordHash, name, isActive: true })
+          .set({ role: 'admin', status: 'active', passwordHash, name, isActive: true, emailVerified: true })
           .where(eq(users.id, existing.id))
           .returning();
         adminUser = updated;
@@ -917,6 +1122,7 @@ async function startServer() {
             role: 'admin',
             status: 'active',
             isActive: true,
+            emailVerified: true,
             passwordHash,
             otpEnabled: true,
           })
@@ -924,7 +1130,7 @@ async function startServer() {
         adminUser = inserted;
       }
 
-      resetLoginRateLimit(req);
+      await clearCombinedAccountLockout(req, adminUser.email);
       const token = signSessionToken({
         userId: adminUser.id,
         uid: adminUser.uid,
@@ -961,8 +1167,8 @@ async function startServer() {
     }
   });
 
-  // Admin Login (Strict Admin role check + Password/Passcode + Email OTP when SMTP is configured)
-  app.post('/api/auth/admin/login', loginRateLimiter, async (req, res) => {
+  // Admin Login (Strict Admin role check + Password/Passcode + TOTP / Email OTP)
+  app.post('/api/auth/admin/login', loginRateLimiter, verifyTurnstile, async (req, res) => {
     try {
       await ensureInitialSeed();
       const email = cleanString(req.body.email, 160).toLowerCase();
@@ -972,7 +1178,7 @@ async function startServer() {
         return res.status(400).json({ error: 'Email and password are required.' });
       }
 
-      const lockState = checkAccountLockout(email);
+      const lockState = await checkCombinedAccountLockout(email);
       if (lockState.locked) {
         res.setHeader('Retry-After', String(lockState.retryAfterSec));
         return res.status(423).json({
@@ -1027,6 +1233,7 @@ async function startServer() {
               role: 'admin',
               status: 'active',
               isActive: true,
+              emailVerified: true,
               otpEnabled: false,
               passwordHash,
             })
@@ -1036,7 +1243,7 @@ async function startServer() {
       }
 
       if (!authenticated || !adminUser) {
-        const lockInfo = recordFailedLoginAttempt(email);
+        const lockInfo = await recordCombinedFailedLogin(email);
         await recordSecurityEvent({
           severity: lockInfo.justLocked ? 'high' : 'medium',
           category: lockInfo.justLocked ? 'ACCOUNT_LOCKED' : 'FAILED_LOGIN',
@@ -1046,6 +1253,13 @@ async function startServer() {
           details: `Failed attempts: ${lockInfo.failures}`,
           ipAddress: req.ip,
         });
+        if (existingUser && existingUser.role === 'admin' && !existingUser.passwordHash) {
+          return res.status(401).json({
+            error:
+              'This administrator account uses Owner Google Sign-In and does not have a personal password set yet. Sign in with "Owner Google Sign-In" above, or click "Send Set-Password Link" below to set your admin password via email.',
+            passwordNotSet: true,
+          });
+        }
         return res.status(401).json({ error: 'Invalid administrator credentials.' });
       }
 
@@ -1056,59 +1270,107 @@ async function startServer() {
       }
 
       let authSmtpDiagnostic = null;
-      if (adminUser.otpEnabled) {
-        if (isSmtpConfigured()) {
-          const otpCode = String(crypto.randomInt(100000, 999999));
-          const otpHash = hashOtp(otpCode, adminUser.email);
-          const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
-          const otpRecord = await createAdminOtp(adminUser.email, otpHash, expiresAt);
-          const mailResult = await sendAdminOtpEmail({
-            email: adminUser.email,
-            otp: otpCode,
-            flow: 'ADMIN_OTP',
-          });
+      const hasTotpBackup = Boolean(adminUser.totpEnabled && adminUser.totpSecretEncrypted);
 
-          if (!mailResult.sent) {
-            if (otpRecord?.id) {
-              await markOtpUsed(otpRecord.id);
-            }
-            await recordSecurityEvent({
-              severity: 'high',
-              category: 'ADMIN_GOVERNANCE',
-              action: 'ADMIN_OTP_DELIVERY_FAILED',
-              actorEmail: adminUser.email,
-              actorRole: 'admin',
-              details: `[${mailResult.category || 'unknown'}] ${mailResult.reason || 'SMTP delivery failed'}`,
-              ipAddress: req.ip,
-            });
-            return res.status(500).json({
-              error: `${mailResult.reason || 'Unable to send OTP email.'} Update SMTP_PASS in Secrets or sign in with Owner Google Sign-In.`,
-              emailDeliveryFailed: true,
-              smtpDiagnostic: mailResult.diagnostic || null,
-            });
-          }
-
-          markResendCooldown(`admin-otp:${adminUser.email}`, 60);
+      if (adminUser.otpEnabled || hasTotpBackup) {
+        // If TOTP is active and Email OTP is disabled OR SMTP is unavailable, challenge directly with Authenticator App TOTP
+        if (hasTotpBackup && (!adminUser.otpEnabled || !isSmtpConfigured())) {
           const otpChallengeToken = signActionChallengeToken(
             { email: adminUser.email, role: 'admin', purpose: 'admin-otp-resend' },
             600
           );
-
           return res.json({
             requiresOtp: true,
+            twoFactorMode: 'totp',
             email: adminUser.email,
             otpChallengeToken,
-            cooldownSeconds: 60,
-            smtpDiagnostic: mailResult.diagnostic || null,
-            message: 'A 6-digit verification code has been sent to your administrator email.',
+            cooldownSeconds: 0,
+            message: 'Enter the 6-digit code from your Authenticator app.',
           });
         }
 
-        // Log preflight diagnostic when OTP is enabled on account but SMTP transport is invalid/unconfigured
-        authSmtpDiagnostic = logAuthSmtpPreflight('ADMIN_OTP_PREFLIGHT', adminUser.email);
+        if (!isSmtpConfigured()) {
+          authSmtpDiagnostic = logAuthSmtpPreflight('ADMIN_OTP_PREFLIGHT', adminUser.email);
+          await recordSecurityEvent({
+            severity: 'high',
+            category: 'ADMIN_GOVERNANCE',
+            action: 'ADMIN_OTP_BLOCKED_SMTP_UNCONFIGURED',
+            actorEmail: adminUser.email,
+            actorRole: 'admin',
+            details: '2FA OTP required for admin account, but SMTP credentials are not configured.',
+            ipAddress: req.ip,
+          });
+          return res.status(503).json({
+            error:
+              'Two-factor Email OTP is enabled on this administrator account, but SMTP email delivery is not configured. Sign in using "Owner Google Sign-In" above or configure valid SMTP credentials in Secrets.',
+            emailDeliveryFailed: true,
+            smtpDiagnostic: authSmtpDiagnostic,
+          });
+        }
+
+        const otpCode = String(crypto.randomInt(100000, 999999));
+        const otpHash = hashOtp(otpCode, adminUser.email);
+        const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+        const otpRecord = await createAdminOtp(adminUser.email, otpHash, expiresAt);
+        const mailResult = await sendAdminOtpEmail({
+          email: adminUser.email,
+          otp: otpCode,
+          flow: 'ADMIN_OTP',
+        });
+
+        if (!mailResult.sent) {
+          if (otpRecord?.id) {
+            await markOtpUsed(otpRecord.id);
+          }
+          if (hasTotpBackup) {
+            const otpChallengeToken = signActionChallengeToken(
+              { email: adminUser.email, role: 'admin', purpose: 'admin-otp-resend' },
+              600
+            );
+            return res.json({
+              requiresOtp: true,
+              twoFactorMode: 'totp',
+              email: adminUser.email,
+              otpChallengeToken,
+              cooldownSeconds: 0,
+              smtpDiagnostic: mailResult.diagnostic || null,
+              message: 'Email OTP unavailable; enter the 6-digit code from your Authenticator app.',
+            });
+          }
+          await recordSecurityEvent({
+            severity: 'high',
+            category: 'ADMIN_GOVERNANCE',
+            action: 'ADMIN_OTP_DELIVERY_FAILED',
+            actorEmail: adminUser.email,
+            actorRole: 'admin',
+            details: `[${mailResult.category || 'unknown'}] ${mailResult.reason || 'SMTP delivery failed'}`,
+            ipAddress: req.ip,
+          });
+          return res.status(500).json({
+            error: `${mailResult.reason || 'Unable to send OTP email.'} Update SMTP_PASS in Secrets or sign in with Owner Google Sign-In.`,
+            emailDeliveryFailed: true,
+            smtpDiagnostic: mailResult.diagnostic || null,
+          });
+        }
+
+        markResendCooldown(`admin-otp:${adminUser.email}`, 60);
+        const otpChallengeToken = signActionChallengeToken(
+          { email: adminUser.email, role: 'admin', purpose: 'admin-otp-resend' },
+          600
+        );
+
+        return res.json({
+          requiresOtp: true,
+          twoFactorMode: hasTotpBackup ? 'email_or_totp' : 'email',
+          email: adminUser.email,
+          otpChallengeToken,
+          cooldownSeconds: 60,
+          smtpDiagnostic: mailResult.diagnostic || null,
+          message: 'A 6-digit verification code has been sent to your administrator email.',
+        });
       }
 
-      resetLoginRateLimit(req);
+      await clearCombinedAccountLockout(req, adminUser.email);
       const token = signSessionToken({
         userId: adminUser.id,
         uid: adminUser.uid,
@@ -1207,12 +1469,22 @@ async function startServer() {
     try {
       const email = cleanString(req.body.email, 160).toLowerCase();
       const otp = cleanString(req.body.otp, 12);
+      const otpChallengeToken = cleanString(req.body.otpChallengeToken, 800);
 
       if (!isValidEmail(email) || !/^\d{6}$/.test(otp)) {
         return res.status(400).json({ error: 'Enter a valid email and 6-digit OTP code.' });
       }
 
-      const lockState = checkAccountLockout(email);
+      if (otpChallengeToken) {
+        const challenge = verifyActionChallengeToken(otpChallengeToken, 'admin-otp-resend');
+        if (!challenge || challenge.email.toLowerCase() !== email) {
+          return res.status(401).json({
+            error: 'OTP challenge expired or mismatched. Please sign in again.',
+          });
+        }
+      }
+
+      const lockState = await checkCombinedAccountLockout(email);
       if (lockState.locked) {
         res.setHeader('Retry-After', String(lockState.retryAfterSec));
         return res.status(423).json({
@@ -1220,36 +1492,6 @@ async function startServer() {
         });
       }
 
-      const record = await getLatestActiveOtp(email);
-      if (!record || record.used || record.expiresAt < new Date()) {
-        return res.status(401).json({ error: 'OTP has expired or is invalid. Please log in again.' });
-      }
-
-      if (record.attempts >= 5) {
-        return res.status(429).json({ error: 'Maximum OTP attempts exceeded. Please sign in again.' });
-      }
-
-      const providedHash = hashOtp(otp, email);
-      const match = crypto.timingSafeEqual(
-        Buffer.from(providedHash, 'hex'),
-        Buffer.from(record.otpHash, 'hex')
-      );
-
-      if (!match) {
-        await incrementOtpAttempt(record.id);
-        recordFailedLoginAttempt(email);
-        await recordSecurityEvent({
-          severity: 'medium',
-          category: 'FAILED_LOGIN',
-          action: 'ADMIN_OTP_FAILED',
-          actorEmail: email,
-          actorRole: 'admin',
-          ipAddress: req.ip,
-        });
-        return res.status(401).json({ error: 'Incorrect verification code.' });
-      }
-
-      await markOtpUsed(record.id);
       const adminUser = await getUserByEmail(email);
       if (
         !adminUser ||
@@ -1260,7 +1502,51 @@ async function startServer() {
         return res.status(401).json({ error: 'Administrator account unavailable.' });
       }
 
-      resetLoginRateLimit(req);
+      const totpMatched =
+        Boolean(adminUser.totpEnabled && adminUser.totpSecretEncrypted) &&
+        verifyTotpCodeForUser(adminUser.totpSecretEncrypted, otp);
+
+      if (!totpMatched) {
+        const record = await getLatestActiveOtp(email);
+        if (!record || record.used || record.expiresAt < new Date()) {
+          await recordCombinedFailedLogin(email);
+          return res.status(401).json({ error: 'Verification code is invalid or expired. Please try again.' });
+        }
+
+        if (record.attempts >= 5) {
+          return res.status(429).json({ error: 'Maximum OTP attempts exceeded. Please sign in again.' });
+        }
+
+        const providedHash = hashOtp(otp, email);
+        const match = crypto.timingSafeEqual(
+          Buffer.from(providedHash, 'hex'),
+          Buffer.from(record.otpHash, 'hex')
+        );
+
+        if (!match) {
+          const nextAttempts = await incrementOtpAttempt(record.id);
+          await recordCombinedFailedLogin(email);
+          await recordSecurityEvent({
+            severity: 'medium',
+            category: 'FAILED_LOGIN',
+            action: 'ADMIN_OTP_FAILED',
+            actorEmail: email,
+            actorRole: 'admin',
+            ipAddress: req.ip,
+          });
+          if (nextAttempts === null) {
+            return res.status(429).json({ error: 'Maximum OTP attempts exceeded. Please sign in again.' });
+          }
+          return res.status(401).json({ error: 'Incorrect verification code.' });
+        }
+
+        const consumed = await consumeValidOtpAtomic(record.id);
+        if (!consumed) {
+          return res.status(401).json({ error: 'OTP has already been used or expired. Please sign in again.' });
+        }
+      }
+
+      await clearCombinedAccountLockout(req, adminUser.email);
       const token = signSessionToken({
         userId: adminUser.id,
         uid: adminUser.uid,
@@ -1298,7 +1584,7 @@ async function startServer() {
   });
 
   // Driver Public Sign Up (starts as 'pending', requires Admin approval before login)
-  app.post('/api/auth/driver/signup', loginRateLimiter, async (req, res) => {
+  app.post('/api/auth/driver/signup', loginRateLimiter, verifyTurnstile, async (req, res) => {
     try {
       const fullName = cleanString(req.body.fullName || req.body.name, 120);
       const email = cleanString(req.body.email, 160).toLowerCase();
@@ -1423,7 +1709,7 @@ async function startServer() {
   });
 
   // Driver Login (strict Driver role check + pending/blocked enforcement)
-  app.post('/api/auth/driver/login', loginRateLimiter, async (req, res) => {
+  app.post('/api/auth/driver/login', loginRateLimiter, verifyTurnstile, async (req, res) => {
     try {
       const email = cleanString(req.body.email, 160).toLowerCase();
       const password = typeof req.body.password === 'string' ? req.body.password : '';
@@ -1431,7 +1717,7 @@ async function startServer() {
         return res.status(400).json({ error: 'Driver email and password are required.' });
       }
 
-      const lockState = checkAccountLockout(email);
+      const lockState = await checkCombinedAccountLockout(email);
       if (lockState.locked) {
         res.setHeader('Retry-After', String(lockState.retryAfterSec));
         return res.status(423).json({
@@ -1443,7 +1729,7 @@ async function startServer() {
 
       const user = await getUserByEmail(email);
       if (!user || !user.passwordHash) {
-        const lockInfo = recordFailedLoginAttempt(email);
+        const lockInfo = await recordCombinedFailedLogin(email);
         await recordSecurityEvent({
           severity: lockInfo.justLocked ? 'high' : 'low',
           category: lockInfo.justLocked ? 'ACCOUNT_LOCKED' : 'FAILED_LOGIN',
@@ -1471,7 +1757,7 @@ async function startServer() {
 
       const ok = await verifyPassword(password, user.passwordHash);
       if (!ok) {
-        const lockInfo = recordFailedLoginAttempt(email);
+        const lockInfo = await recordCombinedFailedLogin(email);
         await recordSecurityEvent({
           severity: lockInfo.justLocked ? 'high' : 'low',
           category: lockInfo.justLocked ? 'ACCOUNT_LOCKED' : 'FAILED_LOGIN',
@@ -1496,7 +1782,7 @@ async function startServer() {
         });
       }
 
-      resetLoginRateLimit(req);
+      await clearCombinedAccountLockout(req, user.email);
       const token = signSessionToken({
         userId: user.id,
         uid: user.uid,
@@ -1639,8 +1925,8 @@ async function startServer() {
     }
   };
 
-  app.post('/api/auth/customer/signup', loginRateLimiter, handleCustomerSignup);
-  app.post('/api/auth/customer/register', loginRateLimiter, handleCustomerSignup);
+  app.post('/api/auth/customer/signup', loginRateLimiter, verifyTurnstile, handleCustomerSignup);
+  app.post('/api/auth/customer/register', loginRateLimiter, verifyTurnstile, handleCustomerSignup);
 
   // Resend Signup Confirmation / Welcome Email (Challenge-token or authenticated + 60s server cooldown)
   app.post('/api/auth/resend-confirmation', loginRateLimiter, optionalAuth, async (req: AuthRequest, res) => {
@@ -1699,7 +1985,7 @@ async function startServer() {
   });
 
   // Customer Login (strict Customer role check)
-  app.post('/api/auth/customer/login', loginRateLimiter, async (req, res) => {
+  app.post('/api/auth/customer/login', loginRateLimiter, verifyTurnstile, async (req, res) => {
     try {
       const email = cleanString(req.body.email, 160).toLowerCase();
       const password = typeof req.body.password === 'string' ? req.body.password : '';
@@ -1707,7 +1993,7 @@ async function startServer() {
         return res.status(400).json({ error: 'Email and password are required.' });
       }
 
-      const lockState = checkAccountLockout(email);
+      const lockState = await checkCombinedAccountLockout(email);
       if (lockState.locked) {
         res.setHeader('Retry-After', String(lockState.retryAfterSec));
         return res.status(423).json({
@@ -1719,7 +2005,7 @@ async function startServer() {
 
       const user = await getUserByEmail(email);
       if (!user || !user.passwordHash) {
-        const lockInfo = recordFailedLoginAttempt(email);
+        const lockInfo = await recordCombinedFailedLogin(email);
         await recordSecurityEvent({
           severity: lockInfo.justLocked ? 'high' : 'low',
           category: lockInfo.justLocked ? 'ACCOUNT_LOCKED' : 'FAILED_LOGIN',
@@ -1747,7 +2033,7 @@ async function startServer() {
 
       const ok = await verifyPassword(password, user.passwordHash);
       if (!ok) {
-        const lockInfo = recordFailedLoginAttempt(email);
+        const lockInfo = await recordCombinedFailedLogin(email);
         await recordSecurityEvent({
           severity: lockInfo.justLocked ? 'high' : 'low',
           category: lockInfo.justLocked ? 'ACCOUNT_LOCKED' : 'FAILED_LOGIN',
@@ -1765,7 +2051,7 @@ async function startServer() {
         });
       }
 
-      resetLoginRateLimit(req);
+      await clearCombinedAccountLockout(req, user.email);
       const token = signSessionToken({
         userId: user.id,
         uid: user.uid,
@@ -1797,13 +2083,37 @@ async function startServer() {
   // Logout (revokes session token & clears HttpOnly session cookie)
   app.post('/api/auth/logout', (req, res) => {
     const { token } = extractToken(req);
+    const reason = cleanSingleLineString(req.body?.reason, 32);
+    if (reason === 'inactivity' && token) {
+      const payload = verifySessionToken(token, { touchIdle: false, enforceIdle: false });
+      if (payload?.email) {
+        void logAudit({
+          actorEmail: payload.email,
+          actorRole: payload.role,
+          action: 'SESSION_INACTIVITY_TIMEOUT',
+          entityType: 'session',
+          entityId: String(payload.userId),
+          details: `Auto-logged out after ${Math.round(INACTIVITY_TIMEOUT_SECONDS / 60)} minutes of inactivity`,
+          ipAddress: req.ip,
+        });
+      }
+    }
     revokeSessionToken(token);
     clearSessionCookie(res);
     res.json({ success: true });
   });
 
+  // Session Keepalive (extends server-side inactivity timer on active user confirmation)
+  app.post('/api/auth/keepalive', requireAuth, (req: AuthRequest, res) => {
+    res.json({
+      ok: true,
+      idleTimeoutSeconds: INACTIVITY_TIMEOUT_SECONDS,
+      role: req.user?.role,
+    });
+  });
+
   // Forgot Password (issues reset link via SMTP with 60s resend cooldown; never leaks account existence)
-  app.post('/api/auth/forgot-password', loginRateLimiter, async (req, res) => {
+  app.post('/api/auth/forgot-password', loginRateLimiter, verifyTurnstile, async (req, res) => {
     try {
       const email = cleanString(req.body.email, 160).toLowerCase();
       const portalRole = cleanString(req.body.portalRole, 20);
@@ -1942,13 +2252,15 @@ async function startServer() {
       const passwordHash = await hashPassword(password);
       await db
         .update(users)
-        .set({ passwordHash })
+        .set({ passwordHash, emailVerified: true })
         .where(eq(users.id, record.userId));
 
       await db
         .update(passwordResets)
         .set({ used: true })
         .where(eq(passwordResets.userId, record.userId));
+
+      await clearCombinedAccountLockout(req, record.email);
 
       await logAudit({
         actorEmail: record.email,
@@ -2035,14 +2347,480 @@ async function startServer() {
           phone: users.phone,
           role: users.role,
           status: users.status,
+          totpEnabled: users.totpEnabled,
           createdAt: users.createdAt,
+          passwordHash: users.passwordHash,
         })
         .from(users)
         .where(eq(users.id, req.user!.id))
         .limit(1);
-      res.json({ user: fullUser[0] || req.user });
+      if (fullUser[0]) {
+        const { passwordHash, ...safeUser } = fullUser[0];
+        return res.json({ user: { ...safeUser, hasPassword: Boolean(passwordHash) } });
+      }
+      res.json({ user: req.user });
     } catch (error) {
       res.status(500).json({ error: 'Unable to load account profile.' });
+    }
+  });
+
+  /* ---------------- AUTHENTICATOR APP TOTP 2FA ---------------- */
+
+  app.get('/api/auth/totp/status', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const dbUser = await getUserById(req.user!.id);
+      if (!dbUser) return res.status(404).json({ error: 'Account not found.' });
+      res.json({ totpEnabled: Boolean(dbUser.totpEnabled && dbUser.totpSecretEncrypted) });
+    } catch {
+      res.status(500).json({ error: 'Unable to load 2FA status.' });
+    }
+  });
+
+  app.post('/api/auth/totp/setup', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const dbUser = await getUserById(req.user!.id);
+      if (!dbUser) return res.status(404).json({ error: 'Account not found.' });
+
+      const secret = new OTPAuth.Secret({ size: 20 });
+      const totp = new OTPAuth.TOTP({
+        issuer: 'GMG TRANSPORT LLC',
+        label: dbUser.email,
+        algorithm: 'SHA1',
+        digits: 6,
+        period: 30,
+        secret,
+      });
+      const otpauthUri = totp.toString();
+      const qrDataUrl = await QRCode.toDataURL(otpauthUri, { width: 220, margin: 1 });
+      const setupToken = encryptSecretValue(
+        JSON.stringify({
+          userId: dbUser.id,
+          secretBase32: secret.base32,
+          exp: Math.floor(Date.now() / 1000) + 600,
+        })
+      );
+
+      res.json({
+        qrDataUrl,
+        manualKey: secret.base32,
+        setupToken,
+      });
+    } catch (error) {
+      console.error('TOTP setup failed:', error);
+      res.status(500).json({ error: 'Unable to initialize Authenticator 2FA setup.' });
+    }
+  });
+
+  app.post('/api/auth/totp/enable', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const setupToken = cleanString(req.body.setupToken, 1000);
+      const code = cleanString(req.body.code, 12);
+      if (!setupToken || !/^\d{6}$/.test(code)) {
+        return res.status(400).json({ error: 'Enter a valid 6-digit code from your authenticator app.' });
+      }
+
+      const raw = decryptSecretValue(setupToken);
+      if (!raw) {
+        return res.status(400).json({ error: '2FA setup session expired. Please generate a new QR code.' });
+      }
+      const parsed = JSON.parse(raw) as { userId: number; secretBase32: string; exp: number };
+      if (parsed.userId !== req.user!.id || parsed.exp < Math.floor(Date.now() / 1000)) {
+        return res.status(400).json({ error: '2FA setup session expired. Please generate a new QR code.' });
+      }
+
+      const totp = new OTPAuth.TOTP({
+        issuer: 'GMG TRANSPORT LLC',
+        algorithm: 'SHA1',
+        digits: 6,
+        period: 30,
+        secret: OTPAuth.Secret.fromBase32(parsed.secretBase32),
+      });
+      if (totp.validate({ token: code, window: 1 }) === null) {
+        return res.status(400).json({ error: 'Authenticator code did not match. Please try again.' });
+      }
+
+      await db
+        .update(users)
+        .set({
+          totpSecretEncrypted: encryptSecretValue(parsed.secretBase32),
+          totpEnabled: true,
+        })
+        .where(eq(users.id, req.user!.id));
+
+      await logAudit({
+        actorEmail: req.user!.email,
+        actorRole: req.user!.role,
+        action: 'TOTP_2FA_ENABLED',
+        entityType: 'user',
+        entityId: String(req.user!.id),
+        ipAddress: req.ip,
+      });
+
+      res.json({ totpEnabled: true, message: 'Authenticator App 2FA is now enabled.' });
+    } catch {
+      res.status(500).json({ error: 'Unable to enable Authenticator App 2FA.' });
+    }
+  });
+
+  app.post('/api/auth/totp/disable', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const code = cleanString(req.body.code, 12);
+      const password = typeof req.body.password === 'string' ? req.body.password : '';
+      const dbUser = await getUserById(req.user!.id);
+      if (!dbUser) return res.status(404).json({ error: 'Account not found.' });
+
+      const validTotp =
+        Boolean(dbUser.totpEnabled && dbUser.totpSecretEncrypted) &&
+        verifyTotpCodeForUser(dbUser.totpSecretEncrypted, code);
+      const validPassword =
+        Boolean(dbUser.passwordHash && password) && (await verifyPassword(password, dbUser.passwordHash!));
+
+      if (!validTotp && !validPassword) {
+        return res.status(401).json({
+          error: 'Confirm with your current 6-digit authenticator code or account password to disable 2FA.',
+        });
+      }
+
+      await db
+        .update(users)
+        .set({ totpEnabled: false, totpSecretEncrypted: null })
+        .where(eq(users.id, req.user!.id));
+
+      await logAudit({
+        actorEmail: req.user!.email,
+        actorRole: req.user!.role,
+        action: 'TOTP_2FA_DISABLED',
+        entityType: 'user',
+        entityId: String(req.user!.id),
+        ipAddress: req.ip,
+      });
+
+      res.json({ totpEnabled: false, message: 'Authenticator App 2FA has been disabled.' });
+    } catch {
+      res.status(500).json({ error: 'Unable to disable Authenticator App 2FA.' });
+    }
+  });
+
+  /* ---------------- PASSKEYS (WEBAUTHN / FIDO2) ---------------- */
+
+  app.get('/api/auth/passkeys', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const rows = await db
+        .select({
+          id: webauthnCredentials.id,
+          label: webauthnCredentials.label,
+          deviceType: webauthnCredentials.deviceType,
+          backedUp: webauthnCredentials.backedUp,
+          createdAt: webauthnCredentials.createdAt,
+          lastUsedAt: webauthnCredentials.lastUsedAt,
+        })
+        .from(webauthnCredentials)
+        .where(eq(webauthnCredentials.userId, req.user!.id))
+        .orderBy(desc(webauthnCredentials.createdAt));
+      res.json({ passkeys: rows });
+    } catch {
+      res.status(500).json({ error: 'Unable to load passkeys.' });
+    }
+  });
+
+  app.post('/api/auth/passkey/register-options', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const dbUser = await getUserById(req.user!.id);
+      if (!dbUser) return res.status(404).json({ error: 'Account not found.' });
+
+      const existing = await db
+        .select()
+        .from(webauthnCredentials)
+        .where(eq(webauthnCredentials.userId, dbUser.id));
+
+      const { rpName, rpID } = getWebAuthnRpConfig(req);
+      const options = await generateRegistrationOptions({
+        rpName,
+        rpID,
+        userName: dbUser.email,
+        userID: new TextEncoder().encode(String(dbUser.id)),
+        userDisplayName: dbUser.name,
+        attestationType: 'none',
+        excludeCredentials: existing.map((c) => ({
+          id: c.credentialId,
+          transports: c.transports ? JSON.parse(c.transports) : undefined,
+        })),
+        authenticatorSelection: {
+          residentKey: 'preferred',
+          userVerification: 'preferred',
+        },
+      });
+
+      const challengeToken = signWebAuthnChallenge({
+        challenge: options.challenge,
+        purpose: 'register',
+        userId: dbUser.id,
+      });
+
+      res.json({ options, challengeToken });
+    } catch (error) {
+      console.error('Passkey register options error:', error);
+      res.status(500).json({ error: 'Unable to start passkey registration.' });
+    }
+  });
+
+  app.post('/api/auth/passkey/register-verify', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const challengeToken = cleanString(req.body.challengeToken, 1200);
+      const label = cleanSingleLineString(req.body.label, 60) || 'Registered Passkey';
+      const attestationResponse = req.body.response;
+
+      const challengePayload = verifyWebAuthnChallenge(challengeToken, 'register');
+      if (!challengePayload || challengePayload.userId !== req.user!.id) {
+        return res.status(400).json({ error: 'Passkey registration challenge expired or invalid.' });
+      }
+
+      const { rpID, expectedOrigin } = getWebAuthnRpConfig(req);
+      const verification = await verifyRegistrationResponse({
+        response: attestationResponse,
+        expectedChallenge: challengePayload.challenge,
+        expectedOrigin,
+        expectedRPID: rpID,
+        requireUserVerification: false,
+      });
+
+      if (!verification.verified || !verification.registrationInfo) {
+        return res.status(400).json({ error: 'Passkey verification failed.' });
+      }
+
+      revokeWebAuthnChallenge(challengePayload);
+      const { credential, credentialDeviceType, credentialBackedUp } =
+        verification.registrationInfo;
+
+      await db.insert(webauthnCredentials).values({
+        userId: req.user!.id,
+        credentialId: credential.id,
+        publicKey: Buffer.from(credential.publicKey).toString('base64url'),
+        counter: credential.counter,
+        transports: JSON.stringify(credential.transports || []),
+        deviceType: credentialDeviceType,
+        backedUp: Boolean(credentialBackedUp),
+        label,
+      });
+
+      await logAudit({
+        actorEmail: req.user!.email,
+        actorRole: req.user!.role,
+        action: 'PASSKEY_REGISTERED',
+        entityType: 'webauthn',
+        entityId: label,
+        ipAddress: req.ip,
+      });
+
+      res.json({ verified: true, message: 'Passkey registered successfully.' });
+    } catch (error: any) {
+      console.error('Passkey register verify error:', error);
+      res.status(400).json({ error: error?.message || 'Unable to verify passkey registration.' });
+    }
+  });
+
+  app.delete('/api/auth/passkeys/:id', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const id = parsePositiveId(req.params.id);
+      if (!id) return res.status(400).json({ error: 'Invalid passkey ID.' });
+
+      const deleted = await db
+        .delete(webauthnCredentials)
+        .where(and(eq(webauthnCredentials.id, id), eq(webauthnCredentials.userId, req.user!.id)))
+        .returning({ id: webauthnCredentials.id });
+
+      if (deleted.length === 0) {
+        return res.status(404).json({ error: 'Passkey not found.' });
+      }
+
+      await logAudit({
+        actorEmail: req.user!.email,
+        actorRole: req.user!.role,
+        action: 'PASSKEY_REMOVED',
+        entityType: 'webauthn',
+        entityId: String(id),
+        ipAddress: req.ip,
+      });
+
+      res.json({ deleted: true });
+    } catch {
+      res.status(500).json({ error: 'Unable to remove passkey.' });
+    }
+  });
+
+  app.post('/api/auth/passkey/login-options', loginRateLimiter, async (req, res) => {
+    try {
+      const portalRole = cleanString(req.body.portalRole, 20) as 'admin' | 'driver' | 'customer';
+      if (!['admin', 'driver', 'customer'].includes(portalRole)) {
+        return res.status(400).json({ error: 'Invalid portal role.' });
+      }
+      const email = cleanString(req.body.email, 160).toLowerCase();
+
+      const portalPasskeys = await db
+        .select({ id: webauthnCredentials.id })
+        .from(webauthnCredentials)
+        .innerJoin(users, eq(webauthnCredentials.userId, users.id))
+        .where(eq(users.role, portalRole))
+        .limit(1);
+
+      if (portalPasskeys.length === 0) {
+        return res.status(400).json({
+          error:
+            portalRole === 'admin'
+              ? 'No Passkey is registered for the Admin portal yet. Sign in with Owner Google Sign-In or email & password first, then add a Passkey under Dashboard → Settings.'
+              : `No Passkey is registered for the ${portalRole} portal yet. Sign in first, then add a Passkey in your security settings.`,
+          noPasskeysRegistered: true,
+        });
+      }
+
+      let allowCredentials:
+        | Array<{ id: string; transports?: any }>
+        | undefined;
+      if (email && isValidEmail(email)) {
+        const user = await getUserByEmail(email);
+        if (user && user.role === portalRole) {
+          const creds = await db
+            .select()
+            .from(webauthnCredentials)
+            .where(eq(webauthnCredentials.userId, user.id));
+          if (creds.length > 0) {
+            allowCredentials = creds.map((c) => ({
+              id: c.credentialId,
+              transports: c.transports ? JSON.parse(c.transports) : undefined,
+            }));
+          }
+        }
+      }
+
+      const { rpID } = getWebAuthnRpConfig(req);
+      const options = await generateAuthenticationOptions({
+        rpID,
+        userVerification: 'preferred',
+        allowCredentials,
+      });
+
+      const challengeToken = signWebAuthnChallenge({
+        challenge: options.challenge,
+        purpose: 'login',
+        portalRole,
+      });
+
+      res.json({ options, challengeToken });
+    } catch (error) {
+      console.error('Passkey login options error:', error);
+      res.status(500).json({ error: 'Unable to start passkey sign-in.' });
+    }
+  });
+
+  app.post('/api/auth/passkey/login-verify', loginRateLimiter, async (req, res) => {
+    try {
+      const challengeToken = cleanString(req.body.challengeToken, 1200);
+      const assertionResponse = req.body.response;
+      const challengePayload = verifyWebAuthnChallenge(challengeToken, 'login');
+      if (!challengePayload || !challengePayload.portalRole) {
+        return res.status(400).json({ error: 'Passkey sign-in challenge expired. Please try again.' });
+      }
+
+      const credentialId = typeof assertionResponse?.id === 'string' ? assertionResponse.id : '';
+      if (!credentialId) {
+        return res.status(400).json({ error: 'Missing passkey credential identifier.' });
+      }
+
+      const credRows = await db
+        .select()
+        .from(webauthnCredentials)
+        .where(eq(webauthnCredentials.credentialId, credentialId))
+        .limit(1);
+      const cred = credRows[0];
+      if (!cred) {
+        return res.status(401).json({ error: 'Unrecognized passkey for this site.' });
+      }
+
+      const user = await getUserById(cred.userId);
+      if (!user || user.role !== challengePayload.portalRole) {
+        return res.status(403).json({
+          error: `This passkey belongs to a different portal. Please sign in through the ${user?.role || 'appropriate'} portal.`,
+        });
+      }
+
+      const lockState = await checkCombinedAccountLockout(user.email);
+      if (lockState.locked) {
+        res.setHeader('Retry-After', String(lockState.retryAfterSec));
+        return res.status(423).json({
+          error: `Account temporarily locked. Try again in ${Math.ceil(lockState.retryAfterSec / 60)} minute(s).`,
+        });
+      }
+
+      if (!user.isActive || user.status !== 'active') {
+        return res.status(401).json({ error: 'Account is pending approval or disabled.' });
+      }
+
+      const { rpID, expectedOrigin } = getWebAuthnRpConfig(req);
+      const verification = await verifyAuthenticationResponse({
+        response: assertionResponse,
+        expectedChallenge: challengePayload.challenge,
+        expectedOrigin,
+        expectedTopOrigin: ['https://aistudio.google.com', expectedOrigin],
+        expectedRPID: rpID,
+        requireUserVerification: false,
+        credential: {
+          id: cred.credentialId,
+          publicKey: new Uint8Array(Buffer.from(cred.publicKey, 'base64url')),
+          counter: cred.counter,
+          transports: cred.transports ? JSON.parse(cred.transports) : undefined,
+        },
+      });
+
+      if (!verification.verified) {
+        await recordCombinedFailedLogin(user.email);
+        return res.status(401).json({ error: 'Passkey signature verification failed.' });
+      }
+
+      revokeWebAuthnChallenge(challengePayload);
+      await db
+        .update(webauthnCredentials)
+        .set({
+          counter: verification.authenticationInfo.newCounter,
+          lastUsedAt: new Date(),
+        })
+        .where(eq(webauthnCredentials.id, cred.id));
+
+      await clearCombinedAccountLockout(req, user.email);
+      const role = user.role as 'admin' | 'driver' | 'customer';
+      const token = signSessionToken({
+        userId: user.id,
+        uid: user.uid,
+        email: user.email,
+        name: user.name,
+        role,
+        otpVerified: true,
+        pv: passwordVersionTag(user.passwordHash),
+      });
+      setSessionCookie(res, token, defaultTtlForRole(role));
+
+      await logAudit({
+        actorEmail: user.email,
+        actorRole: role,
+        action: 'PASSKEY_LOGIN',
+        entityType: 'session',
+        ipAddress: req.ip,
+      });
+
+      res.json({
+        token,
+        user: {
+          id: user.id,
+          email: user.email,
+          name: user.name,
+          companyName: user.companyName,
+          phone: user.phone,
+          role: user.role,
+          status: user.status,
+        },
+      });
+    } catch (error: any) {
+      console.error('Passkey login verify error:', error);
+      res.status(400).json({ error: error?.message || 'Unable to verify passkey sign-in.' });
     }
   });
 
@@ -2115,7 +2893,7 @@ async function startServer() {
     }
   );
 
-  // Customer Dashboard Data (Strictly Customer Role & Own Data)
+  // Customer Dashboard Data (Strictly Customer Role & Own Data; guest email matching requires emailVerified)
   app.get(
     '/api/customer/dashboard',
     requireAuth,
@@ -2123,42 +2901,69 @@ async function startServer() {
     async (req: AuthRequest, res) => {
       try {
         const userEmail = req.user!.email.toLowerCase();
-        const [custBookings, custQuotes, custInvoices] = await Promise.all([
-          db
-            .select()
-            .from(bookings)
-            .where(or(eq(bookings.customerUserId, req.user!.id), eq(bookings.email, userEmail)))
-            .orderBy(desc(bookings.createdAt)),
-          db
-            .select()
-            .from(quotations)
-            .where(eq(quotations.customerEmail, userEmail))
-            .orderBy(desc(quotations.createdAt)),
-          db
-            .select()
-            .from(invoices)
-            .where(eq(invoices.customerEmail, userEmail))
-            .orderBy(desc(invoices.createdAt)),
-        ]);
+        const dbUser = await getUserById(req.user!.id);
+        const canClaimByEmail = Boolean(dbUser?.emailVerified);
+
+        const custBookings = await db
+          .select()
+          .from(bookings)
+          .where(
+            canClaimByEmail
+              ? or(eq(bookings.customerUserId, req.user!.id), eq(bookings.email, userEmail))
+              : eq(bookings.customerUserId, req.user!.id)
+          )
+          .orderBy(desc(bookings.createdAt));
 
         const bookingIds = custBookings.map((b) => b.id);
-        const allTrips = await db.select().from(trips).orderBy(desc(trips.createdAt));
-        const custTrips = allTrips
-          .filter((t) => t.bookingId && bookingIds.includes(t.bookingId))
-          .map((t) => ({
-            id: t.id,
-            tripRef: t.tripRef,
-            bookingId: t.bookingId,
-            pickupLocation: t.pickupLocation,
-            deliveryLocation: t.deliveryLocation,
-            containerSize: t.containerSize,
-            containerNumber: t.containerNumber,
-            scheduledDate: t.scheduledDate,
-            status: t.status,
-            podPhotoPath: t.podPhotoPath,
-            podNotes: t.podNotes,
-            deliveredAt: t.deliveredAt,
-          }));
+
+        const [custQuotes, custInvoices, custTrips] = await Promise.all([
+          canClaimByEmail
+            ? db
+                .select()
+                .from(quotations)
+                .where(eq(quotations.customerEmail, userEmail))
+                .orderBy(desc(quotations.createdAt))
+            : bookingIds.length > 0
+            ? db
+                .select()
+                .from(quotations)
+                .where(inArray(quotations.bookingId, bookingIds))
+                .orderBy(desc(quotations.createdAt))
+            : Promise.resolve([]),
+          canClaimByEmail
+            ? db
+                .select()
+                .from(invoices)
+                .where(eq(invoices.customerEmail, userEmail))
+                .orderBy(desc(invoices.createdAt))
+            : bookingIds.length > 0
+            ? db
+                .select()
+                .from(invoices)
+                .where(inArray(invoices.bookingId, bookingIds))
+                .orderBy(desc(invoices.createdAt))
+            : Promise.resolve([]),
+          bookingIds.length > 0
+            ? db
+                .select({
+                  id: trips.id,
+                  tripRef: trips.tripRef,
+                  bookingId: trips.bookingId,
+                  pickupLocation: trips.pickupLocation,
+                  deliveryLocation: trips.deliveryLocation,
+                  containerSize: trips.containerSize,
+                  containerNumber: trips.containerNumber,
+                  scheduledDate: trips.scheduledDate,
+                  status: trips.status,
+                  podPhotoPath: trips.podPhotoPath,
+                  podNotes: trips.podNotes,
+                  deliveredAt: trips.deliveredAt,
+                })
+                .from(trips)
+                .where(inArray(trips.bookingId, bookingIds))
+                .orderBy(desc(trips.createdAt))
+            : Promise.resolve([]),
+        ]);
 
         res.json({
           bookings: custBookings,
@@ -2185,19 +2990,674 @@ async function startServer() {
         const decision = req.body.status === 'Accepted' ? 'Accepted' : 'Rejected';
         const rows = await db.select().from(quotations).where(eq(quotations.id, quoteId)).limit(1);
         const quote = rows[0];
-        if (!quote || quote.customerEmail.toLowerCase() !== req.user!.email.toLowerCase()) {
+        if (!quote) {
           return res.status(404).json({ error: 'Quotation not found.' });
+        }
+
+        const dbUser = await getUserById(req.user!.id);
+        let ownsQuote =
+          Boolean(dbUser?.emailVerified) &&
+          quote.customerEmail.toLowerCase() === req.user!.email.toLowerCase();
+        if (!ownsQuote && quote.bookingId) {
+          const bRows = await db
+            .select({ customerUserId: bookings.customerUserId })
+            .from(bookings)
+            .where(eq(bookings.id, quote.bookingId))
+            .limit(1);
+          if (bRows[0]?.customerUserId === req.user!.id) {
+            ownsQuote = true;
+          }
+        }
+        if (!ownsQuote) {
+          return res.status(404).json({ error: 'Quotation not found.' });
+        }
+
+        if (quote.status !== 'Sent') {
+          return res.status(409).json({
+            error: `Quotation is already marked as ${quote.status} and cannot be modified.`,
+          });
         }
 
         const [updated] = await db
           .update(quotations)
           .set({ status: decision })
-          .where(eq(quotations.id, quoteId))
+          .where(and(eq(quotations.id, quoteId), eq(quotations.status, 'Sent')))
           .returning();
 
         res.json({ quotation: updated });
       } catch (error) {
         res.status(500).json({ error: 'Unable to update quotation response.' });
+      }
+    }
+  );
+
+  async function validateCustomerDocLinks(
+    userId: number,
+    userEmail: string,
+    rawBookingId: unknown,
+    rawTripId: unknown
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    bookingId: number | null;
+    tripId: number | null;
+  }> {
+    const bookingId = rawBookingId ? parsePositiveId(rawBookingId) : null;
+    const tripId = rawTripId ? parsePositiveId(rawTripId) : null;
+    if (rawBookingId && !bookingId) {
+      return { ok: false, error: 'Invalid booking reference.', bookingId: null, tripId: null };
+    }
+    if (rawTripId && !tripId) {
+      return { ok: false, error: 'Invalid trip reference.', bookingId: null, tripId: null };
+    }
+
+    const dbUser = await getUserById(userId);
+    const isEmailVerified = Boolean(dbUser?.emailVerified);
+    const emailLower = userEmail.toLowerCase();
+
+    const userOwnsBooking = (b: { customerUserId: number | null; email: string } | undefined) =>
+      Boolean(
+        b &&
+          (b.customerUserId === userId ||
+            (isEmailVerified && b.email.toLowerCase() === emailLower))
+      );
+
+    if (bookingId) {
+      const bRows = await db.select().from(bookings).where(eq(bookings.id, bookingId)).limit(1);
+      if (!userOwnsBooking(bRows[0])) {
+        return {
+          ok: false,
+          error: 'Linked booking was not found on your account.',
+          bookingId: null,
+          tripId: null,
+        };
+      }
+    }
+
+    let resolvedBookingId = bookingId;
+    if (tripId) {
+      const tRows = await db.select().from(trips).where(eq(trips.id, tripId)).limit(1);
+      const t = tRows[0];
+      if (!t || !t.bookingId) {
+        return {
+          ok: false,
+          error: 'Linked trip was not found on your account.',
+          bookingId: null,
+          tripId: null,
+        };
+      }
+      const bRows = await db.select().from(bookings).where(eq(bookings.id, t.bookingId)).limit(1);
+      if (!userOwnsBooking(bRows[0])) {
+        return {
+          ok: false,
+          error: 'Linked trip was not found on your account.',
+          bookingId: null,
+          tripId: null,
+        };
+      }
+      if (!resolvedBookingId) {
+        resolvedBookingId = t.bookingId;
+      }
+    }
+
+    return { ok: true, bookingId: resolvedBookingId, tripId };
+  }
+
+  // Customer Document Center: List customer's own documents
+  app.get(
+    '/api/customer/documents',
+    requireAuth,
+    requireRole('customer'),
+    async (req: AuthRequest, res) => {
+      try {
+        const [docs, custBookings, firebaseStorageAvailable] = await Promise.all([
+          db
+            .select()
+            .from(customerDocuments)
+            .where(eq(customerDocuments.customerUserId, req.user!.id))
+            .orderBy(desc(customerDocuments.createdAt)),
+          db
+            .select({ id: bookings.id, bookingRef: bookings.bookingRef })
+            .from(bookings)
+            .where(eq(bookings.customerUserId, req.user!.id)),
+          isFirebaseStorageBucketAvailable(),
+        ]);
+
+        const bookingIds = custBookings.map((b) => b.id);
+        const docBookingIds = docs
+          .map((d) => d.bookingId)
+          .filter((id): id is number => typeof id === 'number');
+        const allBookingIds = Array.from(new Set([...bookingIds, ...docBookingIds]));
+
+        const [linkedBookings, linkedTrips] = await Promise.all([
+          allBookingIds.length > 0
+            ? db
+                .select({ id: bookings.id, bookingRef: bookings.bookingRef })
+                .from(bookings)
+                .where(inArray(bookings.id, allBookingIds))
+            : Promise.resolve([]),
+          allBookingIds.length > 0
+            ? db
+                .select({ id: trips.id, tripRef: trips.tripRef })
+                .from(trips)
+                .where(inArray(trips.bookingId, allBookingIds))
+            : Promise.resolve([]),
+        ]);
+
+        const bookingRefMap = new Map(linkedBookings.map((b) => [b.id, b.bookingRef]));
+        const tripRefMap = new Map(linkedTrips.map((t) => [t.id, t.tripRef]));
+
+        const enrichedDocs = docs.map((d) => ({
+          ...d,
+          bookingRef: d.bookingId ? bookingRefMap.get(d.bookingId) ?? null : null,
+          tripRef: d.tripId ? tripRefMap.get(d.tripId) ?? null : null,
+        }));
+
+        res.json({
+          documents: enrichedDocs,
+          firebaseStorageAvailable,
+        });
+      } catch (error) {
+        console.error('Load customer documents failed:', error);
+        res.status(500).json({ error: 'Unable to load Document Center records.' });
+      }
+    }
+  );
+
+  // Customer Document Center: Security pre-inspection before direct Firebase Storage upload
+  app.post(
+    '/api/customer/documents/inspect',
+    requireAuth,
+    requireRole('customer'),
+    (req, res, next) => {
+      customerDocUpload.single('file')(req, res, (err) => {
+        if (err) {
+          return res.status(400).json({ error: err.message || 'Invalid document file.' });
+        }
+        next();
+      });
+    },
+    async (req: AuthRequest, res) => {
+      const cleanupTemp = () => {
+        if (req.file?.path && fs.existsSync(req.file.path)) {
+          try {
+            fs.unlinkSync(req.file.path);
+          } catch {
+            // Ignore cleanup failure
+          }
+        }
+      };
+
+      try {
+        if (!req.file) {
+          return res.status(400).json({ error: 'Please choose a PDF, JPG, PNG, or WEBP file.' });
+        }
+        const inspection = inspectUploadedFileOnDisk(req.file.path, req.file.originalname, true);
+        const avScan = inspection.safe
+          ? await scanFileWithClamAv(req.file.path)
+          : { clean: true, scanned: false };
+
+        cleanupTemp();
+
+        if (!inspection.safe || !avScan.clean) {
+          const blockReason =
+            (!inspection.safe ? inspection.reason : avScan.reason) ||
+            'File failed security verification.';
+          await recordSecurityEvent({
+            severity: 'high',
+            category: 'MALICIOUS_UPLOAD',
+            action: 'CUSTOMER_DOC_UPLOAD_BLOCKED',
+            actorEmail: req.user!.email,
+            actorRole: 'customer',
+            entityType: 'document',
+            entityId: req.file.originalname.slice(0, 80),
+            details: blockReason,
+            ipAddress: req.ip,
+          });
+          return res.status(400).json({ error: blockReason });
+        }
+
+        const docUid = crypto.randomUUID();
+        const safeOriginalName =
+          path
+            .basename(req.file.originalname)
+            .replace(/[^a-zA-Z0-9._-]/g, '_')
+            .slice(0, 120) || `document${inspection.detectedExt || '.pdf'}`;
+
+        res.json({
+          safe: true,
+          docUid,
+          detectedMime: inspection.detectedMime,
+          detectedExt: inspection.detectedExt,
+          safeOriginalName,
+          fileSizeBytes: req.file.size,
+        });
+      } catch {
+        cleanupTemp();
+        res.status(500).json({ error: 'Unable to inspect document file.' });
+      }
+    }
+  );
+
+  // Customer Document Center: Register metadata for a Firebase Storage upload
+  app.post(
+    '/api/customer/documents/firebase',
+    requireAuth,
+    requireRole('customer'),
+    async (req: AuthRequest, res) => {
+      try {
+        const docUid = cleanSingleLineString(req.body.docUid, 80);
+        const title = cleanSingleLineString(req.body.title, 160);
+        const category = cleanSingleLineString(req.body.category, 60);
+        const folder = cleanSingleLineString(req.body.folder, 60) || 'General';
+        const originalFilename = cleanSingleLineString(req.body.originalFilename, 160);
+        const mimeType = cleanSingleLineString(req.body.mimeType, 80);
+        const storagePath = cleanSingleLineString(req.body.storagePath, 320);
+        const firebaseDownloadUrl = cleanSingleLineString(req.body.firebaseDownloadUrl, 600);
+        const notes = cleanString(req.body.notes, 600) || null;
+        const fileSizeBytes = Number(req.body.fileSizeBytes);
+
+        if (
+          !/^[a-f0-9-]{16,64}$/i.test(docUid) ||
+          !title ||
+          !ALLOWED_CUSTOMER_DOC_CATEGORIES.has(category) ||
+          !originalFilename ||
+          !ALLOWED_DOC_MIMES.has(mimeType) ||
+          !Number.isInteger(fileSizeBytes) ||
+          fileSizeBytes <= 0 ||
+          fileSizeBytes > 10 * 1024 * 1024
+        ) {
+          return res.status(400).json({ error: 'Invalid document metadata submitted.' });
+        }
+
+        const dbUser = await getUserById(req.user!.id);
+        const expectedPrefix = `customers/${dbUser?.uid || req.user!.uid}/documents/${docUid}/`;
+        if (
+          !storagePath.startsWith(expectedPrefix) ||
+          storagePath.includes('..') ||
+          storagePath.includes('\\')
+        ) {
+          return res.status(403).json({ error: 'Invalid storage path for this customer account.' });
+        }
+
+        if (firebaseDownloadUrl) {
+          try {
+            const parsedUrl = new URL(firebaseDownloadUrl);
+            if (
+              parsedUrl.protocol !== 'https:' ||
+              parsedUrl.hostname !== 'firebasestorage.googleapis.com'
+            ) {
+              return res.status(400).json({ error: 'Invalid Firebase Storage download URL.' });
+            }
+          } catch {
+            return res.status(400).json({ error: 'Invalid Firebase Storage download URL.' });
+          }
+        }
+
+        const linkCheck = await validateCustomerDocLinks(
+          req.user!.id,
+          req.user!.email,
+          req.body.bookingId,
+          req.body.tripId
+        );
+        if (!linkCheck.ok) {
+          return res.status(403).json({ error: linkCheck.error });
+        }
+
+        const [created] = await db
+          .insert(customerDocuments)
+          .values({
+            docUid,
+            customerUserId: req.user!.id,
+            bookingId: linkCheck.bookingId,
+            tripId: linkCheck.tripId,
+            title,
+            category,
+            folder,
+            originalFilename,
+            mimeType,
+            fileSizeBytes,
+            storageProvider: 'firebase_storage',
+            storagePath,
+            firebaseDownloadUrl: firebaseDownloadUrl || null,
+            notes,
+          })
+          .returning();
+
+        await logAudit({
+          actorEmail: req.user!.email,
+          actorRole: 'customer',
+          action: 'UPLOAD_CUSTOMER_DOCUMENT',
+          entityType: 'customer_document',
+          entityId: docUid,
+          details: `${category}: ${title} (Firebase Storage)`,
+          ipAddress: req.ip,
+        });
+
+        res.status(201).json({ document: created });
+      } catch (error) {
+        console.error('Register Firebase document failed:', error);
+        res.status(500).json({ error: 'Unable to save document record.' });
+      }
+    }
+  );
+
+  // Customer Document Center: Authenticated upload (Vault storage with full malware & magic-byte inspection)
+  app.post(
+    '/api/customer/documents',
+    requireAuth,
+    requireRole('customer'),
+    (req, res, next) => {
+      customerDocUpload.single('file')(req, res, (err) => {
+        if (err) {
+          return res.status(400).json({ error: err.message || 'Invalid document upload.' });
+        }
+        next();
+      });
+    },
+    async (req: AuthRequest, res) => {
+      const cleanupUploadedDoc = () => {
+        if (req.file?.path && fs.existsSync(req.file.path)) {
+          try {
+            fs.unlinkSync(req.file.path);
+          } catch {
+            // Ignore cleanup failure
+          }
+        }
+      };
+
+      try {
+        if (!req.file) {
+          return res.status(400).json({ error: 'Please select a PDF, JPG, PNG, or WEBP document.' });
+        }
+
+        const inspection = inspectUploadedFileOnDisk(req.file.path, req.file.originalname, true);
+        const avScan = inspection.safe
+          ? await scanFileWithClamAv(req.file.path)
+          : { clean: true, scanned: false };
+
+        if (!inspection.safe || !avScan.clean) {
+          cleanupUploadedDoc();
+          const blockReason =
+            (!inspection.safe ? inspection.reason : avScan.reason) ||
+            'File failed security verification.';
+          await recordSecurityEvent({
+            severity: 'high',
+            category: 'MALICIOUS_UPLOAD',
+            action: 'CUSTOMER_DOC_UPLOAD_BLOCKED',
+            actorEmail: req.user!.email,
+            actorRole: 'customer',
+            entityType: 'document',
+            entityId: req.file.originalname.slice(0, 80),
+            details: blockReason,
+            ipAddress: req.ip,
+          });
+          return res.status(400).json({ error: blockReason });
+        }
+
+        const category = cleanSingleLineString(req.body.category, 60);
+        if (!ALLOWED_CUSTOMER_DOC_CATEGORIES.has(category)) {
+          cleanupUploadedDoc();
+          return res.status(400).json({ error: 'Please select a valid document category.' });
+        }
+
+        const rawTitle = cleanSingleLineString(req.body.title, 160);
+        const safeOriginalName =
+          path
+            .basename(req.file.originalname)
+            .replace(/[^a-zA-Z0-9._-]/g, '_')
+            .slice(0, 160) || `document${inspection.detectedExt || '.pdf'}`;
+        const title = rawTitle || safeOriginalName.replace(/\.[^.]+$/, '') || 'Delivery Document';
+        const folder = cleanSingleLineString(req.body.folder, 60) || 'General';
+        const notes = cleanString(req.body.notes, 600) || null;
+
+        const linkCheck = await validateCustomerDocLinks(
+          req.user!.id,
+          req.user!.email,
+          req.body.bookingId,
+          req.body.tripId
+        );
+        if (!linkCheck.ok) {
+          cleanupUploadedDoc();
+          return res.status(403).json({ error: linkCheck.error });
+        }
+
+        const docUid = crypto.randomUUID();
+        const [created] = await db
+          .insert(customerDocuments)
+          .values({
+            docUid,
+            customerUserId: req.user!.id,
+            bookingId: linkCheck.bookingId,
+            tripId: linkCheck.tripId,
+            title,
+            category,
+            folder,
+            originalFilename: safeOriginalName,
+            mimeType: inspection.detectedMime || req.file.mimetype,
+            fileSizeBytes: req.file.size,
+            storageProvider: 'vault',
+            storagePath: req.file.filename,
+            firebaseDownloadUrl: null,
+            notes,
+          })
+          .returning();
+
+        await logAudit({
+          actorEmail: req.user!.email,
+          actorRole: 'customer',
+          action: 'UPLOAD_CUSTOMER_DOCUMENT',
+          entityType: 'customer_document',
+          entityId: docUid,
+          details: `${category}: ${title}`,
+          ipAddress: req.ip,
+        });
+
+        res.status(201).json({ document: created });
+      } catch (error) {
+        cleanupUploadedDoc();
+        console.error('Upload customer document failed:', error);
+        res.status(500).json({ error: 'Unable to upload document.' });
+      }
+    }
+  );
+
+  // Customer Document Center: Organize / update metadata (title, category, folder, booking/trip link, notes)
+  app.patch(
+    '/api/customer/documents/:id',
+    requireAuth,
+    requireRole('customer'),
+    async (req: AuthRequest, res) => {
+      try {
+        const docId = parsePositiveId(req.params.id);
+        if (!docId) return res.status(400).json({ error: 'Invalid document ID.' });
+
+        const existingRows = await db
+          .select()
+          .from(customerDocuments)
+          .where(
+            and(
+              eq(customerDocuments.id, docId),
+              eq(customerDocuments.customerUserId, req.user!.id)
+            )
+          )
+          .limit(1);
+
+        const existing = existingRows[0];
+        if (!existing) {
+          return res.status(404).json({ error: 'Document not found.' });
+        }
+
+        const title = cleanSingleLineString(req.body.title, 160) || existing.title;
+        const category = req.body.category
+          ? cleanSingleLineString(req.body.category, 60)
+          : existing.category;
+        if (!ALLOWED_CUSTOMER_DOC_CATEGORIES.has(category)) {
+          return res.status(400).json({ error: 'Invalid document category.' });
+        }
+        const folder =
+          req.body.folder !== undefined
+            ? cleanSingleLineString(req.body.folder, 60) || 'General'
+            : existing.folder;
+        const notes =
+          req.body.notes !== undefined
+            ? cleanString(req.body.notes, 600) || null
+            : existing.notes;
+
+        const nextBookingId =
+          req.body.bookingId !== undefined ? req.body.bookingId : existing.bookingId;
+        const nextTripId = req.body.tripId !== undefined ? req.body.tripId : existing.tripId;
+        const linkCheck = await validateCustomerDocLinks(
+          req.user!.id,
+          req.user!.email,
+          nextBookingId,
+          nextTripId
+        );
+        if (!linkCheck.ok) {
+          return res.status(403).json({ error: linkCheck.error });
+        }
+
+        const [updated] = await db
+          .update(customerDocuments)
+          .set({
+            title,
+            category,
+            folder,
+            notes,
+            bookingId: linkCheck.bookingId,
+            tripId: linkCheck.tripId,
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(customerDocuments.id, docId),
+              eq(customerDocuments.customerUserId, req.user!.id)
+            )
+          )
+          .returning();
+
+        res.json({ document: updated });
+      } catch (error) {
+        console.error('Update customer document failed:', error);
+        res.status(500).json({ error: 'Unable to update document details.' });
+      }
+    }
+  );
+
+  // Customer Document Center: Authorized file view / download (strictly owner-scoped)
+  app.get(
+    '/api/customer/documents/:id/file',
+    requireAuth,
+    requireRole('customer'),
+    async (req: AuthRequest, res) => {
+      try {
+        const docId = parsePositiveId(req.params.id);
+        if (!docId) return res.status(400).json({ error: 'Invalid document ID.' });
+
+        const rows = await db
+          .select()
+          .from(customerDocuments)
+          .where(
+            and(
+              eq(customerDocuments.id, docId),
+              eq(customerDocuments.customerUserId, req.user!.id)
+            )
+          )
+          .limit(1);
+
+        const doc = rows[0];
+        if (!doc) {
+          return res.status(404).json({ error: 'Document not found.' });
+        }
+
+        if (doc.storageProvider !== 'vault') {
+          return res.status(400).json({
+            error: 'Document is stored in Firebase Storage. Open using authorized client SDK.',
+          });
+        }
+
+        const safePath = resolveSafeUploadPath(CUSTOMER_DOC_UPLOAD_DIR, doc.storagePath);
+        if (!safePath || !fs.existsSync(safePath)) {
+          return res.status(404).json({ error: 'Stored document file not found.' });
+        }
+
+        const safeDownloadName = doc.originalFilename.replace(/[^a-zA-Z0-9._-]/g, '_');
+        const disposition = req.query.download === '1' ? 'attachment' : 'inline';
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+        res.setHeader('Content-Type', doc.mimeType || 'application/octet-stream');
+        res.setHeader(
+          'Content-Disposition',
+          `${disposition}; filename="${safeDownloadName}"`
+        );
+        return res.sendFile(safePath);
+      } catch (error) {
+        console.error('Retrieve customer document failed:', error);
+        res.status(500).json({ error: 'Unable to retrieve document.' });
+      }
+    }
+  );
+
+  // Customer Document Center: Delete customer document (strictly owner-scoped)
+  app.delete(
+    '/api/customer/documents/:id',
+    requireAuth,
+    requireRole('customer'),
+    async (req: AuthRequest, res) => {
+      try {
+        const docId = parsePositiveId(req.params.id);
+        if (!docId) return res.status(400).json({ error: 'Invalid document ID.' });
+
+        const rows = await db
+          .select()
+          .from(customerDocuments)
+          .where(
+            and(
+              eq(customerDocuments.id, docId),
+              eq(customerDocuments.customerUserId, req.user!.id)
+            )
+          )
+          .limit(1);
+
+        const doc = rows[0];
+        if (!doc) {
+          return res.status(404).json({ error: 'Document not found.' });
+        }
+
+        await db
+          .delete(customerDocuments)
+          .where(
+            and(
+              eq(customerDocuments.id, docId),
+              eq(customerDocuments.customerUserId, req.user!.id)
+            )
+          );
+
+        if (doc.storageProvider === 'vault') {
+          const safePath = resolveSafeUploadPath(CUSTOMER_DOC_UPLOAD_DIR, doc.storagePath);
+          if (safePath && fs.existsSync(safePath)) {
+            try {
+              fs.unlinkSync(safePath);
+            } catch {
+              // Ignore file deletion cleanup error
+            }
+          }
+        }
+
+        await logAudit({
+          actorEmail: req.user!.email,
+          actorRole: 'customer',
+          action: 'DELETE_CUSTOMER_DOCUMENT',
+          entityType: 'customer_document',
+          entityId: doc.docUid,
+          details: `Deleted ${doc.category}: ${doc.title}`,
+          ipAddress: req.ip,
+        });
+
+        res.json({ deleted: true, docUid: doc.docUid, storageProvider: doc.storageProvider, storagePath: doc.storagePath });
+      } catch (error) {
+        console.error('Delete customer document failed:', error);
+        res.status(500).json({ error: 'Unable to delete document.' });
       }
     }
   );
@@ -2414,8 +3874,10 @@ async function startServer() {
       try {
         if (req.file) {
           const inspection = inspectUploadedFileOnDisk(req.file.path, req.file.originalname, false);
-          if (!inspection.safe) {
+          const avScan = inspection.safe ? await scanFileWithClamAv(req.file.path) : { clean: true, scanned: false };
+          if (!inspection.safe || !avScan.clean) {
             cleanupPodFile();
+            const blockReason = (!inspection.safe ? inspection.reason : avScan.reason) || 'POD upload rejected by scanner';
             await recordSecurityEvent({
               severity: 'high',
               category: 'MALICIOUS_UPLOAD',
@@ -2424,10 +3886,10 @@ async function startServer() {
               actorRole: 'driver',
               entityType: 'upload',
               entityId: req.file.originalname.slice(0, 80),
-              details: inspection.reason || 'POD upload rejected by scanner',
+              details: blockReason,
               ipAddress: req.ip,
             });
-            return res.status(400).json({ error: inspection.reason || 'POD image failed security verification.' });
+            return res.status(400).json({ error: blockReason });
           }
         }
 
@@ -2536,6 +3998,7 @@ async function startServer() {
 
         res.json({ trip: updated });
       } catch (error) {
+        cleanupPodFile();
         console.error('Update trip status failed:', error);
         res.status(500).json({ error: 'Unable to update trip status.' });
       }
@@ -2571,6 +4034,9 @@ async function startServer() {
         return sendHardenedFile();
       }
 
+      const dbUser = await getUserById(req.user!.id);
+      const isEmailVerified = Boolean(dbUser?.emailVerified);
+
       if (folder === 'bookings') {
         const rows = await db
           .select()
@@ -2578,8 +4044,12 @@ async function startServer() {
           .where(eq(bookings.documentPath, filename))
           .limit(1);
         const b = rows[0];
-        if (!b || b.email.toLowerCase() !== req.user!.email.toLowerCase()) {
-          return res.status(401).json({ error: 'Forbidden' });
+        const ownsBooking =
+          b &&
+          (b.customerUserId === req.user!.id ||
+            (isEmailVerified && b.email.toLowerCase() === req.user!.email.toLowerCase()));
+        if (!ownsBooking) {
+          return res.status(403).json({ error: 'Forbidden' });
         }
         return sendHardenedFile();
       }
@@ -2599,17 +4069,22 @@ async function startServer() {
           .from(drivers)
           .where(eq(drivers.userId, req.user!.id))
           .limit(1);
-        if (dRows[0]?.id !== t.driverId) return res.status(401).json({ error: 'Forbidden' });
+        if (dRows[0]?.id !== t.driverId) return res.status(403).json({ error: 'Forbidden' });
         return sendHardenedFile();
       }
 
       if (t.bookingId) {
         const bRows = await db.select().from(bookings).where(eq(bookings.id, t.bookingId)).limit(1);
-        if (bRows[0]?.email.toLowerCase() === req.user!.email.toLowerCase()) {
+        const b = bRows[0];
+        if (
+          b &&
+          (b.customerUserId === req.user!.id ||
+            (isEmailVerified && b.email.toLowerCase() === req.user!.email.toLowerCase()))
+        ) {
           return sendHardenedFile();
         }
       }
-      return res.status(401).json({ error: 'Forbidden' });
+      return res.status(403).json({ error: 'Forbidden' });
     } catch {
       res.status(500).json({ error: 'Unable to retrieve file.' });
     }
@@ -2787,12 +4262,18 @@ async function startServer() {
       if (!allowedFleetStatuses.includes(nextStatus)) {
         return res.status(400).json({ error: 'Invalid fleet availability status.' });
       }
+      const title = cleanSingleLineString(req.body.title, 160);
+      const truckType = cleanSingleLineString(req.body.truckType, 80);
+      const containerCapacity = cleanSingleLineString(req.body.containerCapacity, 60);
+      if (!title || !truckType || !containerCapacity) {
+        return res.status(400).json({ error: 'Title, truck type, and capacity are required.' });
+      }
       const [updated] = await db
         .update(fleet)
         .set({
-          title: cleanString(req.body.title, 160),
-          truckType: cleanString(req.body.truckType, 80),
-          containerCapacity: cleanString(req.body.containerCapacity, 60),
+          title,
+          truckType,
+          containerCapacity,
           status: nextStatus,
           notes: cleanString(req.body.notes, 500) || null,
           updatedAt: new Date(),
@@ -4087,17 +5568,31 @@ async function startServer() {
     try {
       const items = Array.isArray(req.body.items) ? req.body.items : [];
       for (const item of items) {
-        const key = cleanString(item.key, 80);
-        const value = cleanString(item.value, 500);
-        if (key) {
-          await db
-            .insert(settings)
-            .values({ key, value })
-            .onConflictDoUpdate({
-              target: settings.key,
-              set: { value, updatedAt: new Date() },
-            });
+        const key = cleanSingleLineString(item.key, 80);
+        const value = cleanSingleLineString(item.value, 500);
+        if (!key) continue;
+        if (key === 'vat_rate_percent') {
+          const vat = Number(value);
+          if (!Number.isFinite(vat) || vat < 0 || vat > 100) {
+            return res.status(400).json({ error: 'VAT rate must be between 0 and 100.' });
+          }
+        } else if (key === 'vat_enabled' && value !== 'true' && value !== 'false') {
+          return res.status(400).json({ error: 'vat_enabled must be true or false.' });
+        } else if (key === 'whatsapp_number') {
+          const digits = value.replace(/\D/g, '');
+          if (digits.length < 7 || digits.length > 20) {
+            return res.status(400).json({ error: 'WhatsApp number must contain 7 to 20 digits.' });
+          }
+        } else if (key === 'admin_notification_email' && !isValidEmail(value)) {
+          return res.status(400).json({ error: 'Admin notification email must be a valid email address.' });
         }
+        await db
+          .insert(settings)
+          .values({ key, value })
+          .onConflictDoUpdate({
+            target: settings.key,
+            set: { value, updatedAt: new Date() },
+          });
       }
       await logAudit({
         actorEmail: req.user!.email,
@@ -4196,15 +5691,10 @@ async function startServer() {
         const indexPath = path.resolve(process.cwd(), 'index.html');
         const rawTemplate = fs.readFileSync(indexPath, 'utf-8');
         const transformed = await vite.transformIndexHtml(req.originalUrl, rawTemplate);
-        const { html, seoMeta } = injectRouteSeoMeta(transformed, req);
+        const { html, seoMeta } = injectRouteSeoMeta(transformed, req, res.locals.cspNonce);
         res.status(200);
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
-        res.setHeader(
-          'Cache-Control',
-          seoMeta.isPublicPage
-            ? 'public, max-age=300, must-revalidate'
-            : 'no-store, max-age=0'
-        );
+        res.setHeader('Cache-Control', 'no-store, max-age=0');
         res.end(html);
       } catch (err) {
         vite.ssrFixStacktrace(err as Error);
@@ -4223,7 +5713,7 @@ async function startServer() {
     app.use(express.static(distPath, { index: false }));
     app.get('*', (req, res) => {
       const template = cachedDistTemplate || fs.readFileSync(distIndexPath, 'utf-8');
-      const { html, seoMeta } = injectRouteSeoMeta(template, req);
+      const { html, seoMeta } = injectRouteSeoMeta(template, req, res.locals.cspNonce);
       res.status(200);
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader(

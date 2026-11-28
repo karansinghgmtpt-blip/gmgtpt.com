@@ -57,10 +57,10 @@ let cachedAuthFailure: {
 const AUTH_FAILURE_CACHE_MS = 10 * 60 * 1000;
 
 function getSmtpConfig() {
-  const host = (process.env.SMTP_HOST || '').trim();
-  const port = Number((process.env.SMTP_PORT || '587').trim());
-  const user = (process.env.SMTP_USER || '').trim();
-  let pass = (process.env.SMTP_PASS || '').trim();
+  const host = (process.env.SMTP_HOST || '').trim().replace(/^["']|["']$/g, '');
+  const port = Number((process.env.SMTP_PORT || '587').trim().replace(/^["']|["']$/g, ''));
+  const user = (process.env.SMTP_USER || '').trim().replace(/^["']|["']$/g, '');
+  let pass = (process.env.SMTP_PASS || '').trim().replace(/^["']|["']$/g, '');
   if (host.toLowerCase().includes('gmail.com')) {
     pass = pass.replace(/\s+/g, '');
   }
@@ -456,7 +456,6 @@ export async function sendMail(params: {
         failedAt: Date.now(),
       };
     }
-    console.warn(`Email delivery skipped/failed [${flow} -> ${classified.category}]:`, classified.reason);
     const entry: EmailDiagnosticEntry = {
       id: crypto.randomBytes(5).toString('hex'),
       timestamp: new Date().toISOString(),

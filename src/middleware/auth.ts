@@ -2,10 +2,11 @@ import type { Request, Response, NextFunction } from 'express';
 import { adminAuth } from '../lib/firebase-admin.ts';
 import {
   SESSION_COOKIE_NAME,
+  clearSessionCookie,
   parseCookies,
   passwordVersionTag,
   verifyCsrfForCookieAuth,
-  verifySessionToken,
+  verifySessionTokenDetailed,
 } from '../lib/security.ts';
 import { recordSecurityEvent } from '../lib/securityMonitor.ts';
 import { upsertFirebaseUser, getUserById } from '../db/repository.ts';
@@ -30,31 +31,35 @@ const INITIAL_OWNER_EMAIL = (
   'karansinghgmtpt@gmail.com'
 ).toLowerCase();
 
-async function resolveUserFromToken(token: string): Promise<AuthUser | null> {
+async function resolveUserFromToken(
+  token: string
+): Promise<{ user: AuthUser | null; idleExpired?: boolean }> {
   // 1. Check server-signed session token (drivers, customers, or admins)
   if (token.startsWith('gmg.')) {
-    const payload = verifySessionToken(token);
-    if (!payload) return null;
+    const { payload, idleExpired } = verifySessionTokenDetailed(token);
+    if (!payload) return { user: null, idleExpired };
     const dbUser = await getUserById(payload.userId);
-    if (!dbUser || !dbUser.isActive || dbUser.status !== 'active') return null;
+    if (!dbUser || !dbUser.isActive || dbUser.status !== 'active') return { user: null };
     if (payload.pv && payload.pv !== passwordVersionTag(dbUser.passwordHash)) {
-      return null;
+      return { user: null };
     }
     return {
-      id: dbUser.id,
-      uid: dbUser.uid,
-      email: dbUser.email,
-      name: dbUser.name,
-      role: dbUser.role as AuthUser['role'],
-      status: dbUser.status as AuthUser['status'],
-      otpVerified: payload.otpVerified,
+      user: {
+        id: dbUser.id,
+        uid: dbUser.uid,
+        email: dbUser.email,
+        name: dbUser.name,
+        role: dbUser.role as AuthUser['role'],
+        status: dbUser.status as AuthUser['status'],
+        otpVerified: payload.otpVerified,
+      },
     };
   }
 
   // 2. Otherwise verify Firebase ID token
   const decoded = await adminAuth.verifyIdToken(token);
   const email = (decoded.email || '').toLowerCase();
-  if (!email) return null;
+  if (!email) return { user: null };
 
   const isOwnerEmail = email === INITIAL_OWNER_EMAIL;
   const dbUser = await upsertFirebaseUser({
@@ -62,18 +67,21 @@ async function resolveUserFromToken(token: string): Promise<AuthUser | null> {
     email,
     name: decoded.name || email.split('@')[0] || 'User',
     defaultRole: isOwnerEmail ? 'admin' : 'customer',
+    emailVerified: Boolean(decoded.email_verified),
   });
 
-  if (!dbUser.isActive || dbUser.status !== 'active') return null;
+  if (!dbUser.isActive || dbUser.status !== 'active') return { user: null };
 
   return {
-    id: dbUser.id,
-    uid: dbUser.uid,
-    email: dbUser.email,
-    name: dbUser.name,
-    role: dbUser.role as AuthUser['role'],
-    status: dbUser.status as AuthUser['status'],
-    otpVerified: true,
+    user: {
+      id: dbUser.id,
+      uid: dbUser.uid,
+      email: dbUser.email,
+      name: dbUser.name,
+      role: dbUser.role as AuthUser['role'],
+      status: dbUser.status as AuthUser['status'],
+      otpVerified: true,
+    },
   };
 }
 
@@ -106,12 +114,19 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
       details: `${req.method} rejected by cookie CSRF protection`,
       ipAddress: req.ip,
     });
-    return res.status(401).json({ error: 'Forbidden: Cross-site request check failed' });
+    return res.status(403).json({ error: 'Forbidden: Cross-site request check failed' });
   }
 
   try {
-    const user = await resolveUserFromToken(token);
+    const { user, idleExpired } = await resolveUserFromToken(token);
     if (!user) {
+      if (idleExpired) {
+        clearSessionCookie(res);
+        return res.status(401).json({
+          error: 'Your session expired after 15 minutes of inactivity. Please sign in again.',
+          idleExpired: true,
+        });
+      }
       return res.status(401).json({ error: 'Unauthorized: Invalid or expired session' });
     }
     req.user = user;
@@ -126,7 +141,7 @@ export const optionalAuth = async (req: AuthRequest, _res: Response, next: NextF
   const { token, viaCookie } = extractToken(req);
   if (token && (!viaCookie || verifyCsrfForCookieAuth(req))) {
     try {
-      const user = await resolveUserFromToken(token);
+      const { user } = await resolveUserFromToken(token);
       if (user) req.user = user;
     } catch {
       // Ignore optional token failure
@@ -152,7 +167,7 @@ export const requireRole = (...roles: Array<'admin' | 'driver' | 'customer'>) =>
         details: `Role ${req.user.role} attempted ${req.method} requiring [${roles.join(', ')}]`,
         ipAddress: req.ip,
       });
-      return res.status(401).json({ error: 'Forbidden: Insufficient permissions for this portal' });
+      return res.status(403).json({ error: 'Forbidden: Insufficient permissions for this portal' });
     }
     next();
   };

@@ -4,6 +4,8 @@ import { useAuth } from '../context/AuthContext';
 import { safeParseJson } from '../lib/http';
 import { downloadInvoicePdf, downloadQuotationPdf } from '../lib/pdf';
 import { ForbiddenPage } from './ForbiddenPage';
+import { SecurityCredentialsPanel } from '../components/SecurityCredentialsPanel';
+import { CustomerDocumentCenter } from '../components/CustomerDocumentCenter';
 import type { BookingRecord, InvoiceRecord, QuotationRecord, TripRecord } from '../types';
 
 export function CustomerDashboard({ onNavigate }: { onNavigate: (path: string) => void }) {
@@ -12,9 +14,10 @@ export function CustomerDashboard({ onNavigate }: { onNavigate: (path: string) =
   const [quotations, setQuotations] = useState<QuotationRecord[]>([]);
   const [invoices, setInvoices] = useState<InvoiceRecord[]>([]);
   const [trips, setTrips] = useState<TripRecord[]>([]);
+  const [documentsCount, setDocumentsCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<
-    'bookings' | 'trips' | 'quotations' | 'invoices' | 'profile' | 'security'
+    'bookings' | 'trips' | 'quotations' | 'invoices' | 'documents' | 'profile' | 'security'
   >('bookings');
 
   // Profile form state
@@ -36,9 +39,10 @@ export function CustomerDashboard({ onNavigate }: { onNavigate: (path: string) =
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [dashRes, profRes] = await Promise.all([
+      const [dashRes, profRes, docsRes] = await Promise.all([
         apiFetch('/api/customer/dashboard'),
         apiFetch('/api/customer/profile'),
+        apiFetch('/api/customer/documents'),
       ]);
       if (dashRes.ok) {
         const data = await safeParseJson(dashRes);
@@ -55,6 +59,10 @@ export function CustomerDashboard({ onNavigate }: { onNavigate: (path: string) =
           setProfilePhone(p.phone || '');
           setProfileCompany(p.companyName || '');
         }
+      }
+      if (docsRes.ok) {
+        const dData = await safeParseJson(docsRes);
+        setDocumentsCount(Array.isArray(dData.documents) ? dData.documents.length : 0);
       }
     } finally {
       setLoading(false);
@@ -208,6 +216,7 @@ export function CustomerDashboard({ onNavigate }: { onNavigate: (path: string) =
             { id: 'trips', label: `Active & Past Trips (${trips.length})` },
             { id: 'quotations', label: `Quotations (${quotations.length})` },
             { id: 'invoices', label: `Invoices (${invoices.length})` },
+            { id: 'documents', label: `Document Center (${documentsCount})` },
             { id: 'profile', label: 'My Profile' },
             { id: 'security', label: 'Change Password' },
           ].map((t) => (
@@ -424,6 +433,16 @@ export function CustomerDashboard({ onNavigate }: { onNavigate: (path: string) =
               </div>
             )}
 
+            {tab === 'documents' && (
+              <CustomerDocumentCenter
+                bookings={bookings}
+                trips={trips}
+                invoices={invoices}
+                onDownloadAuthorizedFile={viewAuthorizedFile}
+                onCountChange={setDocumentsCount}
+              />
+            )}
+
             {tab === 'profile' && (
               <form onSubmit={handleSaveProfile} className="p-6 max-w-xl space-y-4">
                 <div className="flex items-center gap-2 border-b border-slate-200 pb-3">
@@ -501,73 +520,79 @@ export function CustomerDashboard({ onNavigate }: { onNavigate: (path: string) =
             )}
 
             {tab === 'security' && (
-              <form onSubmit={handleChangePassword} className="p-6 max-w-xl space-y-4">
-                <div className="flex items-center gap-2 border-b border-slate-200 pb-3">
-                  <KeyRound className="w-4 h-4 text-[#D6A83E]" />
-                  <h2 className="font-display font-bold text-base text-[#10243A]">
-                    Change Account Password
-                  </h2>
-                </div>
-
-                {pwMessage && (
-                  <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs rounded-md">
-                    {pwMessage}
+              <div className="p-6 space-y-6">
+                <form onSubmit={handleChangePassword} className="max-w-xl space-y-4">
+                  <div className="flex items-center gap-2 border-b border-slate-200 pb-3">
+                    <KeyRound className="w-4 h-4 text-[#D6A83E]" />
+                    <h2 className="font-display font-bold text-base text-[#10243A]">
+                      Change Account Password
+                    </h2>
                   </div>
-                )}
-                {pwError && (
-                  <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-md">
-                    {pwError}
-                  </div>
-                )}
 
-                <div>
-                  <label className="block text-xs font-semibold text-[#10243A] mb-1">
-                    Current Password
-                  </label>
-                  <input
-                    type="password"
-                    value={currentPassword}
-                    onChange={(e) => setCurrentPassword(e.target.value)}
-                    placeholder="Enter current password (leave blank if Google-only account)"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-                  />
+                  {pwMessage && (
+                    <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs rounded-md">
+                      {pwMessage}
+                    </div>
+                  )}
+                  {pwError && (
+                    <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-md">
+                      {pwError}
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#10243A] mb-1">
+                      Current Password
+                    </label>
+                    <input
+                      type="password"
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                      placeholder="Enter current password (leave blank if Google-only account)"
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#10243A] mb-1">
+                      New Password *
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      placeholder="Min 8 chars, uppercase, lowercase, number"
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#10243A] mb-1">
+                      Confirm New Password *
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Re-enter new password"
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={pwSaving}
+                    className="px-5 py-2.5 bg-[#10243A] text-white text-xs font-semibold rounded-md hover:bg-[#193555] cursor-pointer"
+                  >
+                    {pwSaving ? 'Updating...' : 'Update Password'}
+                  </button>
+                </form>
+
+                <div className="border-t border-slate-200 pt-6 max-w-2xl">
+                  <SecurityCredentialsPanel showTotp={false} />
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#10243A] mb-1">
-                    New Password *
-                  </label>
-                  <input
-                    type="password"
-                    required
-                    minLength={8}
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="Min 8 chars, uppercase, lowercase, number"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#10243A] mb-1">
-                    Confirm New Password *
-                  </label>
-                  <input
-                    type="password"
-                    required
-                    minLength={8}
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Re-enter new password"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={pwSaving}
-                  className="px-5 py-2.5 bg-[#10243A] text-white text-xs font-semibold rounded-md hover:bg-[#193555] cursor-pointer"
-                >
-                  {pwSaving ? 'Updating...' : 'Update Password'}
-                </button>
-              </form>
+              </div>
             )}
           </div>
         )}

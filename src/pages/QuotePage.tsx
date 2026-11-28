@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { CheckCircle2, Send } from 'lucide-react';
 import { fetchJsonWithRetry } from '../lib/http';
 import { MapsRoutePicker, type RouteSelection } from '../components/MapsRoutePicker';
+import { TurnstileWidget } from '../components/TurnstileWidget';
 
 export function QuotePage({ initialService = '' }: { initialService?: string }) {
   const [name, setName] = useState('');
@@ -27,6 +28,7 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
+  const [cfTurnstileToken, setCfTurnstileToken] = useState('');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -51,6 +53,7 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
             (route.estimatedDistanceKm
               ? `\n[Google Maps Route Distance: ${route.estimatedDistanceKm} km]`
               : ''),
+          cfTurnstileToken,
         }),
       });
       if (!res.ok) throw new Error(data.error || 'Failed to submit quote request.');
@@ -221,6 +224,8 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
                   className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-md focus:ring-2 focus:ring-[#D6A83E] focus:outline-none"
                 />
               </div>
+
+              <TurnstileWidget onToken={setCfTurnstileToken} />
 
               <button
                 type="submit"

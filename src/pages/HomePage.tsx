@@ -13,6 +13,7 @@ import { useSite } from '../context/SiteContext';
 import { SafeImage } from '../components/SafeImage';
 import { TrackMyBooking } from '../components/TrackMyBooking';
 import { HeroStory } from '../components/HeroStory';
+import { TurnstileWidget } from '../components/TurnstileWidget';
 import { fetchJsonWithRetry } from '../lib/http';
 import { EFFECTS_CONFIG } from '../config/effectsConfig';
 import {
@@ -290,6 +291,7 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
   const [qPhone, setQPhone] = useState('');
   const [qCompany, setQCompany] = useState('');
   const [qMessage, setQMessage] = useState('');
+  const [qTurnstileToken, setQTurnstileToken] = useState('');
   const [qSubmitting, setQSubmitting] = useState(false);
   const [qError, setQError] = useState('');
   const [qSuccess, setQSuccess] = useState('');
@@ -485,6 +487,7 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
           phone: qPhone,
           companyName: qCompany,
           message: qMessage,
+          cfTurnstileToken: qTurnstileToken,
         }),
       });
       if (!res.ok) {
@@ -1353,6 +1356,8 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
                     Route, Container Size (20ft/40ft/Flatbed) & Schedule *
                   </label>
                 </div>
+
+                <TurnstileWidget theme="dark" onToken={setQTurnstileToken} />
 
                 <button
                   type="submit"
