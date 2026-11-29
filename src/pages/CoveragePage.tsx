@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useInView, useReducedMotion } from 'framer-motion';
 import {
   ArrowLeft,
@@ -37,14 +37,21 @@ import {
   PortCraneLoaderSvg,
   Tilt3DCard,
 } from '../components/coverage/CoverageSvgVisuals';
-import { Coverage2DFallbackMap } from '../components/coverage/Coverage3DMap';
+import {
+  ContainerTruck2DFallback,
+  Coverage2DFallbackMap,
+} from '../components/coverage/Coverage2DFallback';
+import {
+  Lazy3DSceneWrapper,
+  createLazy3DComponent,
+} from '../components/Lazy3DSceneWrapper';
 
 // Lazy-load heavy Three.js canvases so initial bundle and mobile parsing stay fast
-const Coverage3DMap = lazy(() =>
-  import('../components/coverage/Coverage3DMap').then((m) => ({ default: m.Coverage3DMap }))
+const Coverage3DMap = createLazy3DComponent(() =>
+  import('../components/coverage/Coverage3DMap').then((m) => m.Coverage3DMap)
 );
-const ContainerTruck3D = lazy(() =>
-  import('../components/coverage/ContainerTruck3D').then((m) => ({ default: m.ContainerTruck3D }))
+const ContainerTruck3D = createLazy3DComponent(() =>
+  import('../components/coverage/ContainerTruck3D').then((m) => m.ContainerTruck3D)
 );
 
 export function CoveragePage({ onNavigate }: { onNavigate: (path: string) => void }) {
@@ -231,12 +238,13 @@ export function CoveragePage({ onNavigate }: { onNavigate: (path: string) => voi
             </p>
           </div>
 
-          <Suspense
+          <Lazy3DSceneWrapper
             fallback={
               <Coverage2DFallbackMap
                 activeRegionId={activeRegionId}
                 hoveredRegionId={hoveredRegionId}
                 isRtl={isRtl}
+                loading3DHint
                 onSelectRegion={handleSelectRegionFromMap}
                 onHoverRegion={setHoveredRegionId}
               />
@@ -251,7 +259,7 @@ export function CoveragePage({ onNavigate }: { onNavigate: (path: string) => voi
               onHoverRegion={setHoveredRegionId}
               onChangeCameraFocus={setCameraFocus}
             />
-          </Suspense>
+          </Lazy3DSceneWrapper>
         </div>
       </section>
 
@@ -504,11 +512,14 @@ export function CoveragePage({ onNavigate }: { onNavigate: (path: string) => voi
           </motion.div>
 
           {/* Interactive 3D Container Truck Model (Lazy-loaded) */}
-          <Suspense
+          <Lazy3DSceneWrapper
             fallback={
-              <div className="h-[360px] rounded-xl bg-[#07111E] border border-slate-800 flex items-center justify-center text-xs text-slate-300">
-                {isRtl ? 'جاري تحميل نموذج الشاحنة ثلاثي الأبعاد...' : 'Loading 3D container truck viewer...'}
-              </div>
+              <ContainerTruck2DFallback
+                selectedSize={selectedContainer}
+                onToggleSize={setSelectedContainer}
+                isRtl={isRtl}
+                loading3DHint
+              />
             }
           >
             <ContainerTruck3D
@@ -516,7 +527,7 @@ export function CoveragePage({ onNavigate }: { onNavigate: (path: string) => voi
               onToggleSize={setSelectedContainer}
               isRtl={isRtl}
             />
-          </Suspense>
+          </Lazy3DSceneWrapper>
 
           {/* Two Cards Only: 20ft Container & 40ft Container */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">

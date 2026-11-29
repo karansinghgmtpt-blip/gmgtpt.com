@@ -1,10 +1,32 @@
-import React, { useState } from 'react';
-import { CheckCircle2, Send } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { AnimatePresence } from 'framer-motion';
+import { AlertCircle, CheckCircle2, Ruler, Send } from 'lucide-react';
 import { fetchJsonWithRetry } from '../lib/http';
 import { MapsRoutePicker, type RouteSelection } from '../components/MapsRoutePicker';
+import {
+  QuoteSuccessCard,
+  QuoteSuccessToast,
+} from '../components/QuoteSuccessCelebration';
 import { TurnstileWidget } from '../components/TurnstileWidget';
+import {
+  CONTAINER_DIMENSION_PRESETS,
+  defaultDimensionsForSize,
+  validateQuoteForm,
+  type QuoteFieldErrors,
+} from '../lib/quoteValidation';
+
+type TouchedMap = Partial<Record<keyof QuoteFieldErrors, boolean>>;
+
+function deriveInitialSize(initialService: string): '20ft' | '40ft' | 'Flatbed' {
+  const lower = initialService.toLowerCase();
+  if (lower.includes('20ft')) return '20ft';
+  if (lower.includes('flatbed') || lower.includes('open')) return 'Flatbed';
+  return '40ft';
+}
 
 export function QuotePage({ initialService = '' }: { initialService?: string }) {
+  const initialSize = deriveInitialSize(initialService);
+
   const [name, setName] = useState('');
   const [companyName, setCompanyName] = useState('');
   const [email, setEmail] = useState('');
@@ -12,7 +34,11 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
   const [serviceType, setServiceType] = useState(
     initialService || '40ft Container Transportation'
   );
-  const [containerSize, setContainerSize] = useState('40ft');
+  const [containerSize, setContainerSize] = useState<'20ft' | '40ft' | 'Flatbed'>(initialSize);
+  const [containerDimensions, setContainerDimensions] = useState(() =>
+    defaultDimensionsForSize(initialSize)
+  );
+  const [dimensionsCustomized, setDimensionsCustomized] = useState(false);
   const [message, setMessage] = useState('');
   const [route, setRoute] = useState<RouteSelection>({
     pickupLocation: '',
@@ -25,39 +51,132 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
     estimatedDurationMin: null,
     routeSource: 'manual',
   });
+
+  const [touched, setTouched] = useState<TouchedMap>({
+    containerDimensions: true,
+  });
+  const [submitAttempted, setSubmitAttempted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
+  const [showToast, setShowToast] = useState(false);
   const [cfTurnstileToken, setCfTurnstileToken] = useState('');
+
+  // Real-time validation computation across every field
+  const validation = useMemo(
+    () =>
+      validateQuoteForm({
+        name,
+        companyName,
+        email,
+        phone,
+        containerSize,
+        containerDimensions,
+        pickupLocation: route.pickupLocation,
+        deliveryLocation: route.deliveryLocation,
+        message,
+      }),
+    [
+      name,
+      companyName,
+      email,
+      phone,
+      containerSize,
+      containerDimensions,
+      route.pickupLocation,
+      route.deliveryLocation,
+      message,
+    ]
+  );
+
+  const markTouched = (field: keyof QuoteFieldErrors) => {
+    setTouched((prev) => (prev[field] ? prev : { ...prev, [field]: true }));
+  };
+
+  const visibleError = (field: keyof QuoteFieldErrors): string | null => {
+    if (!submitAttempted && !touched[field]) return null;
+    return validation.errors[field];
+  };
+
+  const isFieldValid = (field: keyof QuoteFieldErrors, value: string): boolean =>
+    Boolean(value.trim()) && validation.errors[field] === null;
+
+  const handleContainerSizeChange = (nextSize: '20ft' | '40ft' | 'Flatbed') => {
+    setContainerSize(nextSize);
+    if (!dimensionsCustomized) {
+      setContainerDimensions(defaultDimensionsForSize(nextSize));
+    }
+    markTouched('containerDimensions');
+  };
+
+  const handleApplyPreset = (presetSize: '20ft' | '40ft' | 'Flatbed', dimensions: string) => {
+    setContainerSize(presetSize);
+    setContainerDimensions(dimensions);
+    setDimensionsCustomized(false);
+    markTouched('containerDimensions');
+  };
+
+  const handleRouteChange = (
+    updater: React.SetStateAction<RouteSelection>
+  ) => {
+    const next = typeof updater === 'function' ? updater(route) : updater;
+    if (next.pickupLocation !== route.pickupLocation && next.pickupLocation.length > 0) {
+      markTouched('pickupLocation');
+    }
+    if (next.deliveryLocation !== route.deliveryLocation && next.deliveryLocation.length > 0) {
+      markTouched('deliveryLocation');
+    }
+    setRoute(next);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSubmitAttempted(true);
     setError(null);
+
+    if (!validation.isValid) {
+      const firstErr =
+        validation.errors.containerDimensions ||
+        validation.errors.pickupLocation ||
+        validation.errors.deliveryLocation ||
+        validation.errors.name ||
+        validation.errors.email ||
+        validation.errors.phone ||
+        validation.errors.message ||
+        'Please correct the highlighted fields before submitting.';
+      setError(firstErr);
+      return;
+    }
+
     setSubmitting(true);
     try {
+      const normalizedDims = validation.dimensionsMeta.normalized;
+      const formattedContainerSpec = `${containerSize} (${normalizedDims})`;
+      const distanceLine = route.estimatedDistanceKm
+        ? `\n[Google Maps Route Distance: ${route.estimatedDistanceKm} km]`
+        : '';
+
       const { res, data } = await fetchJsonWithRetry('/api/enquiries', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           enquiryType: 'Quote Request',
-          name,
-          companyName,
-          email,
-          phone,
+          name: name.trim(),
+          companyName: companyName.trim(),
+          email: email.trim(),
+          phone: phone.trim(),
           serviceType,
-          pickupLocation: route.pickupLocation,
-          deliveryLocation: route.deliveryLocation,
-          containerSize,
-          message:
-            message +
-            (route.estimatedDistanceKm
-              ? `\n[Google Maps Route Distance: ${route.estimatedDistanceKm} km]`
-              : ''),
+          pickupLocation: validation.pickupMeta.normalized,
+          deliveryLocation: validation.deliveryMeta.normalized,
+          containerSize: formattedContainerSpec,
+          containerDimensions: normalizedDims,
+          message: `${message.trim()}\n[Container Dimensions: ${normalizedDims}]${distanceLine}`,
           cfTurnstileToken,
         }),
       });
       if (!res.ok) throw new Error(data.error || 'Failed to submit quote request.');
       setSubmitted(true);
+      setShowToast(true);
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -65,8 +184,25 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
     }
   };
 
+  const dimsError = visibleError('containerDimensions');
+  const pickupError = visibleError('pickupLocation');
+  const deliveryError = visibleError('deliveryLocation');
+  const nameError = visibleError('name');
+  const companyError = visibleError('companyName');
+  const emailError = visibleError('email');
+  const phoneError = visibleError('phone');
+  const messageError = visibleError('message');
+
   return (
     <div className="bg-white">
+      <QuoteSuccessToast
+        visible={showToast}
+        containerSpec={`${containerSize} (${validation.dimensionsMeta.normalized})`}
+        pickup={validation.pickupMeta.normalized}
+        delivery={validation.deliveryMeta.normalized}
+        onDismiss={() => setShowToast(false)}
+      />
+
       <section className="bg-[#10243A] text-white py-14">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 space-y-2">
           <p className="text-xs font-semibold uppercase tracking-wider text-[#D6A83E]">
@@ -84,95 +220,203 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
 
       <section className="py-12">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8">
-          {submitted ? (
-            <div className="p-8 border border-emerald-200 bg-emerald-50 rounded-lg space-y-3">
-              <div className="flex items-center gap-2 text-emerald-800 font-display font-bold text-xl">
-                <CheckCircle2 className="w-6 h-6" />
-                Quotation Request Received
-              </div>
-              <p className="text-sm text-emerald-900">
-                Thank you, {name}. Your quotation request has been logged for our dispatch and
-                pricing desk. We will respond to {email} shortly.
-              </p>
-              <button
-                type="button"
-                onClick={() => {
+          <AnimatePresence mode="wait">
+            {submitted ? (
+              <QuoteSuccessCard
+                key="quote-success"
+                name={name.trim()}
+                email={email.trim()}
+                serviceType={serviceType}
+                containerSize={containerSize}
+                containerDimensions={validation.dimensionsMeta.normalized}
+                pickupLocation={validation.pickupMeta.normalized}
+                deliveryLocation={validation.deliveryMeta.normalized}
+                estimatedDistanceKm={route.estimatedDistanceKm}
+                onReset={() => {
                   setSubmitted(false);
+                  setShowToast(false);
+                  setSubmitAttempted(false);
                   setMessage('');
                 }}
-                className="px-4 py-2 bg-[#10243A] text-white text-xs font-semibold rounded-md cursor-pointer"
+              />
+            ) : (
+              <form
+                key="quote-form"
+                noValidate
+                onSubmit={handleSubmit}
+                className="border border-slate-200 rounded-lg p-6 sm:p-8 space-y-6 bg-white"
               >
-                Submit Another Quote Request
-              </button>
-            </div>
-          ) : (
-            <form
-              onSubmit={handleSubmit}
-              className="border border-slate-200 rounded-lg p-6 sm:p-8 space-y-6 bg-white"
-            >
               {error && (
-                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-md">
-                  {error}
+                <div
+                  role="alert"
+                  className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-md flex items-start gap-2"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                  <span>{error}</span>
                 </div>
               )}
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-semibold text-[#10243A] mb-1.5">
+                  <label
+                    htmlFor="quote-name"
+                    className="block text-xs font-semibold text-[#10243A] mb-1.5"
+                  >
                     Full Name *
                   </label>
-                  <input
-                    type="text"
-                    required
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Your name"
-                    className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-md focus:ring-2 focus:ring-[#D6A83E] focus:outline-none"
-                  />
+                  <div className="relative">
+                    <input
+                      id="quote-name"
+                      type="text"
+                      required
+                      value={name}
+                      aria-invalid={Boolean(nameError) || undefined}
+                      aria-describedby={nameError ? 'quote-name-err' : undefined}
+                      onChange={(e) => {
+                        setName(e.target.value);
+                        markTouched('name');
+                      }}
+                      onBlur={() => markTouched('name')}
+                      placeholder="Your name"
+                      className={`w-full px-3 py-2.5 pr-9 text-sm border rounded-md focus:ring-2 focus:outline-none ${
+                        nameError
+                          ? 'border-rose-500 focus:ring-rose-200'
+                          : isFieldValid('name', name)
+                          ? 'border-emerald-500 focus:ring-[#D6A83E]'
+                          : 'border-slate-300 focus:ring-[#D6A83E]'
+                      }`}
+                    />
+                    {isFieldValid('name', name) && (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 absolute right-3 top-3 pointer-events-none" />
+                    )}
+                  </div>
+                  {nameError && (
+                    <p id="quote-name-err" role="alert" className="mt-1 text-xs text-rose-600">
+                      {nameError}
+                    </p>
+                  )}
                 </div>
+
                 <div>
-                  <label className="block text-xs font-semibold text-[#10243A] mb-1.5">
+                  <label
+                    htmlFor="quote-company"
+                    className="block text-xs font-semibold text-[#10243A] mb-1.5"
+                  >
                     Company Name
                   </label>
                   <input
+                    id="quote-company"
                     type="text"
                     value={companyName}
-                    onChange={(e) => setCompanyName(e.target.value)}
+                    aria-invalid={Boolean(companyError) || undefined}
+                    onChange={(e) => {
+                      setCompanyName(e.target.value);
+                      markTouched('companyName');
+                    }}
+                    onBlur={() => markTouched('companyName')}
                     placeholder="Company LLC"
-                    className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-md focus:ring-2 focus:ring-[#D6A83E] focus:outline-none"
+                    className={`w-full px-3 py-2.5 text-sm border rounded-md focus:ring-2 focus:outline-none ${
+                      companyError
+                        ? 'border-rose-500 focus:ring-rose-200'
+                        : 'border-slate-300 focus:ring-[#D6A83E]'
+                    }`}
                   />
+                  {companyError && (
+                    <p role="alert" className="mt-1 text-xs text-rose-600">
+                      {companyError}
+                    </p>
+                  )}
                 </div>
+
                 <div>
-                  <label className="block text-xs font-semibold text-[#10243A] mb-1.5">
+                  <label
+                    htmlFor="quote-email"
+                    className="block text-xs font-semibold text-[#10243A] mb-1.5"
+                  >
                     Email Address *
                   </label>
-                  <input
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="logistics@company.ae"
-                    className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-md focus:ring-2 focus:ring-[#D6A83E] focus:outline-none"
-                  />
+                  <div className="relative">
+                    <input
+                      id="quote-email"
+                      type="email"
+                      required
+                      value={email}
+                      aria-invalid={Boolean(emailError) || undefined}
+                      aria-describedby={emailError ? 'quote-email-err' : undefined}
+                      onChange={(e) => {
+                        setEmail(e.target.value);
+                        markTouched('email');
+                      }}
+                      onBlur={() => markTouched('email')}
+                      placeholder="logistics@company.ae"
+                      className={`w-full px-3 py-2.5 pr-9 text-sm border rounded-md focus:ring-2 focus:outline-none ${
+                        emailError
+                          ? 'border-rose-500 focus:ring-rose-200'
+                          : isFieldValid('email', email)
+                          ? 'border-emerald-500 focus:ring-[#D6A83E]'
+                          : 'border-slate-300 focus:ring-[#D6A83E]'
+                      }`}
+                    />
+                    {isFieldValid('email', email) && (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 absolute right-3 top-3 pointer-events-none" />
+                    )}
+                  </div>
+                  {emailError && (
+                    <p id="quote-email-err" role="alert" className="mt-1 text-xs text-rose-600">
+                      {emailError}
+                    </p>
+                  )}
                 </div>
+
                 <div>
-                  <label className="block text-xs font-semibold text-[#10243A] mb-1.5">
+                  <label
+                    htmlFor="quote-phone"
+                    className="block text-xs font-semibold text-[#10243A] mb-1.5"
+                  >
                     Phone / WhatsApp Number *
                   </label>
-                  <input
-                    type="tel"
-                    required
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="+971 50 ..."
-                    className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-md focus:ring-2 focus:ring-[#D6A83E] focus:outline-none"
-                  />
+                  <div className="relative">
+                    <input
+                      id="quote-phone"
+                      type="tel"
+                      required
+                      value={phone}
+                      aria-invalid={Boolean(phoneError) || undefined}
+                      aria-describedby={phoneError ? 'quote-phone-err' : undefined}
+                      onChange={(e) => {
+                        setPhone(e.target.value);
+                        markTouched('phone');
+                      }}
+                      onBlur={() => markTouched('phone')}
+                      placeholder="+971 50 123 4567"
+                      className={`w-full px-3 py-2.5 pr-9 text-sm border rounded-md focus:ring-2 focus:outline-none ${
+                        phoneError
+                          ? 'border-rose-500 focus:ring-rose-200'
+                          : isFieldValid('phone', phone)
+                          ? 'border-emerald-500 focus:ring-[#D6A83E]'
+                          : 'border-slate-300 focus:ring-[#D6A83E]'
+                      }`}
+                    />
+                    {isFieldValid('phone', phone) && (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 absolute right-3 top-3 pointer-events-none" />
+                    )}
+                  </div>
+                  {phoneError && (
+                    <p id="quote-phone-err" role="alert" className="mt-1 text-xs text-rose-600">
+                      {phoneError}
+                    </p>
+                  )}
                 </div>
+
                 <div>
-                  <label className="block text-xs font-semibold text-[#10243A] mb-1.5">
+                  <label
+                    htmlFor="quote-service"
+                    className="block text-xs font-semibold text-[#10243A] mb-1.5"
+                  >
                     Service Required *
                   </label>
                   <select
+                    id="quote-service"
                     value={serviceType}
                     onChange={(e) => setServiceType(e.target.value)}
                     className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-md bg-white focus:ring-2 focus:ring-[#D6A83E] focus:outline-none"
@@ -193,13 +437,20 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
                     ))}
                   </select>
                 </div>
+
                 <div>
-                  <label className="block text-xs font-semibold text-[#10243A] mb-1.5">
+                  <label
+                    htmlFor="quote-size"
+                    className="block text-xs font-semibold text-[#10243A] mb-1.5"
+                  >
                     Container / Equipment Size *
                   </label>
                   <select
+                    id="quote-size"
                     value={containerSize}
-                    onChange={(e) => setContainerSize(e.target.value)}
+                    onChange={(e) =>
+                      handleContainerSizeChange(e.target.value as '20ft' | '40ft' | 'Flatbed')
+                    }
                     className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-md bg-white focus:ring-2 focus:ring-[#D6A83E] focus:outline-none"
                   >
                     <option value="20ft">20ft Container</option>
@@ -209,20 +460,192 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
                 </div>
               </div>
 
-              <MapsRoutePicker value={route} onChange={setRoute} />
+              {/* Container Dimensions with Real-Time Format Validation & Presets */}
+              <div className="rounded-lg border border-slate-200 bg-[#F2F5F8] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    htmlFor="quote-dimensions"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#10243A]"
+                  >
+                    <Ruler className="w-3.5 h-3.5 text-[#D6A83E]" />
+                    <span>Container / Cargo Dimensions (L × W × H) *</span>
+                  </label>
+
+                  {validation.dimensionsMeta.valid && validation.dimensionsMeta.volumeM3 !== null ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                      <CheckCircle2 className="w-3 h-3" />
+                      <span>
+                        {validation.dimensionsMeta.lengthM}m × {validation.dimensionsMeta.widthM}m ×{' '}
+                        {validation.dimensionsMeta.heightM}m · {validation.dimensionsMeta.volumeM3} m³
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="text-[11px] font-medium text-slate-500">
+                      Format: L × W × H m (or ft)
+                    </span>
+                  )}
+                </div>
+
+                <div className="relative">
+                  <input
+                    id="quote-dimensions"
+                    type="text"
+                    required
+                    value={containerDimensions}
+                    aria-invalid={Boolean(dimsError) || undefined}
+                    aria-describedby="quote-dimensions-help"
+                    onChange={(e) => {
+                      setContainerDimensions(e.target.value);
+                      setDimensionsCustomized(true);
+                      markTouched('containerDimensions');
+                    }}
+                    onBlur={() => {
+                      markTouched('containerDimensions');
+                      if (validation.dimensionsMeta.valid) {
+                        setContainerDimensions(validation.dimensionsMeta.normalized);
+                      }
+                    }}
+                    placeholder="e.g. 12.19 × 2.44 × 2.59 m"
+                    className={`w-full px-3 py-2.5 pr-9 text-sm bg-white border rounded-md font-mono focus:ring-2 focus:outline-none ${
+                      dimsError
+                        ? 'border-rose-500 focus:ring-rose-200'
+                        : validation.dimensionsMeta.valid
+                        ? 'border-emerald-500 focus:ring-[#D6A83E]'
+                        : 'border-slate-300 focus:ring-[#D6A83E]'
+                    }`}
+                  />
+                  {validation.dimensionsMeta.valid && !dimsError && (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 absolute right-3 top-3 pointer-events-none" />
+                  )}
+                </div>
+
+                {dimsError ? (
+                  <p
+                    id="quote-dimensions-help"
+                    role="alert"
+                    className="text-xs text-rose-600 flex items-start gap-1.5"
+                  >
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>{dimsError}</span>
+                  </p>
+                ) : (
+                  <p id="quote-dimensions-help" className="text-[11px] text-slate-600">
+                    Standard ISO container presets or enter custom cargo envelope in meters (`m`) or
+                    feet (`ft`).
+                  </p>
+                )}
+
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {CONTAINER_DIMENSION_PRESETS.map((preset) => {
+                    const isActive =
+                      containerSize === preset.size &&
+                      validation.dimensionsMeta.normalized === preset.dimensions;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => handleApplyPreset(preset.size, preset.dimensions)}
+                        className={`px-2.5 py-1 rounded text-[11px] font-medium border transition-colors cursor-pointer ${
+                          isActive
+                            ? 'bg-[#10243A] text-[#D6A83E] border-[#10243A]'
+                            : 'bg-white text-[#10243A] border-slate-300 hover:border-[#D6A83E]'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Pickup & Delivery Addresses with Real-Time Validation */}
+              <div className="space-y-2">
+                <MapsRoutePicker
+                  value={route}
+                  onChange={handleRouteChange}
+                  pickupError={pickupError}
+                  deliveryError={deliveryError}
+                  pickupValid={validation.pickupMeta.valid}
+                  deliveryValid={validation.deliveryMeta.valid}
+                  onPickupBlur={() => markTouched('pickupLocation')}
+                  onDeliveryBlur={() => markTouched('deliveryLocation')}
+                />
+                <p className="text-[11px] text-slate-500">
+                  Both pickup and delivery addresses must include an industrial area, port, or
+                  street plus the Emirate or city name (and cannot be identical).
+                </p>
+              </div>
 
               <div>
-                <label className="block text-xs font-semibold text-[#10243A] mb-1.5">
-                  Cargo Weight, Volume & Schedule Notes *
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label
+                    htmlFor="quote-message"
+                    className="block text-xs font-semibold text-[#10243A]"
+                  >
+                    Cargo Weight, Volume & Schedule Notes *
+                  </label>
+                  <span className="text-[11px] text-slate-400 tabular-nums">
+                    {message.trim().length}/1800
+                  </span>
+                </div>
                 <textarea
+                  id="quote-message"
                   required
                   rows={4}
                   value={message}
-                  onChange={(e) => setMessage(e.target.value)}
+                  aria-invalid={Boolean(messageError) || undefined}
+                  aria-describedby={messageError ? 'quote-message-err' : undefined}
+                  onChange={(e) => {
+                    setMessage(e.target.value);
+                    markTouched('message');
+                  }}
+                  onBlur={() => markTouched('message')}
                   placeholder="Describe cargo weight, number of trips, port/gate requirements, and target dates..."
-                  className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-md focus:ring-2 focus:ring-[#D6A83E] focus:outline-none"
+                  className={`w-full px-3 py-2.5 text-sm border rounded-md focus:ring-2 focus:outline-none ${
+                    messageError
+                      ? 'border-rose-500 focus:ring-rose-200'
+                      : isFieldValid('message', message)
+                      ? 'border-emerald-500 focus:ring-[#D6A83E]'
+                      : 'border-slate-300 focus:ring-[#D6A83E]'
+                  }`}
                 />
+                {messageError && (
+                  <p id="quote-message-err" role="alert" className="mt-1 text-xs text-rose-600">
+                    {messageError}
+                  </p>
+                )}
+              </div>
+
+              {/* Pre-Submission Format Verification Summary */}
+              <div className="rounded-lg border border-slate-200 bg-[#F2F5F8] px-4 py-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
+                <span className="font-semibold text-[#10243A]">Validation Check:</span>
+                {[
+                  { label: 'Dimensions', ok: validation.dimensionsMeta.valid },
+                  { label: 'Pickup Address', ok: validation.pickupMeta.valid },
+                  { label: 'Delivery Address', ok: validation.deliveryMeta.valid },
+                  {
+                    label: 'Contact & Notes',
+                    ok:
+                      !validation.errors.name &&
+                      !validation.errors.email &&
+                      !validation.errors.phone &&
+                      !validation.errors.message,
+                  },
+                ].map((item) => (
+                  <span
+                    key={item.label}
+                    className={`inline-flex items-center gap-1.5 font-medium ${
+                      item.ok ? 'text-emerald-700' : 'text-slate-500'
+                    }`}
+                  >
+                    {item.ok ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <span className="w-2 h-2 rounded-full bg-slate-400" />
+                    )}
+                    <span>{item.label}</span>
+                  </span>
+                ))}
               </div>
 
               <TurnstileWidget onToken={setCfTurnstileToken} />
@@ -235,8 +658,9 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
                 <Send className="w-4 h-4" />
                 {submitting ? 'Submitting Request...' : 'Submit Quote Request'}
               </button>
-            </form>
-          )}
+              </form>
+            )}
+          </AnimatePresence>
         </div>
       </section>
     </div>

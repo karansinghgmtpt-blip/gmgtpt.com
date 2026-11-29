@@ -136,6 +136,10 @@ import {
   renderSeoMetaBlock,
   resolveSeoForPath,
 } from './src/lib/seoMeta.ts';
+import {
+  validateAddressField,
+  validateContainerDimensions,
+} from './src/lib/quoteValidation.ts';
 
 const PORT = 3000;
 const UPLOAD_ROOT = path.resolve(process.cwd(), 'uploads');
@@ -994,15 +998,44 @@ async function startServer() {
       const email = cleanString(req.body.email, 160).toLowerCase();
       const phone = cleanString(req.body.phone, 40);
       const serviceType = cleanString(req.body.serviceType, 120);
-      const pickupLocation = cleanString(req.body.pickupLocation, 250);
-      const deliveryLocation = cleanString(req.body.deliveryLocation, 250);
-      const containerSize = cleanString(req.body.containerSize, 40);
+      let pickupLocation = cleanString(req.body.pickupLocation, 250);
+      let deliveryLocation = cleanString(req.body.deliveryLocation, 250);
+      let containerSize = cleanString(req.body.containerSize, 80);
+      const rawDimensions = cleanString(req.body.containerDimensions, 80);
       const message = cleanString(req.body.message, 2000);
 
       if (!name || !isValidEmail(email) || !phone || !message) {
         return res.status(400).json({
           error: 'Please provide your name, valid email, phone number, and details.',
         });
+      }
+
+      if (enquiryType === 'Quote Request') {
+        const pickupCheck = validateAddressField(pickupLocation, 'pickup', deliveryLocation);
+        if (!pickupCheck.valid) {
+          return res.status(400).json({ error: pickupCheck.error });
+        }
+        const deliveryCheck = validateAddressField(deliveryLocation, 'delivery', pickupLocation);
+        if (!deliveryCheck.valid) {
+          return res.status(400).json({ error: deliveryCheck.error });
+        }
+        pickupLocation = pickupCheck.normalized;
+        deliveryLocation = deliveryCheck.normalized;
+
+        if (rawDimensions) {
+          const baseSize = containerSize.startsWith('20ft')
+            ? '20ft'
+            : containerSize.toLowerCase().includes('flatbed')
+            ? 'Flatbed'
+            : '40ft';
+          const dimsCheck = validateContainerDimensions(rawDimensions, baseSize);
+          if (!dimsCheck.valid) {
+            return res.status(400).json({ error: dimsCheck.error });
+          }
+          if (!containerSize.includes(dimsCheck.normalized)) {
+            containerSize = `${baseSize} (${dimsCheck.normalized})`.slice(0, 80);
+          }
+        }
       }
 
       const [created] = await db

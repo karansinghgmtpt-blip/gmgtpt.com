@@ -4,6 +4,7 @@ import { Canvas, useFrame } from '@react-three/fiber';
 import { Environment, Lightformer, OrbitControls } from '@react-three/drei';
 import { Layers } from 'lucide-react';
 import { SERVICES_MAP_PINS, type ServiceMapPin } from '../../config/servicesConfig';
+import { ServicesMap2DFallback } from './Services2DFallback';
 
 export interface Services3DMapStripProps {
   selectedPinId: string | null;
@@ -60,63 +61,6 @@ function createLandShape(pts: Array<[number, number]>): THREE.ExtrudeGeometry {
   geo.rotateX(Math.PI / 2);
   geo.computeVertexNormals();
   return geo;
-}
-
-export function ServicesMap2DFallback({
-  selectedPinId,
-  onSelectPin,
-  isRtl = false,
-}: Services3DMapStripProps) {
-  return (
-    <div className="rounded-xl border border-white/15 bg-[#07111E] text-white p-5 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs font-semibold uppercase tracking-wider text-[#D6A83E]">
-          {isRtl
-            ? 'خريطة الموانئ والمسارات التفاعلية (2D)'
-            : 'UAE & Northern Oman Port Corridor Map (2D)'}
-        </p>
-        {selectedPinId && (
-          <button
-            type="button"
-            onClick={() => onSelectPin(null)}
-            className="text-xs text-[#F3D48B] underline cursor-pointer"
-          >
-            {isRtl ? 'إظهار الكل' : 'Clear Filter'}
-          </button>
-        )}
-      </div>
-
-      <svg viewBox="0 0 600 170" className="w-full h-36" aria-hidden="true">
-        <path
-          d="M 70 110 Q 170 65 230 80 T 340 48 T 450 85 T 535 120"
-          fill="none"
-          stroke="#D6A83E"
-          strokeWidth="2.5"
-          strokeDasharray="6 4"
-        />
-      </svg>
-
-      <div className="flex flex-wrap gap-2">
-        {SERVICES_MAP_PINS.map((pin) => {
-          const active = selectedPinId === pin.id;
-          return (
-            <button
-              key={pin.id}
-              type="button"
-              onClick={() => onSelectPin(active ? null : pin)}
-              className={`min-h-[38px] px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
-                active
-                  ? 'bg-[#D6A83E] text-[#07111E]'
-                  : 'bg-[#10243A] text-slate-200 border border-white/15'
-              }`}
-            >
-              {isRtl ? pin.labelAr : pin.labelEn}
-            </button>
-          );
-        })}
-      </div>
-    </div>
-  );
 }
 
 function MapStripScene({

@@ -10,6 +10,7 @@ import {
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { ChevronDown, ChevronUp, DoorOpen, Layers } from 'lucide-react';
 import type { ServiceSceneMode } from '../../config/servicesConfig';
+import { Services2DFallback } from './Services2DFallback';
 
 export interface Services3DShowcaseProps {
   sceneMode: ServiceSceneMode;
@@ -70,120 +71,6 @@ function createCorrugatedTex(maxAnisotropy: number): THREE.CanvasTexture {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = Math.min(8, Math.max(1, maxAnisotropy));
   return tex;
-}
-
-/** Accessible 2D SVG Fallback (when WebGL disabled or mobile/2D switch active) */
-export function Services2DFallback({
-  sceneMode,
-  onChangeSceneMode,
-  containerSize,
-  onChangeContainerSize,
-  isRtl = false,
-}: Services3DShowcaseProps) {
-  const [doorsOpen, setDoorsOpen] = useState(false);
-  const is40 = containerSize === '40ft';
-
-  const modeLabels: Record<ServiceSceneMode, { en: string; ar: string }> = {
-    port: { en: 'Port Crane Loading', ar: 'التحميل في الميناء' },
-    highway: { en: 'Inter-Emirate Highway', ar: 'الطريق السريع بين الإمارات' },
-    border: { en: 'UAE–Oman Border Gate', ar: 'المنفذ الحدودي لعُمان' },
-    warehouse: { en: 'Warehouse Drop-Off', ar: 'التسليم في المستودع' },
-  };
-
-  return (
-    <div className="w-full rounded-xl border border-white/15 bg-[#07111E] text-white p-5 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <p className="text-[11px] font-semibold uppercase tracking-wider text-[#D6A83E]">
-            {isRtl ? 'استعراض العمليات اللوجستية (2D)' : 'Container Operations View (2D)'}
-          </p>
-          <p className="text-xs text-slate-300 mt-0.5">
-            {isRtl ? modeLabels[sceneMode].ar : modeLabels[sceneMode].en}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(['20ft', '40ft'] as const).map((sz) => (
-            <button
-              key={sz}
-              type="button"
-              onClick={() => onChangeContainerSize(sz)}
-              className={`min-h-[38px] px-3 py-1 rounded-md text-xs font-semibold cursor-pointer ${
-                containerSize === sz
-                  ? 'bg-[#D6A83E] text-[#07111E]'
-                  : 'bg-[#10243A] text-white'
-              }`}
-            >
-              {sz.toUpperCase()}
-            </button>
-          ))}
-          <button
-            type="button"
-            onClick={() => setDoorsOpen((d) => !d)}
-            className="min-h-[38px] px-3 py-1 rounded-md text-xs font-semibold bg-[#10243A] border border-white/15 cursor-pointer"
-          >
-            {doorsOpen ? (isRtl ? 'إغلاق الأبواب' : 'Close Doors') : isRtl ? 'فتح الأبواب' : 'Open Doors'}
-          </button>
-        </div>
-      </div>
-
-      <svg
-        viewBox="0 0 640 200"
-        className={`w-full h-44 ${isRtl ? '-scale-x-100' : ''}`}
-        role="img"
-        aria-label={isRtl ? 'رسم تفاعلي لشاحنة حاويات' : 'Container trucking operations illustration'}
-      >
-        <line x1="20" y1="168" x2="620" y2="168" stroke="#1E3A5F" strokeWidth="3" />
-        {sceneMode === 'port' && (
-          <path d="M 140 168 L 140 26 L 460 26" fill="none" stroke="#D6A83E" strokeWidth="4" />
-        )}
-        {sceneMode === 'border' && (
-          <g>
-            <rect x="64" y="42" width="16" height="126" fill="#334155" />
-            <line x1="80" y1="74" x2="178" y2="38" stroke="#D6A83E" strokeWidth="5" />
-          </g>
-        )}
-        {sceneMode === 'warehouse' && (
-          <rect x="495" y="48" width="95" height="120" fill="#10243A" stroke="#D6A83E" strokeWidth="2" />
-        )}
-
-        <path d="M 88 148 L 88 86 Q 88 70 108 66 L 156 66 L 156 148 Z" fill="#E2E8F0" />
-        <rect x="96" y="76" width="38" height="24" rx="3" fill="#10243A" />
-        <rect x="162" y="138" width={is40 ? 310 : 190} height="10" rx="2" fill="#334155" />
-        <rect
-          x="166"
-          y="58"
-          width={is40 ? 302 : 182}
-          height="78"
-          rx="3"
-          fill="#14304E"
-          stroke="#D6A83E"
-          strokeWidth="2.5"
-        />
-        <text x="184" y="102" fill="#F3D48B" fontSize="14" fontWeight="700">
-          GMG {containerSize.toUpperCase()} {doorsOpen ? '· DOORS OPEN' : ''}
-        </text>
-        <circle cx="114" cy="156" r="13" fill="#0F172A" stroke="#94A3B8" strokeWidth="2.5" />
-        <circle cx="150" cy="156" r="13" fill="#0F172A" stroke="#94A3B8" strokeWidth="2.5" />
-        <circle cx={is40 ? 430 : 318} cy="156" r="13" fill="#0F172A" stroke="#94A3B8" strokeWidth="2.5" />
-      </svg>
-
-      <div className="flex flex-wrap gap-1.5">
-        {(['port', 'highway', 'border', 'warehouse'] as const).map((m) => (
-          <button
-            key={m}
-            type="button"
-            onClick={() => onChangeSceneMode(m)}
-            className={`min-h-[36px] px-3 py-1 rounded text-xs font-semibold cursor-pointer ${
-              sceneMode === m ? 'bg-[#D6A83E] text-[#07111E]' : 'bg-[#10243A] text-slate-200'
-            }`}
-          >
-            {isRtl ? modeLabels[m].ar : modeLabels[m].en}
-          </button>
-        ))}
-      </div>
-    </div>
-  );
 }
 
 /* ============================================================================

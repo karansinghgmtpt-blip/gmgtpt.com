@@ -9,7 +9,7 @@ import {
   useMapsLibrary,
 } from '@vis.gl/react-google-maps';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { ArrowLeftRight, MapPin, Navigation } from 'lucide-react';
+import { AlertCircle, ArrowLeftRight, CheckCircle2, MapPin, Navigation } from 'lucide-react';
 import {
   BOOKING_TIMING,
   EASE_OUT,
@@ -124,6 +124,9 @@ function AnimatedLocationInput({
   required = true,
   isRtl = false,
   swapKey,
+  error = null,
+  isValid = false,
+  onBlurField,
   onChangeText,
   onSelectPreset,
   extraSuggestions = [],
@@ -135,6 +138,9 @@ function AnimatedLocationInput({
   required?: boolean;
   isRtl?: boolean;
   swapKey: number;
+  error?: string | null;
+  isValid?: boolean;
+  onBlurField?: () => void;
   onChangeText: (val: string) => void;
   onSelectPreset: (hub: (typeof UAE_HUBS)[number]) => void;
   extraSuggestions?: google.maps.places.AutocompleteSuggestion[];
@@ -155,6 +161,9 @@ function AnimatedLocationInput({
     document.addEventListener('mousedown', onDocDown);
     return () => document.removeEventListener('mousedown', onDocDown);
   }, []);
+
+  const hasError = Boolean(error);
+  const showValid = !hasError && isValid && Boolean(value.trim());
 
   const filteredHubs = useMemo(() => {
     const q = value.trim().toLowerCase();
@@ -190,14 +199,24 @@ function AnimatedLocationInput({
         }
         transition={{ duration: 0.2, ease: EASE_OUT }}
         className={`relative rounded-md border bg-white transition-shadow duration-200 ${
-          focused
+          hasError
+            ? 'border-rose-500 shadow-[0_6px_18px_-10px_rgba(244,63,94,0.45),0_0_0_3px_rgba(244,63,94,0.14)]'
+            : focused
             ? 'border-[#D6A83E] shadow-[0_8px_22px_-10px_rgba(214,168,62,0.55),0_0_0_3px_rgba(214,168,62,0.16)]'
+            : showValid
+            ? 'border-emerald-500'
             : 'border-slate-300'
         }`}
       >
         <MapPin
           className={`w-4 h-4 absolute top-4 pointer-events-none transition-colors ${
-            focused ? 'text-[#D6A83E]' : 'text-slate-400'
+            hasError
+              ? 'text-rose-500'
+              : focused
+              ? 'text-[#D6A83E]'
+              : showValid
+              ? 'text-emerald-600'
+              : 'text-slate-400'
           } ${isRtl ? 'right-3' : 'left-3'}`}
         />
 
@@ -214,7 +233,11 @@ function AnimatedLocationInput({
           }
           transition={{ duration: 0.18, ease: EASE_OUT }}
           className={`pointer-events-none absolute font-semibold leading-none ${
-            floated ? 'text-[#10243A]' : 'text-slate-500'
+            hasError
+              ? 'text-rose-700'
+              : floated
+              ? 'text-[#10243A]'
+              : 'text-slate-500'
           } ${isRtl ? 'right-9' : 'left-9'}`}
         >
           {label}
@@ -227,10 +250,15 @@ function AnimatedLocationInput({
             type="text"
             required={required}
             value={value}
+            aria-invalid={hasError || undefined}
             placeholder={focused ? placeholder : ''}
             onFocus={() => {
               setFocused(true);
               setOpen(true);
+            }}
+            onBlur={() => {
+              setFocused(false);
+              onBlurField?.();
             }}
             onChange={(e) => {
               onChangeText(e.target.value);
@@ -241,11 +269,31 @@ function AnimatedLocationInput({
             exit={{ opacity: 0.45 }}
             transition={{ duration: 0.18 }}
             className={`w-full min-h-[50px] pt-5 pb-1.5 text-sm text-[#10243A] bg-transparent focus:outline-none ${
-              isRtl ? 'pr-9 pl-3' : 'pl-9 pr-3'
+              isRtl ? 'pr-9 pl-9' : 'pl-9 pr-9'
             }`}
           />
         </AnimatePresence>
+
+        {(hasError || showValid) && (
+          <span
+            aria-hidden="true"
+            className={`pointer-events-none absolute top-4 ${isRtl ? 'left-3' : 'right-3'}`}
+          >
+            {hasError ? (
+              <AlertCircle className="w-4 h-4 text-rose-500" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+            )}
+          </span>
+        )}
       </motion.div>
+
+      {hasError && (
+        <p role="alert" className="mt-1.5 text-xs text-rose-600 flex items-start gap-1.5">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+          <span>{error}</span>
+        </p>
+      )}
 
       {/* Suggestions Dropdown (Scale + Fade + Staggered Area Names) */}
       <AnimatePresence>
@@ -309,6 +357,9 @@ function GooglePlacesLocationWrapper({
   placeholder,
   isRtl,
   swapKey,
+  error = null,
+  isValid = false,
+  onBlurField,
   onSelect,
 }: {
   label: string;
@@ -316,6 +367,9 @@ function GooglePlacesLocationWrapper({
   placeholder: string;
   isRtl: boolean;
   swapKey: number;
+  error?: string | null;
+  isValid?: boolean;
+  onBlurField?: () => void;
   onSelect: (text: string, lat: number | null, lng: number | null) => void;
 }) {
   const { suggestions, resetSession } = useAutocompleteSuggestions(value);
@@ -335,6 +389,7 @@ function GooglePlacesLocationWrapper({
       const lng = place.location ? place.location.lng() : null;
       resetSession();
       onSelect(text, lat, lng);
+      onBlurField?.();
     } catch (err) {
       console.error('Place fetchFields error:', err);
     }
@@ -347,10 +402,14 @@ function GooglePlacesLocationWrapper({
       placeholder={placeholder}
       isRtl={isRtl}
       swapKey={swapKey}
+      error={error}
+      isValid={isValid}
+      onBlurField={onBlurField}
       onChangeText={(txt) => onSelect(txt, null, null)}
       onSelectPreset={(hub) => {
         resetSession();
         onSelect(hub.label, hub.lat, hub.lng);
+        onBlurField?.();
       }}
       extraSuggestions={suggestions}
       onSelectExtra={(s) => void handlePickGoogle(s)}
@@ -454,6 +513,12 @@ export function MapsRoutePicker({
   onChange,
   isRtl = false,
   labels,
+  pickupError = null,
+  deliveryError = null,
+  pickupValid = false,
+  deliveryValid = false,
+  onPickupBlur,
+  onDeliveryBlur,
 }: {
   value: RouteSelection;
   onChange: React.Dispatch<React.SetStateAction<RouteSelection>> | ((next: RouteSelection) => void);
@@ -463,6 +528,12 @@ export function MapsRoutePicker({
     delivery?: string;
     swap?: string;
   };
+  pickupError?: string | null;
+  deliveryError?: string | null;
+  pickupValid?: boolean;
+  deliveryValid?: boolean;
+  onPickupBlur?: () => void;
+  onDeliveryBlur?: () => void;
 }) {
   const reduced = Boolean(useReducedMotion());
   const valueRef = useRef(value);
@@ -596,8 +667,14 @@ export function MapsRoutePicker({
             placeholder="e.g. Jebel Ali Port Gate 7, Dubai"
             isRtl={isRtl}
             swapKey={swapCount}
+            error={pickupError}
+            isValid={pickupValid}
+            onBlurField={onPickupBlur}
             onChangeText={(txt) => handlePickup(txt, null, null)}
-            onSelectPreset={(hub) => handlePickup(hub.label, hub.lat, hub.lng)}
+            onSelectPreset={(hub) => {
+              handlePickup(hub.label, hub.lat, hub.lng);
+              onPickupBlur?.();
+            }}
           />
 
           {swapButton}
@@ -608,8 +685,14 @@ export function MapsRoutePicker({
             placeholder="e.g. KIZAD Industrial Zone, Abu Dhabi"
             isRtl={isRtl}
             swapKey={swapCount}
+            error={deliveryError}
+            isValid={deliveryValid}
+            onBlurField={onDeliveryBlur}
             onChangeText={(txt) => handleDelivery(txt, null, null)}
-            onSelectPreset={(hub) => handleDelivery(hub.label, hub.lat, hub.lng)}
+            onSelectPreset={(hub) => {
+              handleDelivery(hub.label, hub.lat, hub.lng);
+              onDeliveryBlur?.();
+            }}
           />
         </div>
 
@@ -636,6 +719,9 @@ export function MapsRoutePicker({
             placeholder="Search port, terminal, or warehouse..."
             isRtl={isRtl}
             swapKey={swapCount}
+            error={pickupError}
+            isValid={pickupValid}
+            onBlurField={onPickupBlur}
             onSelect={handlePickup}
           />
 
@@ -647,6 +733,9 @@ export function MapsRoutePicker({
             placeholder="Search delivery destination in UAE..."
             isRtl={isRtl}
             swapKey={swapCount}
+            error={deliveryError}
+            isValid={deliveryValid}
+            onBlurField={onDeliveryBlur}
             onSelect={handleDelivery}
           />
         </div>

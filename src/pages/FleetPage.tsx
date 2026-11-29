@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useInView, useReducedMotion } from 'framer-motion';
 import {
   ArrowLeft,
@@ -38,13 +38,15 @@ import {
   FleetTrackingMiniMap,
   HeroRoadTruckLoop,
 } from '../components/fleet/FleetSvgVisuals';
+import { FleetTruck2DFallback } from '../components/fleet/FleetTruck2DFallback';
+import type { FleetCameraView } from '../components/fleet/FleetTruck3D';
 import {
-  FleetTruck2DFallback,
-  type FleetCameraView,
-} from '../components/fleet/FleetTruck3D';
+  Lazy3DSceneWrapper,
+  createLazy3DComponent,
+} from '../components/Lazy3DSceneWrapper';
 
-const FleetTruck3D = lazy(() =>
-  import('../components/fleet/FleetTruck3D').then((m) => ({ default: m.FleetTruck3D }))
+const FleetTruck3D = createLazy3DComponent(() =>
+  import('../components/fleet/FleetTruck3D').then((m) => m.FleetTruck3D)
 );
 
 export function FleetPage({ onNavigate }: { onNavigate: (path: string) => void }) {
@@ -279,7 +281,7 @@ export function FleetPage({ onNavigate }: { onNavigate: (path: string) => void }
               )}
             </div>
 
-            <Suspense
+            <Lazy3DSceneWrapper
               fallback={
                 <FleetTruck2DFallback
                   selectedSize={selectedSize}
@@ -287,6 +289,7 @@ export function FleetPage({ onNavigate }: { onNavigate: (path: string) => void }
                   exploded={exploded}
                   onToggleExploded={setExploded}
                   isRtl={isRtl}
+                  loading3DHint
                 />
               }
             >
@@ -300,7 +303,7 @@ export function FleetPage({ onNavigate }: { onNavigate: (path: string) => void }
                 highlightedPart={highlightedPart}
                 isRtl={isRtl}
               />
-            </Suspense>
+            </Lazy3DSceneWrapper>
           </div>
         </div>
 

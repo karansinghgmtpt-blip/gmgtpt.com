@@ -1,0 +1,489 @@
+export type ContainerEquipmentSize = '20ft' | '40ft' | 'Flatbed';
+
+export interface DimensionPreset {
+  id: string;
+  label: string;
+  size: ContainerEquipmentSize;
+  dimensions: string;
+}
+
+export const CONTAINER_DIMENSION_PRESETS: DimensionPreset[] = [
+  {
+    id: '20ft-std',
+    label: '20ft Standard ISO (6.06 × 2.44 × 2.59 m)',
+    size: '20ft',
+    dimensions: '6.06 × 2.44 × 2.59 m',
+  },
+  {
+    id: '40ft-std',
+    label: '40ft Standard ISO (12.19 × 2.44 × 2.59 m)',
+    size: '40ft',
+    dimensions: '12.19 × 2.44 × 2.59 m',
+  },
+  {
+    id: '40ft-hc',
+    label: '40ft High Cube (12.19 × 2.44 × 2.89 m)',
+    size: '40ft',
+    dimensions: '12.19 × 2.44 × 2.89 m',
+  },
+  {
+    id: 'flatbed-std',
+    label: 'Flatbed / Open Cargo (13.60 × 2.50 × 2.80 m)',
+    size: 'Flatbed',
+    dimensions: '13.60 × 2.50 × 2.80 m',
+  },
+];
+
+export function defaultDimensionsForSize(size: string): string {
+  if (size === '20ft') return '6.06 × 2.44 × 2.59 m';
+  if (size === 'Flatbed') return '13.60 × 2.50 × 2.80 m';
+  return '12.19 × 2.44 × 2.59 m';
+}
+
+export interface DimensionValidationResult {
+  valid: boolean;
+  error: string | null;
+  normalized: string;
+  lengthM: number | null;
+  widthM: number | null;
+  heightM: number | null;
+  volumeM3: number | null;
+  unit: 'm' | 'ft';
+}
+
+const DIMENSION_PATTERN =
+  /^\s*(\d+(?:\.\d{1,2})?)\s*(?:m|ft)?\s*[x×*]\s*(\d+(?:\.\d{1,2})?)\s*(?:m|ft)?\s*[x×*]\s*(\d+(?:\.\d{1,2})?)\s*(m|ft)?\s*$/i;
+
+export function validateContainerDimensions(
+  raw: string,
+  containerSize: string
+): DimensionValidationResult {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return {
+      valid: false,
+      error: 'Container dimensions are required in L × W × H format (e.g., 12.19 × 2.44 × 2.59 m).',
+      normalized: '',
+      lengthM: null,
+      widthM: null,
+      heightM: null,
+      volumeM3: null,
+      unit: 'm',
+    };
+  }
+
+  const match = trimmed.match(DIMENSION_PATTERN);
+  if (!match) {
+    return {
+      valid: false,
+      error:
+        'Use L × W × H format with numbers and unit (e.g., 12.19 × 2.44 × 2.59 m or 40 × 8 × 8.5 ft).',
+      normalized: trimmed,
+      lengthM: null,
+      widthM: null,
+      heightM: null,
+      volumeM3: null,
+      unit: 'm',
+    };
+  }
+
+  const rawL = Number(match[1]);
+  const rawW = Number(match[2]);
+  const rawH = Number(match[3]);
+  const unit = (match[4]?.toLowerCase() === 'ft' ? 'ft' : 'm') as 'm' | 'ft';
+
+  if (
+    !Number.isFinite(rawL) ||
+    !Number.isFinite(rawW) ||
+    !Number.isFinite(rawH) ||
+    rawL <= 0 ||
+    rawW <= 0 ||
+    rawH <= 0
+  ) {
+    return {
+      valid: false,
+      error: 'Length, width, and height must all be greater than zero.',
+      normalized: trimmed,
+      lengthM: null,
+      widthM: null,
+      heightM: null,
+      volumeM3: null,
+      unit,
+    };
+  }
+
+  const factor = unit === 'ft' ? 0.3048 : 1;
+  const lengthM = Number((rawL * factor).toFixed(2));
+  const widthM = Number((rawW * factor).toFixed(2));
+  const heightM = Number((rawH * factor).toFixed(2));
+
+  if (lengthM < 1.0 || lengthM > 16.5) {
+    return {
+      valid: false,
+      error:
+        unit === 'ft'
+          ? 'Length must be between 3.3 ft and 54.1 ft for UAE road transport.'
+          : 'Length must be between 1.00 m and 16.50 m for UAE road transport.',
+      normalized: trimmed,
+      lengthM,
+      widthM,
+      heightM,
+      volumeM3: null,
+      unit,
+    };
+  }
+
+  if (containerSize === '20ft' && lengthM > 6.5) {
+    return {
+      valid: false,
+      error:
+        'Length exceeds 20ft container limit (6.06 m). Switch equipment to 40ft or Flatbed.',
+      normalized: trimmed,
+      lengthM,
+      widthM,
+      heightM,
+      volumeM3: null,
+      unit,
+    };
+  }
+
+  if (containerSize === '40ft' && lengthM > 12.5) {
+    return {
+      valid: false,
+      error:
+        'Length exceeds 40ft container limit (12.19 m). Switch equipment to Flatbed / Open Cargo.',
+      normalized: trimmed,
+      lengthM,
+      widthM,
+      heightM,
+      volumeM3: null,
+      unit,
+    };
+  }
+
+  if (widthM < 0.8 || widthM > 3.5) {
+    return {
+      valid: false,
+      error:
+        unit === 'ft'
+          ? 'Width must be between 2.6 ft and 11.5 ft (max standard trailer width).'
+          : 'Width must be between 0.80 m and 3.50 m (max standard trailer width).',
+      normalized: trimmed,
+      lengthM,
+      widthM,
+      heightM,
+      volumeM3: null,
+      unit,
+    };
+  }
+
+  if (heightM < 0.5 || heightM > 4.3) {
+    return {
+      valid: false,
+      error:
+        unit === 'ft'
+          ? 'Height must be between 1.6 ft and 14.1 ft (UAE bridge clearance).'
+          : 'Height must be between 0.50 m and 4.30 m (UAE bridge clearance).',
+      normalized: trimmed,
+      lengthM,
+      widthM,
+      heightM,
+      volumeM3: null,
+      unit,
+    };
+  }
+
+  const fmt = (n: number) => (Number.isInteger(n) ? String(n) : String(Number(n.toFixed(2))));
+  const normalized = `${fmt(rawL)} × ${fmt(rawW)} × ${fmt(rawH)} ${unit}`;
+  const volumeM3 = Number((lengthM * widthM * heightM).toFixed(1));
+
+  return {
+    valid: true,
+    error: null,
+    normalized,
+    lengthM,
+    widthM,
+    heightM,
+    volumeM3,
+    unit,
+  };
+}
+
+export interface AddressValidationResult {
+  valid: boolean;
+  error: string | null;
+  normalized: string;
+}
+
+const KNOWN_HUB_KEYWORDS = [
+  'dubai',
+  'jebel ali',
+  'jafza',
+  'dip',
+  'al quoz',
+  'ras al khor',
+  'port rashid',
+  'deira',
+  'abu dhabi',
+  'khalifa',
+  'kizad',
+  'mussafah',
+  'musaffah',
+  'icad',
+  'al ain',
+  'sharjah',
+  'khalid port',
+  'hamriyah',
+  'sajaa',
+  'ajman',
+  'ras al khaimah',
+  'rak',
+  'al hamra',
+  'fujairah',
+  'khorfakkan',
+  'umm al quwain',
+  'uaq',
+  'uae',
+  'united arab emirates',
+  'oman',
+  'sohar',
+  'muscat',
+  'salalah',
+  'duqm',
+  'suwaiq',
+  'nizwa',
+  'buraimi',
+  'hatta',
+  'دبي',
+  'جبل علي',
+  'أبوظبي',
+  'ابوظبي',
+  'كيزاد',
+  'مصفح',
+  'العين',
+  'الشارقة',
+  'عجمان',
+  'رأس الخيمة',
+  'الفجيرة',
+  'أم القيوين',
+  'عمان',
+  'عُمان',
+  'صحار',
+  'مسقط',
+  'صلالة',
+  'الدقم',
+];
+
+function normalizeAddressForCompare(value: string): string {
+  return value.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+export function validateAddressField(
+  raw: string,
+  role: 'pickup' | 'delivery',
+  otherAddress?: string
+): AddressValidationResult {
+  const label = role === 'pickup' ? 'Pickup address' : 'Delivery address';
+  const normalized = raw.trim().replace(/\s+/g, ' ');
+
+  if (!normalized) {
+    return {
+      valid: false,
+      error: `${label} is required.`,
+      normalized: '',
+    };
+  }
+
+  if (/[<>]/.test(normalized)) {
+    return {
+      valid: false,
+      error: `${label} cannot contain < or > characters.`,
+      normalized,
+    };
+  }
+
+  if (normalized.length > 250) {
+    return {
+      valid: false,
+      error: `${label} must be 250 characters or fewer.`,
+      normalized,
+    };
+  }
+
+  if (normalized.length < 6) {
+    return {
+      valid: false,
+      error: `Enter a complete ${role} address (min 6 characters, e.g., Port / Industrial Area, Emirate).`,
+      normalized,
+    };
+  }
+
+  if (!/\p{L}/u.test(normalized)) {
+    return {
+      valid: false,
+      error: `${label} must include letters naming a port, area, street, or city.`,
+      normalized,
+    };
+  }
+
+  if (/(.)\1{4,}/i.test(normalized)) {
+    return {
+      valid: false,
+      error: `Enter a valid ${role} location name without repeated characters.`,
+      normalized,
+    };
+  }
+
+  const lower = normalized.toLowerCase();
+  const hasKnownHub = KNOWN_HUB_KEYWORDS.some((kw) => lower.includes(kw));
+  const tokens = normalized.split(/[\s,]+/).filter((t) => /\p{L}{2,}/u.test(t));
+
+  if (!hasKnownHub && tokens.length < 2) {
+    return {
+      valid: false,
+      error:
+        role === 'pickup'
+          ? 'Include area/port and Emirate or city (e.g., "Jebel Ali Port Gate 7, Dubai").'
+          : 'Include area/warehouse and Emirate or city (e.g., "KIZAD Zone A, Abu Dhabi").',
+      normalized,
+    };
+  }
+
+  if (otherAddress) {
+    const otherNorm = normalizeAddressForCompare(otherAddress);
+    if (otherNorm && otherNorm === normalizeAddressForCompare(normalized)) {
+      return {
+        valid: false,
+        error: 'Pickup and delivery addresses cannot be identical.',
+        normalized,
+      };
+    }
+  }
+
+  return {
+    valid: true,
+    error: null,
+    normalized,
+  };
+}
+
+export interface QuoteFieldErrors {
+  name: string | null;
+  companyName: string | null;
+  email: string | null;
+  phone: string | null;
+  containerDimensions: string | null;
+  pickupLocation: string | null;
+  deliveryLocation: string | null;
+  message: string | null;
+}
+
+export interface QuoteValidationInput {
+  name: string;
+  companyName: string;
+  email: string;
+  phone: string;
+  containerSize: string;
+  containerDimensions: string;
+  pickupLocation: string;
+  deliveryLocation: string;
+  message: string;
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+export function validateQuoteForm(input: QuoteValidationInput): {
+  isValid: boolean;
+  errors: QuoteFieldErrors;
+  dimensionsMeta: DimensionValidationResult;
+  pickupMeta: AddressValidationResult;
+  deliveryMeta: AddressValidationResult;
+} {
+  const cleanName = input.name.trim();
+  let nameErr: string | null = null;
+  if (!cleanName) {
+    nameErr = 'Full name is required.';
+  } else if (cleanName.length < 2 || !/\p{L}/u.test(cleanName)) {
+    nameErr = 'Enter your full name (at least 2 letters).';
+  } else if (cleanName.length > 120 || /[<>]/.test(cleanName)) {
+    nameErr = 'Full name contains invalid characters or exceeds 120 characters.';
+  }
+
+  const cleanCompany = input.companyName.trim();
+  let companyErr: string | null = null;
+  if (cleanCompany) {
+    if (cleanCompany.length < 2) {
+      companyErr = 'Company name must be at least 2 characters if provided.';
+    } else if (cleanCompany.length > 160 || /[<>]/.test(cleanCompany)) {
+      companyErr = 'Company name contains invalid characters or exceeds 160 characters.';
+    }
+  }
+
+  const cleanEmail = input.email.trim();
+  let emailErr: string | null = null;
+  if (!cleanEmail) {
+    emailErr = 'Email address is required.';
+  } else if (cleanEmail.length > 160 || !EMAIL_RE.test(cleanEmail)) {
+    emailErr = 'Enter a valid business or personal email address.';
+  }
+
+  const cleanPhone = input.phone.trim();
+  const phoneDigits = cleanPhone.replace(/\D/g, '');
+  let phoneErr: string | null = null;
+  if (!cleanPhone) {
+    phoneErr = 'Phone or WhatsApp number is required.';
+  } else if (
+    cleanPhone.length > 40 ||
+    !/^[+\d\s\-()]+$/.test(cleanPhone) ||
+    phoneDigits.length < 7 ||
+    phoneDigits.length > 15
+  ) {
+    phoneErr = 'Enter a valid UAE/GCC phone number (e.g., +971 50 123 4567).';
+  }
+
+  const dimensionsMeta = validateContainerDimensions(
+    input.containerDimensions,
+    input.containerSize
+  );
+  const pickupMeta = validateAddressField(
+    input.pickupLocation,
+    'pickup',
+    input.deliveryLocation
+  );
+  const deliveryMeta = validateAddressField(
+    input.deliveryLocation,
+    'delivery',
+    input.pickupLocation
+  );
+
+  const cleanMessage = input.message.trim();
+  let messageErr: string | null = null;
+  if (!cleanMessage) {
+    messageErr = 'Cargo weight, volume, and schedule notes are required.';
+  } else if (cleanMessage.length < 10) {
+    messageErr = 'Please enter at least 10 characters describing cargo weight or schedule.';
+  } else if (cleanMessage.length > 1800 || /[<>]/.test(cleanMessage)) {
+    messageErr = 'Notes must be under 1,800 characters with no HTML tags.';
+  }
+
+  const errors: QuoteFieldErrors = {
+    name: nameErr,
+    companyName: companyErr,
+    email: emailErr,
+    phone: phoneErr,
+    containerDimensions: dimensionsMeta.error,
+    pickupLocation: pickupMeta.error,
+    deliveryLocation: deliveryMeta.error,
+    message: messageErr,
+  };
+
+  const isValid = Object.values(errors).every((val) => val === null);
+
+  return {
+    isValid,
+    errors,
+    dimensionsMeta,
+    pickupMeta,
+    deliveryMeta,
+  };
+}

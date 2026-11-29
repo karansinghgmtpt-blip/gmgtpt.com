@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useInView, useReducedMotion } from 'framer-motion';
 import {
   ArrowLeft,
@@ -44,19 +44,21 @@ import {
   ServiceCtaButton,
   ServiceTiltCard,
 } from '../components/services/ServicesSvgVisuals';
-import { Services2DFallback } from '../components/services/Services3DShowcase';
-import { ServicesMap2DFallback } from '../components/services/Services3DMapStrip';
+import {
+  Services2DFallback,
+  ServicesMap2DFallback,
+} from '../components/services/Services2DFallback';
+import {
+  Lazy3DSceneWrapper,
+  createLazy3DComponent,
+} from '../components/Lazy3DSceneWrapper';
 
-const Services3DShowcase = lazy(() =>
-  import('../components/services/Services3DShowcase').then((m) => ({
-    default: m.Services3DShowcase,
-  }))
+const Services3DShowcase = createLazy3DComponent(() =>
+  import('../components/services/Services3DShowcase').then((m) => m.Services3DShowcase)
 );
 
-const Services3DMapStrip = lazy(() =>
-  import('../components/services/Services3DMapStrip').then((m) => ({
-    default: m.Services3DMapStrip,
-  }))
+const Services3DMapStrip = createLazy3DComponent(() =>
+  import('../components/services/Services3DMapStrip').then((m) => m.Services3DMapStrip)
 );
 
 const INDUSTRY_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
@@ -296,7 +298,7 @@ export function ServicesPage({
               </p>
             </div>
 
-            <Suspense
+            <Lazy3DSceneWrapper
               fallback={
                 <Services2DFallback
                   sceneMode={sceneMode}
@@ -304,6 +306,7 @@ export function ServicesPage({
                   containerSize={containerSize}
                   onChangeContainerSize={setContainerSize}
                   isRtl={isRtl}
+                  loading3DHint
                 />
               }
             >
@@ -314,7 +317,7 @@ export function ServicesPage({
                 onChangeContainerSize={setContainerSize}
                 isRtl={isRtl}
               />
-            </Suspense>
+            </Lazy3DSceneWrapper>
           </div>
         </div>
 
@@ -347,12 +350,13 @@ export function ServicesPage({
             )}
           </div>
 
-          <Suspense
+          <Lazy3DSceneWrapper
             fallback={
               <ServicesMap2DFallback
                 selectedPinId={selectedPin?.id || null}
                 onSelectPin={handlePinSelect}
                 isRtl={isRtl}
+                loading3DHint
               />
             }
           >
@@ -361,7 +365,7 @@ export function ServicesPage({
               onSelectPin={handlePinSelect}
               isRtl={isRtl}
             />
-          </Suspense>
+          </Lazy3DSceneWrapper>
         </div>
       </section>
 
