@@ -135,6 +135,9 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
             { label: 'Book a Truck', path: '/book' },
             { label: 'Track My Booking', path: '/track' },
             { label: 'Contact Us', path: '/contact' },
+            { label: 'Dispatch Gmail', path: '/gmail' },
+            { label: 'Google Forms', path: '/forms' },
+            { label: 'Google Docs', path: '/docs' },
             { label: user ? 'Dashboard' : 'Login', path: portalPath },
           ].map((item) => (
             <button

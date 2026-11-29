@@ -94,6 +94,21 @@ export function Footer({ onNavigate }: { onNavigate: (path: string) => void }) {
                   Admin Login
                 </button>
               </li>
+              <li>
+                <button type="button" onClick={() => onNavigate('/gmail')} className="hover:text-white cursor-pointer">
+                  Dispatch Gmail
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => onNavigate('/forms')} className="hover:text-white cursor-pointer">
+                  Google Forms Hub
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => onNavigate('/docs')} className="hover:text-white cursor-pointer">
+                  Google Docs Hub
+                </button>
+              </li>
             </ul>
           </div>
 

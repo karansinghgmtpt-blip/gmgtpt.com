@@ -1,0 +1,185 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny all access unless explicitly granted below
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------- Global Hardened Helpers ----------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isEmailVerified() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isAdmin() {
+      return isEmailVerified() && (
+        (request.auth.token.email == 'karansinghgmtpt@gmail.com') ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // ---------------- Validation Blueprints ----------------
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.role in ['user', 'admin'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFormWorkspace(data) {
+      return data.keys().hasAll(['ownerId', 'formId', 'title', 'category', 'responderUri', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'formId', 'title', 'category', 'responderUri', 'status', 'createdAt', 'updatedAt']) &&
+        data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.formId is string && data.formId.size() >= 5 && data.formId.size() <= 128 && data.formId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.category in ['Container Quote Intake', 'Driver Inspection', 'Customer Feedback', 'Customs Clearance'] &&
+        data.responderUri is string && data.responderUri.size() >= 12 && data.responderUri.size() <= 500 && data.responderUri.matches('^https://docs\\.google\\.com/forms/.*$') &&
+        data.status in ['active', 'archived'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDocWorkspace(data) {
+      return data.keys().hasAll(['ownerId', 'documentId', 'title', 'category', 'documentUrl', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'documentId', 'title', 'category', 'documentUrl', 'status', 'createdAt', 'updatedAt']) &&
+        data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.documentId is string && data.documentId.size() >= 5 && data.documentId.size() <= 128 && data.documentId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.category in ['Operations SOP', 'Rate Card & Quote', 'Customs & Waybill', 'Driver Dispatch Brief'] &&
+        data.documentUrl is string && data.documentUrl.size() >= 12 && data.documentUrl.size() <= 500 && data.documentUrl.matches('^https://docs\\.google\\.com/document/.*$') &&
+        data.status in ['active', 'archived'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // ---------------- Collections ----------------
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isOwner(adminId) && isAdmin();
+      allow list, create, update, delete: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if false;
+
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().role == 'user' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId) &&
+        isEmailVerified() &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    match /formsWorkspaces/{workspaceId} {
+      allow get: if isValidId(workspaceId) && isEmailVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isEmailVerified() && existing().ownerId == request.auth.uid;
+
+      allow create: if isValidId(workspaceId) &&
+        isEmailVerified() &&
+        isValidFormWorkspace(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().status == 'active' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(workspaceId) &&
+        isEmailVerified() &&
+        isValidFormWorkspace(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().formId == existing().formId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid &&
+            existing().status != 'archived' && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'responderUri', 'updatedAt']) ||
+              (
+                incoming().status == 'archived' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+              )
+            )
+          )
+        );
+
+      allow delete: if isValidId(workspaceId) && isEmailVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /docsWorkspaces/{workspaceId} {
+      allow get: if isValidId(workspaceId) && isEmailVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isEmailVerified() && existing().ownerId == request.auth.uid;
+
+      allow create: if isValidId(workspaceId) &&
+        isEmailVerified() &&
+        isValidDocWorkspace(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().status == 'active' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(workspaceId) &&
+        isEmailVerified() &&
+        isValidDocWorkspace(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().documentId == existing().documentId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid &&
+            existing().status != 'archived' && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'documentUrl', 'updatedAt']) ||
+              (
+                incoming().status == 'archived' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+              )
+            )
+          )
+        );
+
+      allow delete: if isValidId(workspaceId) && isEmailVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+  }
+}

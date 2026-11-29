@@ -7,6 +7,7 @@ import { InactivityWarningModal } from './components/InactivityWarningModal';
 import { MotionShell, safeStartViewTransition } from './components/MotionShell';
 import { GlassOTP } from './components/GlassOTP';
 import { resolveSeoForPath } from './lib/seoMeta';
+import { testFirestoreConnection } from './lib/firebase';
 
 import { HomePage } from './pages/HomePage';
 import { AboutPage } from './pages/AboutPage';
@@ -27,6 +28,9 @@ import {
 import { CustomerDashboard } from './pages/CustomerDashboard';
 import { DriverDashboard } from './pages/DriverDashboard';
 import { AdminDashboard } from './pages/AdminDashboard';
+import { GmailPage } from './pages/GmailPage';
+import { FormsPage } from './pages/FormsPage';
+import { DocsPage } from './pages/DocsPage';
 
 function normalizePath(raw: string): string {
   const onlyPath = (raw || '/').split('?')[0].split('#')[0].trim();
@@ -67,6 +71,10 @@ function AppRouter() {
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  useEffect(() => {
+    void testFirestoreConnection();
   }, []);
 
   useEffect(() => {
@@ -125,6 +133,12 @@ function AppRouter() {
       case '/admin/dashboard':
       case '/admin':
         return <AdminDashboard onNavigate={navigate} />;
+      case '/gmail':
+        return <GmailPage />;
+      case '/forms':
+        return <FormsPage />;
+      case '/docs':
+        return <DocsPage />;
       case '/otp-demo':
         return (
           <GlassOTP

@@ -125,6 +125,33 @@ export const ROUTE_SEO_MAP: Record<string, RouteSeoEntry> = {
       'Contact GMG Transport LLC 24/7 dispatch and warehouse delivery desk in Dubai',
     robots: 'index, follow',
   },
+  '/gmail': {
+    path: '/gmail',
+    title: 'Dispatch Gmail Workspace | GMG Transport LLC',
+    description:
+      'Connect Gmail to read customer quote enquiries, manage labels and drafts, and send container dispatch updates.',
+    imageFile: 'og-home.jpg',
+    imageAlt: 'GMG Transport LLC Dispatch Gmail Workspace',
+    robots: 'noindex, nofollow',
+  },
+  '/forms': {
+    path: '/forms',
+    title: 'Dispatch Forms & Survey Hub | GMG Transport LLC',
+    description:
+      'Build 20ft and 40ft container intake Google Forms, view live responses, and persist pinned dispatch forms in Cloud Firestore.',
+    imageFile: 'og-home.jpg',
+    imageAlt: 'GMG Transport LLC Google Forms & Firestore Workspace',
+    robots: 'noindex, nofollow',
+  },
+  '/docs': {
+    path: '/docs',
+    title: 'Operations SOPs & Rate Proposals (Google Docs) | GMG Transport LLC',
+    description:
+      'Draft 20ft and 40ft container rate proposals, manage UAE-Oman customs SOPs, and sync pinned Google Docs in Cloud Firestore.',
+    imageFile: 'og-home.jpg',
+    imageAlt: 'GMG Transport LLC Google Docs & Firestore Workspace',
+    robots: 'noindex, nofollow',
+  },
   '/login': {
     path: '/login',
     title: 'Portal Sign In | GMG Transport LLC',

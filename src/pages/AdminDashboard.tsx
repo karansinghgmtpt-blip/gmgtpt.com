@@ -48,6 +48,10 @@ import { useSite } from '../context/SiteContext';
 import { safeParseJson } from '../lib/http';
 import { downloadInvoicePdf, downloadQuotationPdf } from '../lib/pdf';
 import { SecurityCredentialsPanel } from '../components/SecurityCredentialsPanel';
+import { GmailWorkspace } from '../components/GmailWorkspace';
+import { FormsWorkspace } from '../components/FormsWorkspace';
+import { DocsWorkspace } from '../components/DocsWorkspace';
+import { FirestoreErrorBoundary } from '../components/FirestoreErrorBoundary';
 import { ForbiddenPage } from './ForbiddenPage';
 import type {
   AuditLogRecord,
@@ -77,7 +81,10 @@ type AdminModule =
   | 'reports'
   | 'content'
   | 'users'
-  | 'settings';
+  | 'settings'
+  | 'gmail'
+  | 'forms'
+  | 'docs';
 
 const MODULES: Array<{ id: AdminModule; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'overview', label: '1. Overview', icon: LayoutDashboard },
@@ -94,6 +101,9 @@ const MODULES: Array<{ id: AdminModule; label: string; icon: React.ComponentType
   { id: 'content', label: '12. Website Content', icon: BookOpen },
   { id: 'users', label: '13. User Management', icon: Shield },
   { id: 'settings', label: '14. Settings', icon: Settings },
+  { id: 'gmail', label: '15. Dispatch Gmail', icon: Mail },
+  { id: 'forms', label: '16. Google Forms', icon: FileSpreadsheet },
+  { id: 'docs', label: '17. Google Docs', icon: FileText },
 ];
 
 export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => void }) {
@@ -3100,6 +3110,30 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                         : 'Update Password'}
                   </button>
                 </form>
+              </div>
+            )}
+
+            {active === 'gmail' && (
+              <div className="space-y-4">
+                <FirestoreErrorBoundary>
+                  <GmailWorkspace embedded />
+                </FirestoreErrorBoundary>
+              </div>
+            )}
+
+            {active === 'forms' && (
+              <div className="space-y-4">
+                <FirestoreErrorBoundary>
+                  <FormsWorkspace embedded />
+                </FirestoreErrorBoundary>
+              </div>
+            )}
+
+            {active === 'docs' && (
+              <div className="space-y-4">
+                <FirestoreErrorBoundary>
+                  <DocsWorkspace embedded />
+                </FirestoreErrorBoundary>
               </div>
             )}
           </>

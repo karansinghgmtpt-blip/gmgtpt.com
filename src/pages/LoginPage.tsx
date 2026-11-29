@@ -126,7 +126,28 @@ export function LoginPage({ onNavigate }: { onNavigate: (path: string) => void }
           </div>
         </div>
 
-        <div className="text-center pt-2">
+        <div className="flex flex-wrap items-center justify-center gap-6 pt-2">
+          <button
+            type="button"
+            onClick={() => onNavigate('/gmail')}
+            className="text-xs font-semibold text-[#10243A] hover:text-[#D6A83E] underline underline-offset-4 cursor-pointer"
+          >
+            Open Dispatch Gmail Workspace (Google Sign-In)
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('/forms')}
+            className="text-xs font-semibold text-[#10243A] hover:text-[#D6A83E] underline underline-offset-4 cursor-pointer"
+          >
+            Open Google Forms &amp; Firestore Hub
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('/docs')}
+            className="text-xs font-semibold text-[#10243A] hover:text-[#D6A83E] underline underline-offset-4 cursor-pointer"
+          >
+            Open Google Docs &amp; Firestore Hub
+          </button>
           <button
             type="button"
             onClick={() => onNavigate('/otp-demo')}
