@@ -7,6 +7,7 @@ on:
     branches: [main, production]
   schedule:
     - cron: '0 3 * * 1'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -38,18 +39,26 @@ jobs:
       - run: npm run build
       - name: Dependency Vulnerability Audit
         run: npm audit --audit-level=high
-      - name: Semgrep Security Static Analysis
-        uses: semgrep/semgrep-action@v1
+      - name: Set up Python for Semgrep
+        uses: actions/setup-python@v5
         with:
-          config: >-
-            p/security-audit
-            p/owasp-top-ten
-            p/typescript
-            p/react
+          python-version: '3.12'
+      - name: Semgrep Security Static Analysis
+        run: |
+          python -m pip install --no-cache-dir --upgrade semgrep
+          semgrep scan \
+            --config p/security-audit \
+            --config p/owasp-top-ten \
+            --config p/typescript \
+            --config p/react \
+            --error \
+            --exclude dist \
+            --exclude node_modules \
+            --exclude package-lock.json
 
   dast-staging-zap:
     name: OWASP ZAP Baseline Scan (Scheduled / Manual)
-    if: github.event_name == 'schedule' && vars.STAGING_URL != ''
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.STAGING_URL != ''
     runs-on: ubuntu-latest
     steps:
       - name: Run OWASP ZAP Baseline Scan
