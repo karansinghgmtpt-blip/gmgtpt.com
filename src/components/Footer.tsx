@@ -51,6 +51,11 @@ export function Footer({ onNavigate }: { onNavigate: (path: string) => void }) {
                   Service Areas
                 </button>
               </li>
+              <li>
+                <button type="button" onClick={() => onNavigate('/flyer')} className="hover:text-white cursor-pointer">
+                  Company Flyer (A4)
+                </button>
+              </li>
             </ul>
           </div>
 

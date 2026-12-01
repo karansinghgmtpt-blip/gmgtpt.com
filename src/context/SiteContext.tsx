@@ -25,11 +25,15 @@ const DEFAULT_CONTENT: Record<string, string> = {
 
 const SiteContext = createContext<SiteContextValue | null>(null);
 
+const ENV_WHATSAPP_FALLBACK =
+  ((import.meta.env.VITE_WHATSAPP_NUMBER as string | undefined) || '').replace(/\D/g, '') ||
+  '971500000000';
+
 export function SiteProvider({ children }: { children: React.ReactNode }) {
   const [fleet, setFleet] = useState<FleetUnit[]>([]);
   const [content, setContent] = useState<Record<string, string>>(DEFAULT_CONTENT);
   const [settings, setSettings] = useState<Record<string, string>>({
-    whatsapp_number: '971500000000',
+    whatsapp_number: ENV_WHATSAPP_FALLBACK,
     vat_rate_percent: '5',
     vat_enabled: 'true',
   });
@@ -42,7 +46,11 @@ export function SiteProvider({ children }: { children: React.ReactNode }) {
       if (res.ok) {
         setFleet(data.fleet || []);
         setContent({ ...DEFAULT_CONTENT, ...(data.content || {}) });
-        setSettings((prev) => ({ ...prev, ...(data.settings || {}) }));
+        setSettings((prev) => ({
+          ...prev,
+          ...(data.settings || {}),
+          ...(data.whatsappNumber ? { whatsapp_number: String(data.whatsappNumber) } : {}),
+        }));
         setMapsApiKeyConfigured(Boolean(data.mapsApiKeyConfigured));
       }
     } catch (err) {
@@ -58,7 +66,7 @@ export function SiteProvider({ children }: { children: React.ReactNode }) {
 
   const getWhatsAppUrl = useCallback(
     (customText = 'Hello GMG TRANSPORT LLC, I would like to enquire about UAE container transportation.') => {
-      const digits = (settings.whatsapp_number || '971500000000').replace(/\D/g, '');
+      const digits = (settings.whatsapp_number || ENV_WHATSAPP_FALLBACK).replace(/\D/g, '');
       return `https://wa.me/${digits}?text=${encodeURIComponent(customText)}`;
     },
     [settings.whatsapp_number]

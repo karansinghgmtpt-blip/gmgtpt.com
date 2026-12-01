@@ -131,6 +131,7 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
             { label: 'Our Services', path: '/services' },
             { label: 'Our Fleet', path: '/fleet' },
             { label: 'Service Areas', path: '/coverage' },
+            { label: 'Company Flyer (A4)', path: '/flyer' },
             { label: 'Request a Quote', path: '/quote' },
             { label: 'Book a Truck', path: '/book' },
             { label: 'Track My Booking', path: '/track' },

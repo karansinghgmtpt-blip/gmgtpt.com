@@ -6,6 +6,7 @@ import { Footer } from './components/Footer';
 import { InactivityWarningModal } from './components/InactivityWarningModal';
 import { MotionShell, safeStartViewTransition } from './components/MotionShell';
 import { GlassOTP } from './components/GlassOTP';
+import { WhatsAppFloatingButton } from './components/WhatsAppFloatingButton';
 import { resolveSeoForPath } from './lib/seoMeta';
 import { testFirestoreConnection } from './lib/firebase';
 
@@ -31,6 +32,7 @@ import { AdminDashboard } from './pages/AdminDashboard';
 import { GmailPage } from './pages/GmailPage';
 import { FormsPage } from './pages/FormsPage';
 import { DocsPage } from './pages/DocsPage';
+import { FlyerPage } from './pages/FlyerPage';
 
 function normalizePath(raw: string): string {
   const onlyPath = (raw || '/').split('?')[0].split('#')[0].trim();
@@ -139,6 +141,8 @@ function AppRouter() {
         return <FormsPage />;
       case '/docs':
         return <DocsPage />;
+      case '/flyer':
+        return <FlyerPage onNavigate={navigate} />;
       case '/otp-demo':
         return (
           <GlassOTP
@@ -160,6 +164,7 @@ function AppRouter() {
       <Navbar currentPath={path} onNavigate={navigate} />
       <main className="flex-1">{renderPage()}</main>
       <Footer onNavigate={navigate} />
+      <WhatsAppFloatingButton />
       <InactivityWarningModal />
     </div>
   );

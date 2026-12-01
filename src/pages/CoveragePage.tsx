@@ -26,33 +26,25 @@ import {
   OMAN_REQUIRED_DOCS,
   makeCoverageReveal,
   makeCoverageStagger,
-  rtlSign,
 } from '../config/coverageAnimations';
-import {
-  ContainerSizePreviewSvg,
-  CountUpStat,
-  CoverageCtaButton,
-  HeroContainerTruckTrack,
-  OmanRouteAnimator,
-  PortCraneLoaderSvg,
-  Tilt3DCard,
-} from '../components/coverage/CoverageSvgVisuals';
-import {
-  ContainerTruck2DFallback,
-  Coverage2DFallbackMap,
-} from '../components/coverage/Coverage2DFallback';
-import {
-  Lazy3DSceneWrapper,
-  createLazy3DComponent,
-} from '../components/Lazy3DSceneWrapper';
+import { UAEHubsMap } from '../components/UAEHubsMap';
 
-// Lazy-load heavy Three.js canvases so initial bundle and mobile parsing stay fast
-const Coverage3DMap = createLazy3DComponent(() =>
-  import('../components/coverage/Coverage3DMap').then((m) => m.Coverage3DMap)
-);
-const ContainerTruck3D = createLazy3DComponent(() =>
-  import('../components/coverage/ContainerTruck3D').then((m) => m.ContainerTruck3D)
-);
+function CoverageStatCard({
+  value,
+  label,
+}: {
+  value: string;
+  label: string;
+}) {
+  return (
+    <div className="p-4 sm:p-5 space-y-1">
+      <p className="font-display font-bold text-2xl sm:text-3xl text-[#D6A83E] tabular-nums">
+        {value}
+      </p>
+      <p className="text-xs text-slate-300 font-medium">{label}</p>
+    </div>
+  );
+}
 
 export function CoveragePage({ onNavigate }: { onNavigate: (path: string) => void }) {
   const { getWhatsAppUrl } = useSite();
@@ -81,15 +73,14 @@ export function CoveragePage({ onNavigate }: { onNavigate: (path: string) => voi
   // Map & Cards interactive state
   const [activeRegionId, setActiveRegionId] = useState<string | null>('dubai');
   const [hoveredRegionId, setHoveredRegionId] = useState<string | null>(null);
-  const [cameraFocus, setCameraFocus] = useState<'all' | 'uae' | 'oman'>('all');
 
-  // Container 3D truck & cards state (20ft vs 40ft)
+  // Container cards state (20ft vs 40ft)
   const [selectedContainer, setSelectedContainer] = useState<'20ft' | '40ft'>('40ft');
 
   // FAQ accordion state
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
 
-  // Scroll refs for How It Works progress line & Oman fly-to trigger
+  // Scroll ref for How It Works progress line
   const stepsRef = useRef<HTMLDivElement | null>(null);
   const stepsInView = useInView(stepsRef, { once: true, amount: 0.35 });
 
@@ -190,81 +181,80 @@ export function CoveragePage({ onNavigate }: { onNavigate: (path: string) => voi
               transition={{ duration: reducedMotion ? 0 : 0.45, delay: 0.3, ease: COVERAGE_EASE_OUT }}
               className="flex flex-wrap items-center gap-3 pt-1"
             >
-              <CoverageCtaButton variant="gold" onClick={() => onNavigate('/quote')}>
+              <button
+                type="button"
+                onClick={() => onNavigate('/quote')}
+                className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-md bg-[#D6A83E] text-[#07111E] font-semibold text-sm hover:bg-[#e5ba54] transition-colors cursor-pointer"
+              >
                 <span>{isRtl ? 'اطلب عرض سعر حاوية' : 'Get a Container Quote'}</span>
                 <ArrowDirIcon className="w-4 h-4" />
-              </CoverageCtaButton>
+              </button>
 
-              <CoverageCtaButton variant="whatsapp" href={whatsappUrl} pulse>
+              <a
+                href={whatsappUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-md bg-emerald-700 text-white font-semibold text-sm hover:bg-emerald-600 transition-colors"
+              >
                 <MessageCircle className="w-4 h-4" />
                 <span>{isRtl ? 'راسلنا عبر واتساب' : 'WhatsApp Us'}</span>
-              </CoverageCtaButton>
+              </a>
             </motion.div>
           </div>
 
-          {/* Stats Strip (Count-up numbers once in view) */}
+          {/* Stats Strip */}
           <div className="grid grid-cols-2 lg:grid-cols-4 border border-white/15 rounded-xl bg-[#0B192B]/80 divide-y lg:divide-y-0 lg:divide-x divide-white/10">
-            <CountUpStat endValue={7} label={isRtl ? 'إمارات مغطاة' : 'Emirates'} />
-            <CountUpStat endValue={14} label={isRtl ? 'موانئ مخدومة' : 'Ports Served'} />
-            <CountUpStat endValue={24} suffix="+" label={isRtl ? 'تريلات حاويات' : 'Container Trailers'} />
-            <CountUpStat staticText="24/7" label={isRtl ? 'تشغيل ومتابعة' : 'Dispatch'} />
+            <CoverageStatCard value="7" label={isRtl ? 'إمارات مغطاة' : 'Emirates'} />
+            <CoverageStatCard value="14" label={isRtl ? 'موانئ مخدومة' : 'Ports Served'} />
+            <CoverageStatCard value="24+" label={isRtl ? 'تريلات حاويات' : 'Container Trailers'} />
+            <CoverageStatCard value="24/7" label={isRtl ? 'تشغيل ومتابعة' : 'Dispatch'} />
           </div>
         </div>
-
-        {/* Looping Container Truck Along Highway Line */}
-        <HeroContainerTruckTrack isRtl={isRtl} />
       </section>
 
       {/* =====================================================================
-          INTERACTIVE 3D COVERAGE MAP (Lazy-loaded Three.js + 2D Fallback)
+          INTERACTIVE UAE & OMAN COVERAGE NETWORK
          ===================================================================== */}
       <section className="py-12 bg-white">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div className="space-y-1">
               <p className="text-xs font-semibold uppercase tracking-wider text-[#D6A83E]">
-                {isRtl ? 'الخريطة التفاعلية ثلاثية الأبعاد' : 'Interactive 3D Network'}
+                {isRtl ? 'شبكة التغطية' : 'Regional Corridor Network'}
               </p>
               <h2 className="font-display font-bold text-2xl sm:text-3xl text-[#10243A]">
                 {isRtl
-                  ? 'استكشف موانئ وممرات الحاويات في الإمارات وعُمان'
-                  : 'Explore UAE Emirates & Cross-Border Oman Ports'}
+                  ? 'موانئ وممرات الحاويات في الإمارات وعُمان'
+                  : 'UAE Emirates & Cross-Border Oman Ports'}
               </h2>
             </div>
-            <p className="text-xs text-slate-600 max-w-md">
-              {isRtl
-                ? 'مرّر فوق بطاقات الإمارات أدناه لتحديد المنطقة على الخريطة، أو انقر على أي إمارة في الخريطة للانتقال إليها.'
-                : 'Hover any emirate card below to elevate its region on the map, or click a 3D region to jump directly to its ports.'}
-            </p>
+            <div className="flex flex-wrap gap-2">
+              {EMIRATES_COVERAGE.map((em) => {
+                const isSelected = activeRegionId === em.id;
+                return (
+                  <button
+                    key={em.id}
+                    type="button"
+                    onClick={() => handleSelectRegionFromMap(em.id)}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold border transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-[#10243A] text-[#F3D48B] border-[#10243A]'
+                        : 'bg-[#F2F5F8] text-[#10243A] border-slate-200 hover:border-[#D6A83E]'
+                    }`}
+                  >
+                    {isRtl ? em.nameAr : em.nameEn}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
-          <Lazy3DSceneWrapper
-            fallback={
-              <Coverage2DFallbackMap
-                activeRegionId={activeRegionId}
-                hoveredRegionId={hoveredRegionId}
-                isRtl={isRtl}
-                loading3DHint
-                onSelectRegion={handleSelectRegionFromMap}
-                onHoverRegion={setHoveredRegionId}
-              />
-            }
-          >
-            <Coverage3DMap
-              activeRegionId={activeRegionId}
-              hoveredRegionId={hoveredRegionId}
-              cameraFocus={cameraFocus}
-              isRtl={isRtl}
-              onSelectRegion={handleSelectRegionFromMap}
-              onHoverRegion={setHoveredRegionId}
-              onChangeCameraFocus={setCameraFocus}
-            />
-          </Lazy3DSceneWrapper>
+          <UAEHubsMap heightClass="h-[360px]" />
         </div>
       </section>
 
       {/* =====================================================================
-          SECTION 1: UAE COVERAGE (All 7 Emirates, Port Crane Animation, 3D Tilt Cards)
+          SECTION 1: UAE COVERAGE (All 7 Emirates)
          ===================================================================== */}
       <section className="py-12 bg-[#F2F5F8] border-y border-slate-200">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
@@ -290,9 +280,6 @@ export function CoveragePage({ onNavigate }: { onNavigate: (path: string) => voi
                 {isRtl ? '7 إمارات · موانئ ومناطق حرة' : '7 Emirates · Ports & Industrial Hubs'}
               </span>
             </div>
-
-            {/* Port Gantry Crane Loading Animation */}
-            <PortCraneLoaderSvg isRtl={isRtl} />
           </motion.div>
 
           {/* 7 Emirate Cards Grid */}
@@ -312,71 +299,68 @@ export function CoveragePage({ onNavigate }: { onNavigate: (path: string) => voi
                   key={emirate.id}
                   id={`emirate-${emirate.id}`}
                   variants={sectionReveal}
-                  className={idx === 6 ? 'md:col-span-2 lg:col-span-1' : ''}
+                  onMouseEnter={() => setHoveredRegionId(emirate.id)}
+                  onMouseLeave={() => setHoveredRegionId(null)}
+                  onClick={() => setActiveRegionId(emirate.id)}
+                  className={`rounded-xl border transition-colors bg-white p-6 flex flex-col justify-between gap-5 cursor-pointer ${
+                    isHighlighted ? 'border-[#D6A83E] ring-1 ring-[#D6A83E]/40' : 'border-slate-200'
+                  } ${idx === 6 ? 'md:col-span-2 lg:col-span-1' : ''}`}
                 >
-                  <Tilt3DCard
-                    highlighted={isHighlighted}
-                    onMouseEnter={() => setHoveredRegionId(emirate.id)}
-                    onMouseLeave={() => setHoveredRegionId(null)}
-                    onClick={() => setActiveRegionId(emirate.id)}
-                    className="bg-white p-6 flex flex-col justify-between gap-5"
-                  >
-                    <div className="space-y-3 relative z-20">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <MapPin className="w-4 h-4 text-[#D6A83E] shrink-0" />
-                          <h3 className="font-display font-bold text-xl text-[#10243A]">
-                            {isRtl ? emirate.nameAr : emirate.nameEn}
-                          </h3>
-                        </div>
-                        <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-                          {String(idx + 1).padStart(2, '0')}
-                        </span>
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <MapPin className="w-4 h-4 text-[#D6A83E] shrink-0" />
+                        <h3 className="font-display font-bold text-xl text-[#10243A]">
+                          {isRtl ? emirate.nameAr : emirate.nameEn}
+                        </h3>
                       </div>
-
-                      <p className="text-sm text-slate-600 leading-relaxed">
-                        {isRtl ? emirate.descriptionAr : emirate.descriptionEn}
-                      </p>
-
-                      {/* Ports & Key Areas as Animated Chips */}
-                      <div className="flex flex-wrap gap-1.5 pt-1">
-                        {areas.map((area, cIdx) => (
-                          <motion.span
-                            key={area}
-                            initial={reducedMotion ? { opacity: 1, scale: 1 } : { opacity: 0, scale: 0.85 }}
-                            whileInView={{ opacity: 1, scale: 1 }}
-                            viewport={{ once: true, amount: 0.2 }}
-                            transition={
-                              reducedMotion
-                                ? { duration: 0 }
-                                : { ...COVERAGE_SPRING, delay: Math.min(0.35, cIdx * 0.04) }
-                            }
-                            className="inline-block px-2.5 py-1 rounded-md bg-[#F2F5F8] border border-slate-200 text-xs font-medium text-[#10243A]"
-                          >
-                            {area}
-                          </motion.span>
-                        ))}
-                      </div>
+                      <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                        {String(idx + 1).padStart(2, '0')}
+                      </span>
                     </div>
 
-                    <div className="pt-3 border-t border-slate-100 relative z-20">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onNavigate('/book');
-                        }}
-                        className="min-h-[40px] inline-flex items-center gap-1.5 text-xs font-semibold text-[#10243A] hover:text-[#D6A83E] transition-colors cursor-pointer"
-                      >
-                        <span>
-                          {isRtl
-                            ? `احجز شاحنة حاويات إلى ${emirate.nameAr}`
-                            : `Book a container truck to ${emirate.nameEn}`}
-                        </span>
-                        <ArrowDirIcon className="w-3.5 h-3.5" />
-                      </button>
+                    <p className="text-sm text-slate-600 leading-relaxed">
+                      {isRtl ? emirate.descriptionAr : emirate.descriptionEn}
+                    </p>
+
+                    {/* Ports & Key Areas as Chips */}
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {areas.map((area, cIdx) => (
+                        <motion.span
+                          key={area}
+                          initial={reducedMotion ? { opacity: 1, scale: 1 } : { opacity: 0, scale: 0.85 }}
+                          whileInView={{ opacity: 1, scale: 1 }}
+                          viewport={{ once: true, amount: 0.2 }}
+                          transition={
+                            reducedMotion
+                              ? { duration: 0 }
+                              : { ...COVERAGE_SPRING, delay: Math.min(0.35, cIdx * 0.04) }
+                          }
+                          className="inline-block px-2.5 py-1 rounded-md bg-[#F2F5F8] border border-slate-200 text-xs font-medium text-[#10243A]"
+                        >
+                          {area}
+                        </motion.span>
+                      ))}
                     </div>
-                  </Tilt3DCard>
+                  </div>
+
+                  <div className="pt-3 border-t border-slate-100">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onNavigate('/book');
+                      }}
+                      className="min-h-[40px] inline-flex items-center gap-1.5 text-xs font-semibold text-[#10243A] hover:text-[#D6A83E] transition-colors cursor-pointer"
+                    >
+                      <span>
+                        {isRtl
+                          ? `احجز شاحنة حاويات إلى ${emirate.nameAr}`
+                          : `Book a container truck to ${emirate.nameEn}`}
+                      </span>
+                      <ArrowDirIcon className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </motion.div>
               );
             })}
@@ -385,7 +369,7 @@ export function CoveragePage({ onNavigate }: { onNavigate: (path: string) => voi
       </section>
 
       {/* =====================================================================
-          SECTION 2: OMAN COVERAGE (Route SVG draw, Crossings, Customs Checklist)
+          SECTION 2: OMAN COVERAGE (Crossings, Customs Checklist)
          ===================================================================== */}
       <section className="py-14 bg-[#10243A] text-white">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
@@ -394,7 +378,6 @@ export function CoveragePage({ onNavigate }: { onNavigate: (path: string) => voi
             initial="hidden"
             whileInView="visible"
             viewport={{ once: true, amount: 0.2 }}
-            onViewportEnter={() => setCameraFocus('oman')}
             className="space-y-3 max-w-3xl"
           >
             <p className="text-xs font-semibold uppercase tracking-wider text-[#D6A83E]">
@@ -411,9 +394,6 @@ export function CoveragePage({ onNavigate }: { onNavigate: (path: string) => voi
                 : 'Regular cross-border container service from the UAE to Oman, with customs paperwork support.'}
             </p>
           </motion.div>
-
-          {/* Animated SVG UAE -> Oman Corridor */}
-          <OmanRouteAnimator isRtl={isRtl} />
 
           {/* Destinations + Border Crossings + Cross-Border Documents */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -485,7 +465,7 @@ export function CoveragePage({ onNavigate }: { onNavigate: (path: string) => voi
       </section>
 
       {/* =====================================================================
-          SECTION 3: CONTAINER OPTIONS (2 Cards Only + Interactive 3D Truck)
+          SECTION 3: CONTAINER OPTIONS (20ft & 40ft Container Specs)
          ===================================================================== */}
       <section className="py-14 bg-white">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
@@ -506,43 +486,26 @@ export function CoveragePage({ onNavigate }: { onNavigate: (path: string) => voi
             </div>
             <p className="text-xs text-slate-600">
               {isRtl
-                ? 'اختر حجم الحاوية لمعاينة طول المقطورة وفتح الأبواب الخلفية ثلاثياً'
-                : 'Select 20ft or 40ft to resize the 3D container chassis and inspect specs.'}
+                ? 'اختر حجم الحاوية لمعاينة مواصفات الشاسيه والحمولة'
+                : 'Select 20ft or 40ft to compare skeletal chassis capacity and specs.'}
             </p>
           </motion.div>
-
-          {/* Interactive 3D Container Truck Model (Lazy-loaded) */}
-          <Lazy3DSceneWrapper
-            fallback={
-              <ContainerTruck2DFallback
-                selectedSize={selectedContainer}
-                onToggleSize={setSelectedContainer}
-                isRtl={isRtl}
-                loading3DHint
-              />
-            }
-          >
-            <ContainerTruck3D
-              selectedSize={selectedContainer}
-              onToggleSize={setSelectedContainer}
-              isRtl={isRtl}
-            />
-          </Lazy3DSceneWrapper>
 
           {/* Two Cards Only: 20ft Container & 40ft Container */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             {CONTAINER_OPTIONS.map((opt) => {
               const isSelected = selectedContainer === opt.id;
               return (
-                <Tilt3DCard
+                <div
                   key={opt.id}
-                  highlighted={isSelected}
                   onClick={() => setSelectedContainer(opt.id)}
-                  className={`p-6 cursor-pointer ${
-                    isSelected ? 'bg-[#F2F5F8]' : 'bg-white'
+                  className={`rounded-xl border p-6 cursor-pointer transition-colors ${
+                    isSelected
+                      ? 'bg-[#F2F5F8] border-[#D6A83E] ring-1 ring-[#D6A83E]/40'
+                      : 'bg-white border-slate-200 hover:border-slate-300'
                   }`}
                 >
-                  <div className="space-y-5 relative z-20">
+                  <div className="space-y-5">
                     <div className="flex items-start justify-between gap-3">
                       <div>
                         <h3 className="font-display font-bold text-2xl text-[#10243A]">
@@ -562,14 +525,6 @@ export function CoveragePage({ onNavigate }: { onNavigate: (path: string) => voi
                         {opt.id.toUpperCase()}
                       </span>
                     </div>
-
-                    {/* Animated Container-on-Trailer Length & Capacity Bar */}
-                    <ContainerSizePreviewSvg
-                      size={opt.id}
-                      isSelected={isSelected}
-                      fillRatio={opt.fillRatio}
-                      isRtl={isRtl}
-                    />
 
                     {/* Specs List */}
                     <dl className="divide-y divide-slate-200 border-y border-slate-200 text-xs">
@@ -592,16 +547,24 @@ export function CoveragePage({ onNavigate }: { onNavigate: (path: string) => voi
                     )}
 
                     <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                      <CoverageCtaButton
-                        variant={isSelected ? 'navy' : 'gold'}
-                        onClick={() => onNavigate('/book')}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onNavigate('/book');
+                        }}
+                        className={`min-h-[42px] inline-flex items-center gap-2 px-5 py-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'bg-[#10243A] text-white hover:bg-[#193555]'
+                            : 'bg-[#D6A83E] text-[#07111E] hover:bg-[#e5ba54]'
+                        }`}
                       >
                         <span>{isRtl ? 'احجز هذا الحجم' : 'Book this size'}</span>
                         <ArrowDirIcon className="w-4 h-4" />
-                      </CoverageCtaButton>
+                      </button>
                     </div>
                   </div>
-                </Tilt3DCard>
+                </div>
               );
             })}
           </div>
@@ -751,14 +714,23 @@ export function CoveragePage({ onNavigate }: { onNavigate: (path: string) => voi
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            <CoverageCtaButton variant="whatsapp" href={whatsappUrl} pulse>
+            <a
+              href={whatsappUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-md bg-emerald-700 text-white font-semibold text-sm hover:bg-emerald-600 transition-colors"
+            >
               <MessageCircle className="w-4 h-4" />
               <span>{isRtl ? 'تواصل عبر واتساب' : 'WhatsApp Us'}</span>
-            </CoverageCtaButton>
-            <CoverageCtaButton variant="gold" onClick={() => onNavigate('/book')}>
+            </a>
+            <button
+              type="button"
+              onClick={() => onNavigate('/book')}
+              className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-md bg-[#D6A83E] text-[#07111E] font-semibold text-sm hover:bg-[#e5ba54] transition-colors cursor-pointer"
+            >
               <span>{isRtl ? 'احجز شاحنة الآن' : 'Book a Container Truck'}</span>
               <ArrowDirIcon className="w-4 h-4" />
-            </CoverageCtaButton>
+            </button>
           </div>
         </div>
       </section>

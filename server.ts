@@ -125,7 +125,7 @@ import {
   verifySmtpConnection,
 } from './src/lib/mailer.ts';
 import {
-  AuthRequest,
+  type AuthRequest,
   extractToken,
   optionalAuth,
   requireAuth,
@@ -141,7 +141,7 @@ import {
   validateContainerDimensions,
 } from './src/lib/quoteValidation.ts';
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const UPLOAD_ROOT = path.resolve(process.cwd(), 'uploads');
 const BOOKING_UPLOAD_DIR = path.join(UPLOAD_ROOT, 'bookings');
 const POD_UPLOAD_DIR = path.join(UPLOAD_ROOT, 'pod');
@@ -565,8 +565,18 @@ async function startServer() {
   app.get('/api/site', async (_req, res) => {
     try {
       const data = await getPublicSiteData();
+      const envWhatsapp = (process.env.WHATSAPP_NUMBER || '').replace(/\D/g, '');
+      const resolvedWhatsapp =
+        envWhatsapp ||
+        (data.settings?.whatsapp_number || '').replace(/\D/g, '') ||
+        '971500000000';
       res.json({
         ...data,
+        settings: {
+          ...(data.settings || {}),
+          whatsapp_number: resolvedWhatsapp,
+        },
+        whatsappNumber: resolvedWhatsapp,
         mapsApiKeyConfigured: Boolean(
           process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY
         ),
@@ -5745,7 +5755,14 @@ async function startServer() {
 
     app.use(express.static(distPath, { index: false }));
     app.get('*', (req, res) => {
-      const template = cachedDistTemplate || fs.readFileSync(distIndexPath, 'utf-8');
+      if (!shouldServeRouteHtml(req.path)) {
+        return res.status(404).end();
+      }
+      const template =
+        cachedDistTemplate || (fs.existsSync(distIndexPath) ? fs.readFileSync(distIndexPath, 'utf-8') : '');
+      if (!template) {
+        return res.status(503).send('Production build not found. Run npm run build first.');
+      }
       const { html, seoMeta } = injectRouteSeoMeta(template, req, res.locals.cspNonce);
       res.status(200);
       res.setHeader('Content-Type', 'text/html; charset=utf-8');

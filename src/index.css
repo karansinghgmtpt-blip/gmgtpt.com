@@ -22,7 +22,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Scroll Progress & Subtle Grain */
+/* Scroll Progress */
 .gmg-scroll-progress {
   position: fixed;
   top: 0;
@@ -36,12 +36,13 @@
   pointer-events: none;
 }
 
+/* Grain texture */
 .gmg-grain-overlay {
   position: fixed;
   inset: 0;
   z-index: 45;
   pointer-events: none;
-  opacity: 0.032;
+  opacity: 0.035;
   background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 220 220' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
 }
 
@@ -82,6 +83,7 @@ body.gmg-has-cursor * {
   z-index: 80;
   opacity: 0;
   transition: opacity 180ms ease;
+  will-change: transform;
 }
 
 body.gmg-has-cursor .gmg-cursor-dot,
@@ -99,20 +101,20 @@ body.gmg-has-cursor .gmg-cursor-ring {
 }
 
 .gmg-cursor-ring {
-  width: 28px;
-  height: 28px;
-  margin-left: -14px;
-  margin-top: -14px;
+  width: 30px;
+  height: 30px;
+  margin-left: -15px;
+  margin-top: -15px;
   border-radius: 9999px;
   border: 1.5px solid rgba(214, 168, 62, 0.55);
-  transition: width 180ms ease, height 180ms ease, margin 180ms ease, border-color 180ms ease, opacity 180ms ease;
+  transition: width 180ms ease, height 180ms ease, margin 180ms ease, border-color 180ms ease;
 }
 
 body.gmg-cursor-active .gmg-cursor-ring {
-  width: 42px;
-  height: 42px;
-  margin-left: -21px;
-  margin-top: -21px;
+  width: 46px;
+  height: 46px;
+  margin-left: -23px;
+  margin-top: -23px;
   border-color: rgba(243, 212, 139, 0.9);
 }
 
@@ -357,3 +359,23 @@ body.gmg-cursor-active .gmg-cursor-ring {
     cursor: auto !important;
   }
 }
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 8mm;
+  }
+  body {
+    background: #ffffff !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  header,
+  footer,
+  .gmg-scroll-progress,
+  .gmg-grain-overlay,
+  .print\:hidden {
+    display: none !important;
+  }
+}
+

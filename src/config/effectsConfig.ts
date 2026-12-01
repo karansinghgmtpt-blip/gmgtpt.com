@@ -6,10 +6,10 @@
  *    or edit fallback strings in `src/pages/HomePage.tsx`.
  * 2. Brand Colors & Fonts: Adjust CSS variables in `src/index.css` (`@theme`)
  *    and `index.html` Google Fonts `<link>`.
- * 3. Toggle Effects On / Off: Flip any boolean flag below to disable or
- *    re-enable an effect site-wide. Note: Heavy effects (WebGL, custom cursor,
- *    3D tilt, scroll scrubbing, horizontal pin) automatically disable on
- *    touch/mobile devices and when `prefers-reduced-motion: reduce` is active.
+ * 3. Toggle Effects On / Off: Flip any boolean flag in `EFFECTS_CONFIG` below.
+ *    Heavy effects (custom cursor, 3D tilt, WebGL, horizontal scrub)
+ *    automatically disable on mobile/touch viewports and when
+ *    `prefers-reduced-motion: reduce` is enabled.
  */
 
 export const GMG_THEME_TOKENS = {
