@@ -488,20 +488,48 @@ async function startServer() {
         .split(',')[0]
         .trim()
         .toLowerCase();
-      let allowed = false;
-      try {
-        const parsedOrigin = new URL(origin);
-        const appUrl = (process.env.APP_URL || '').trim();
-        const appHost = appUrl && /^https?:\/\//i.test(appUrl) ? new URL(appUrl).host.toLowerCase() : '';
-        const originHost = parsedOrigin.host.toLowerCase();
-        if (originHost === hostHeader || (appHost && originHost === appHost)) {
-          allowed = true;
+      const appUrl = (process.env.APP_URL || '').trim();
+      let appOrigin = '';
+      let appHost = '';
+      if (appUrl && /^https?:\/\//i.test(appUrl)) {
+        try {
+          const parsedApp = new URL(appUrl);
+          appOrigin = parsedApp.origin;
+          appHost = parsedApp.host.toLowerCase();
+        } catch {
+          appOrigin = '';
+          appHost = '';
         }
-      } catch {
-        allowed = false;
       }
 
-      if (!allowed) {
+      let isSameOrigin = false;
+      let originHost = '';
+      try {
+        originHost = new URL(origin).host.toLowerCase();
+        if (hostHeader && originHost === hostHeader) {
+          isSameOrigin = true;
+        }
+      } catch {
+        originHost = '';
+        isSameOrigin = false;
+      }
+
+      let matchedCors = true;
+      if (originHost === 'gmgtransport.ae') {
+        res.setHeader('Access-Control-Allow-Origin', 'https://gmgtransport.ae');
+      } else if (originHost === 'www.gmgtransport.ae') {
+        res.setHeader('Access-Control-Allow-Origin', 'https://www.gmgtransport.ae');
+      } else if (originHost === 'localhost:3000') {
+        res.setHeader('Access-Control-Allow-Origin', 'http://localhost:3000');
+      } else if (originHost === '127.0.0.1:3000') {
+        res.setHeader('Access-Control-Allow-Origin', 'http://127.0.0.1:3000');
+      } else if (appOrigin && appHost && originHost === appHost) {
+        res.setHeader('Access-Control-Allow-Origin', appOrigin);
+      } else {
+        matchedCors = false;
+      }
+
+      if (!isSameOrigin && !matchedCors) {
         void recordSecurityEvent({
           severity: 'medium',
           category: 'UNAUTHORIZED_ACCESS',
@@ -514,14 +542,15 @@ async function startServer() {
         return res.status(403).json({ error: 'Forbidden: Cross-origin request denied.' });
       }
 
-      res.setHeader('Access-Control-Allow-Origin', origin);
-      res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Credentials', 'true');
-      res.setHeader(
-        'Access-Control-Allow-Headers',
-        'Content-Type, Authorization, X-Requested-With, X-Turnstile-Token'
-      );
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      if (matchedCors) {
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
+        res.setHeader(
+          'Access-Control-Allow-Headers',
+          'Content-Type, Authorization, X-Requested-With, X-Turnstile-Token'
+        );
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      }
     }
 
     if (req.method === 'OPTIONS') {

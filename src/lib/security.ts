@@ -819,8 +819,11 @@ export function decryptBackupPayload(envelope: EncryptedBackupEnvelope): {
     const key = getBackupEncryptionKey();
     const iv = Buffer.from(envelope.ivBase64, 'base64');
     const authTag = Buffer.from(envelope.authTagBase64, 'base64');
+    if (iv.length !== 12 || authTag.length !== 16) {
+      return { valid: false, error: 'Invalid AES-256-GCM IV or authentication tag length.' };
+    }
     const ciphertext = Buffer.from(envelope.ciphertextBase64, 'base64');
-    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
     decipher.setAuthTag(authTag);
     const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
     if (sha256Hex(decrypted) !== envelope.integritySha256) {
@@ -916,8 +919,11 @@ export function decryptSecretValue(stored: string | null | undefined): string | 
   try {
     const iv = Buffer.from(parts[1], 'base64url');
     const authTag = Buffer.from(parts[2], 'base64url');
+    if (iv.length !== 12 || authTag.length !== 16) return null;
     const ciphertext = Buffer.from(parts[3], 'base64url');
-    const decipher = crypto.createDecipheriv('aes-256-gcm', getFieldEncryptionKey(), iv);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', getFieldEncryptionKey(), iv, {
+      authTagLength: 16,
+    });
     decipher.setAuthTag(authTag);
     return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
   } catch {
