@@ -28,10 +28,40 @@ import {
   type TruckOptionSpec,
 } from '../components/BookingMotionParts';
 
+const BOOKING_DRAFT_KEY = 'gmg_booking_draft_v1';
+
+interface BookingDraft {
+  customerName?: string;
+  companyName?: string;
+  email?: string;
+  phone?: string;
+  containerSize?: string;
+  truckType?: string;
+  loadingDate?: string;
+  timeSlot?: string;
+  weightTons?: number;
+  helpers?: number;
+  cargoType?: string;
+  additionalInstructions?: string;
+  route?: RouteSelection;
+}
+
+function readBookingDraft(): BookingDraft | null {
+  try {
+    const raw = window.sessionStorage.getItem(BOOKING_DRAFT_KEY);
+    return raw ? (JSON.parse(raw) as BookingDraft) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function BookTruckPage() {
   const { user, apiFetch } = useAuth();
   const { getWhatsAppUrl } = useSite();
   const reducedMotion = Boolean(useReducedMotion());
+  const [initialDraft] = useState<BookingDraft | null>(() =>
+    typeof window !== 'undefined' ? readBookingDraft() : null
+  );
 
   // Responsive check to trim travel distances on mobile phones
   const [isCompact, setIsCompact] = useState(() =>
@@ -47,36 +77,91 @@ export function BookTruckPage() {
   const [lang, setLang] = useState<'en' | 'ar'>('en');
   const isRtl = lang === 'ar';
 
-  const [customerName, setCustomerName] = useState(user?.name || '');
-  const [companyName, setCompanyName] = useState(user?.companyName || '');
-  const [email, setEmail] = useState(user?.email || '');
-  const [phone, setPhone] = useState(user?.phone || '');
-  const [containerSize, setContainerSize] = useState('40ft');
-  const [truckType, setTruckType] = useState('40ft Container Truck');
-  const [loadingDate, setLoadingDate] = useState('');
-  const [timeSlot, setTimeSlot] = useState(TIME_SLOTS[1]);
-  const [weightTons, setWeightTons] = useState(18);
-  const [helpers, setHelpers] = useState(0);
-  const [cargoType, setCargoType] = useState<string>(CARGO_TYPES[0].id);
-  const [additionalInstructions, setAdditionalInstructions] = useState('');
+  const [customerName, setCustomerName] = useState(
+    () => initialDraft?.customerName || user?.name || ''
+  );
+  const [companyName, setCompanyName] = useState(
+    () => initialDraft?.companyName || user?.companyName || ''
+  );
+  const [email, setEmail] = useState(() => initialDraft?.email || user?.email || '');
+  const [phone, setPhone] = useState(() => initialDraft?.phone || user?.phone || '');
+  const [containerSize, setContainerSize] = useState(
+    () => initialDraft?.containerSize || '40ft'
+  );
+  const [truckType, setTruckType] = useState(
+    () => initialDraft?.truckType || '40ft Container Truck'
+  );
+  const [loadingDate, setLoadingDate] = useState(() => initialDraft?.loadingDate || '');
+  const [timeSlot, setTimeSlot] = useState(() => initialDraft?.timeSlot || TIME_SLOTS[1]);
+  const [weightTons, setWeightTons] = useState(() => initialDraft?.weightTons ?? 18);
+  const [helpers, setHelpers] = useState(() => initialDraft?.helpers ?? 0);
+  const [cargoType, setCargoType] = useState<string>(
+    () => initialDraft?.cargoType || CARGO_TYPES[0].id
+  );
+  const [additionalInstructions, setAdditionalInstructions] = useState(
+    () => initialDraft?.additionalInstructions || ''
+  );
   const [documentFile, setDocumentFile] = useState<File | null>(null);
-  const [route, setRoute] = useState<RouteSelection>({
-    pickupLocation: '',
-    pickupLat: null,
-    pickupLng: null,
-    deliveryLocation: '',
-    deliveryLat: null,
-    deliveryLng: null,
-    estimatedDistanceKm: null,
-    estimatedDurationMin: null,
-    routeSource: 'manual',
-  });
+  const [route, setRoute] = useState<RouteSelection>(
+    () =>
+      initialDraft?.route || {
+        pickupLocation: '',
+        pickupLat: null,
+        pickupLng: null,
+        deliveryLocation: '',
+        deliveryLat: null,
+        deliveryLng: null,
+        estimatedDistanceKm: null,
+        estimatedDurationMin: null,
+        routeSource: 'manual',
+      }
+  );
 
   const [submitting, setSubmitting] = useState(false);
   const [justSubmitted, setJustSubmitted] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmedRef, setConfirmedRef] = useState<string | null>(null);
   const [cfTurnstileToken, setCfTurnstileToken] = useState('');
+
+  // Persist booking form draft so a proxy session refresh never loses user input
+  useEffect(() => {
+    if (confirmedRef) return;
+    try {
+      const draft: BookingDraft = {
+        customerName,
+        companyName,
+        email,
+        phone,
+        containerSize,
+        truckType,
+        loadingDate,
+        timeSlot,
+        weightTons,
+        helpers,
+        cargoType,
+        additionalInstructions,
+        route,
+      };
+      window.sessionStorage.setItem(BOOKING_DRAFT_KEY, JSON.stringify(draft));
+    } catch {
+      // Ignore storage quota / restriction errors
+    }
+  }, [
+    additionalInstructions,
+    cargoType,
+    companyName,
+    confirmedRef,
+    containerSize,
+    customerName,
+    email,
+    helpers,
+    loadingDate,
+    phone,
+    route,
+    timeSlot,
+    truckType,
+    weightTons,
+  ]);
 
   const selectedTruckSpec = useMemo(
     () =>
@@ -165,6 +250,11 @@ export function BookTruckPage() {
       if (!res.ok) throw new Error(data.error || 'Booking submission failed.');
 
       setJustSubmitted(true);
+      try {
+        window.sessionStorage.removeItem(BOOKING_DRAFT_KEY);
+      } catch {
+        // Ignore storage cleanup error
+      }
       window.setTimeout(() => {
         setConfirmedRef(data.booking.bookingRef);
         setJustSubmitted(false);
@@ -285,9 +375,19 @@ export function BookTruckPage() {
                   {error && (
                     <div
                       role="alert"
-                      className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-md"
+                      className="p-3.5 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-md flex flex-wrap items-center justify-between gap-3"
                     >
-                      {error}
+                      <span>{error}</span>
+                      {(error.toLowerCase().includes('session') ||
+                        error.toLowerCase().includes('proxy')) && (
+                        <button
+                          type="button"
+                          onClick={() => window.location.reload()}
+                          className="px-3 py-1.5 rounded bg-rose-700 hover:bg-rose-800 text-white font-semibold cursor-pointer whitespace-nowrap"
+                        >
+                          {isRtl ? 'تحديث الجلسة' : 'Refresh Page (Draft Saved)'}
+                        </button>
+                      )}
                     </div>
                   )}
 

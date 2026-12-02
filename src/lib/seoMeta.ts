@@ -47,12 +47,12 @@ export const ROUTE_SEO_MAP: Record<string, RouteSeoEntry> = {
   '/': DEFAULT_HOME_SEO,
   '/about': {
     path: '/about',
-    title: 'About GMG Transport LLC | UAE Container & Freight Specialists',
+    title: 'About Us | GMG Transport LLC',
     description:
-      'Established in 2022 in Dubai, GMG Transport LLC delivers disciplined 20ft & 40ft container haulage, port clearance transport, and commercial fleet operations across all 7 Emirates.',
+      'Established in 2022, GMG Transport LLC delivers safe, licensed passenger transport in the UAE with 12 professional drivers and a modern fleet.',
     imageFile: 'og-about.jpg',
     imageAlt:
-      'GMG Transport LLC warehouse logistics and container staging operations in Dubai',
+      'GMG Transport LLC executive passenger transport fleet and professional drivers in the UAE',
     robots: 'index, follow',
   },
   '/services': {
@@ -123,6 +123,60 @@ export const ROUTE_SEO_MAP: Record<string, RouteSeoEntry> = {
     imageFile: 'og-contact.jpg',
     imageAlt:
       'Contact GMG Transport LLC 24/7 dispatch and warehouse delivery desk in Dubai',
+    robots: 'index, follow',
+  },
+  '/flyer': {
+    path: '/flyer',
+    title: 'Company Flyer (A4) | GMG Transport LLC',
+    description:
+      'Bilingual English & Arabic A4 company profile flyer for GMG Transport LLC passenger, freight, customs clearance, and fleet services in Sharjah & UAE.',
+    imageFile: 'og-home.jpg',
+    imageAlt: 'GMG Transport LLC official bilingual A4 flyer',
+    robots: 'index, follow',
+  },
+  '/sitemap': {
+    path: '/sitemap',
+    title: 'Site Map | GMG Transport LLC',
+    description:
+      'Complete HTML site map for GMG Transport LLC covering passenger transport services, fleet, drivers, booking, support, FAQ, and UAE legal policies.',
+    imageFile: 'og-home.jpg',
+    imageAlt: 'GMG Transport LLC HTML Site Map and website directory',
+    robots: 'index, follow',
+  },
+  '/faq': {
+    path: '/faq',
+    title: 'Frequently Asked Questions | GMG Transport LLC',
+    description:
+      'Answers to common questions about UAE airport transfers, city & corporate rides, container haulage, pricing, and cancellations at GMG Transport LLC.',
+    imageFile: 'og-services.jpg',
+    imageAlt: 'GMG Transport LLC UAE Transport FAQ',
+    robots: 'index, follow',
+  },
+  '/privacy-policy': {
+    path: '/privacy-policy',
+    title: 'Privacy Policy | GMG Transport LLC',
+    description:
+      'Read how GMG Transport LLC collects, uses, and protects booking, passenger, and contact information in the United Arab Emirates.',
+    imageFile: 'og-home.jpg',
+    imageAlt: 'GMG Transport LLC Privacy Policy',
+    robots: 'index, follow',
+  },
+  '/terms': {
+    path: '/terms',
+    title: 'Terms & Conditions | GMG Transport LLC',
+    description:
+      'Review booking terms, passenger and transport guidelines, pricing, and UAE service conditions for GMG Transport LLC.',
+    imageFile: 'og-home.jpg',
+    imageAlt: 'GMG Transport LLC Terms and Conditions',
+    robots: 'index, follow',
+  },
+  '/cancellation-policy': {
+    path: '/cancellation-policy',
+    title: 'Cancellation Policy | GMG Transport LLC',
+    description:
+      'Clear cancellation windows, rescheduling terms, and refund guidelines for GMG Transport LLC bookings in the UAE.',
+    imageFile: 'og-home.jpg',
+    imageAlt: 'GMG Transport LLC Cancellation Policy',
     robots: 'index, follow',
   },
   '/gmail': {
@@ -358,6 +412,36 @@ export function renderSeoMetaBlock(meta: ResolvedSeoMeta): string {
     `    <meta name="twitter:description" content="${description}" />`,
     `    <meta name="twitter:image" content="${image}" />`,
     `    <meta name="twitter:image:alt" content="${imageAlt}" />`,
+    ...(meta.path === '/about'
+      ? [
+          `    <script type="application/ld+json">${JSON.stringify({
+            '@context': 'https://schema.org',
+            '@type': 'LocalBusiness',
+            name: 'GMG TRANSPORT LLC',
+            slogan: 'Moving You Safely, Every Time.',
+            foundingDate: '2022',
+            url,
+            telephone: '+971502728715',
+            email: 'gmgtpt@gmail.com',
+            description: meta.description,
+            address: {
+              '@type': 'PostalAddress',
+              streetAddress: 'Sharjah Industrial Area 12',
+              addressLocality: 'Sharjah',
+              addressCountry: 'AE',
+            },
+            areaServed: [
+              'Dubai',
+              'Sharjah',
+              'Abu Dhabi',
+              'Ajman',
+              'Umm Al Quwain',
+              'Ras Al Khaimah',
+              'Fujairah',
+            ].map((place) => ({ '@type': 'Place', name: place })),
+          })}</script>`,
+        ]
+      : []),
     ...(meta.path === '/coverage'
       ? [
           `    <script type="application/ld+json">${JSON.stringify({
@@ -511,5 +595,54 @@ export function renderSeoMetaBlock(meta: ResolvedSeoMeta): string {
           ])}</script>`,
         ]
       : []),
+  ].join('\n');
+}
+
+export interface XmlSitemapEntry {
+  path: string;
+  changefreq: 'daily' | 'weekly' | 'monthly' | 'yearly';
+  priority: string;
+  lastmod?: string;
+}
+
+export const XML_SITEMAP_ENTRIES: XmlSitemapEntry[] = [
+  { path: '/', changefreq: 'weekly', priority: '1.0' },
+  { path: '/about', changefreq: 'monthly', priority: '0.9' },
+  { path: '/services', changefreq: 'weekly', priority: '0.9' },
+  { path: '/fleet', changefreq: 'weekly', priority: '0.8' },
+  { path: '/coverage', changefreq: 'monthly', priority: '0.8' },
+  { path: '/book', changefreq: 'weekly', priority: '0.9' },
+  { path: '/quote', changefreq: 'monthly', priority: '0.9' },
+  { path: '/track', changefreq: 'weekly', priority: '0.8' },
+  { path: '/contact', changefreq: 'monthly', priority: '0.8' },
+  { path: '/faq', changefreq: 'monthly', priority: '0.7' },
+  { path: '/flyer', changefreq: 'monthly', priority: '0.6' },
+  { path: '/privacy-policy', changefreq: 'yearly', priority: '0.4' },
+  { path: '/terms', changefreq: 'yearly', priority: '0.4' },
+  { path: '/cancellation-policy', changefreq: 'yearly', priority: '0.4' },
+  { path: '/sitemap', changefreq: 'monthly', priority: '0.5' },
+];
+
+export function buildSitemapXml(baseUrl?: string, lastmod = '2026-12-01'): string {
+  const origin = normalizeBaseUrl(baseUrl);
+  const urlNodes = XML_SITEMAP_ENTRIES.map((entry) => {
+    const loc = entry.path === '/' ? `${origin}/` : `${origin}${entry.path}`;
+    const mod = entry.lastmod || lastmod;
+    return [
+      '  <url>',
+      `    <loc>${escapeHtmlAttr(loc)}</loc>`,
+      `    <lastmod>${mod}</lastmod>`,
+      `    <changefreq>${entry.changefreq}</changefreq>`,
+      `    <priority>${entry.priority}</priority>`,
+      '  </url>',
+    ].join('\n');
+  }).join('\n');
+
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+    urlNodes,
+    '</urlset>',
+    '',
   ].join('\n');
 }

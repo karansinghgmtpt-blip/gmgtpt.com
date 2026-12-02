@@ -33,6 +33,8 @@ import { GmailPage } from './pages/GmailPage';
 import { FormsPage } from './pages/FormsPage';
 import { DocsPage } from './pages/DocsPage';
 import { FlyerPage } from './pages/FlyerPage';
+import { SiteMapPage } from './pages/SiteMapPage';
+import { LegalAndFaqPage } from './pages/LegalAndFaqPage';
 
 function normalizePath(raw: string): string {
   const onlyPath = (raw || '/').split('?')[0].split('#')[0].trim();
@@ -56,24 +58,52 @@ function AppRouter() {
   const [path, setPath] = useState<string>(() => normalizePath(window.location.pathname));
   const [selectedServiceQuote, setSelectedServiceQuote] = useState<string>('');
 
-  const navigate = useCallback((nextPath: string) => {
-    const cleanTarget = normalizePath(nextPath);
-    safeStartViewTransition(() => {
-      if (window.location.pathname !== nextPath) {
-        window.history.pushState({}, '', nextPath);
-      }
-      setPath(cleanTarget);
-      window.scrollTo({ top: 0, behavior: 'auto' });
-    });
+  const scrollToHashOrTop = useCallback((hash?: string) => {
+    const cleanHash = (hash || '').replace(/^#/, '').trim();
+    if (cleanHash) {
+      window.setTimeout(() => {
+        const el = document.getElementById(cleanHash);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        } else {
+          window.scrollTo({ top: 0, behavior: 'auto' });
+        }
+      }, 60);
+      return;
+    }
+    window.scrollTo({ top: 0, behavior: 'auto' });
   }, []);
+
+  const navigate = useCallback(
+    (nextPath: string) => {
+      const cleanTarget = normalizePath(nextPath);
+      const hashIndex = nextPath.indexOf('#');
+      const targetHash = hashIndex >= 0 ? nextPath.slice(hashIndex + 1) : '';
+      safeStartViewTransition(() => {
+        if (`${window.location.pathname}${window.location.hash}` !== nextPath) {
+          window.history.pushState({}, '', nextPath);
+        }
+        setPath(cleanTarget);
+        scrollToHashOrTop(targetHash);
+      });
+    },
+    [scrollToHashOrTop]
+  );
+
+  useEffect(() => {
+    if (window.location.hash) {
+      scrollToHashOrTop(window.location.hash);
+    }
+  }, [scrollToHashOrTop]);
 
   useEffect(() => {
     const onPopState = () => {
       setPath(normalizePath(window.location.pathname));
+      scrollToHashOrTop(window.location.hash);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [scrollToHashOrTop]);
 
   useEffect(() => {
     void testFirestoreConnection();
@@ -82,6 +112,10 @@ function AppRouter() {
   useEffect(() => {
     const meta = resolveSeoForPath(path, window.location.origin);
     document.title = meta.title;
+    const descEl = document.querySelector('meta[name="description"]');
+    if (descEl) descEl.setAttribute('content', meta.description);
+    const canonicalEl = document.querySelector('link[rel="canonical"]');
+    if (canonicalEl) canonicalEl.setAttribute('href', meta.canonicalUrl);
   }, [path]);
 
   const handleSelectServiceQuote = useCallback(
@@ -143,6 +177,16 @@ function AppRouter() {
         return <DocsPage />;
       case '/flyer':
         return <FlyerPage onNavigate={navigate} />;
+      case '/sitemap':
+        return <SiteMapPage onNavigate={navigate} />;
+      case '/faq':
+        return <LegalAndFaqPage section="faq" onNavigate={navigate} />;
+      case '/privacy-policy':
+        return <LegalAndFaqPage section="privacy" onNavigate={navigate} />;
+      case '/terms':
+        return <LegalAndFaqPage section="terms" onNavigate={navigate} />;
+      case '/cancellation-policy':
+        return <LegalAndFaqPage section="cancellation" onNavigate={navigate} />;
       case '/otp-demo':
         return (
           <GlassOTP

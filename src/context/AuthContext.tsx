@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../lib/firebase';
-import { safeParseJson } from '../lib/http';
+import { isProxyHtmlResponse, refreshProxySessionIfNeeded, safeParseJson } from '../lib/http';
 import type { AuthUser, UserRole } from '../types';
 
 export const PORTAL_INACTIVITY_TIMEOUT_MS = 15 * 60 * 1000; // 15 minutes
@@ -303,8 +303,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         headers.set('Authorization', `Bearer ${activeToken}`);
       }
       let res = await fetch(input, { ...init, credentials: 'include', headers });
-      if (res.status === 502 || res.status === 503 || res.status === 504) {
-        await new Promise((resolve) => window.setTimeout(resolve, 900));
+      if (isProxyHtmlResponse(res)) {
+        if (res.status === 502 || res.status === 503 || res.status === 504) {
+          await new Promise((resolve) => window.setTimeout(resolve, 900));
+        } else {
+          await refreshProxySessionIfNeeded();
+        }
         res = await fetch(input, { ...init, credentials: 'include', headers });
       }
       if (res.status === 401 && userRef.current) {

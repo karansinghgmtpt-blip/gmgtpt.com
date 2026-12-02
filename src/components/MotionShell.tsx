@@ -118,20 +118,31 @@ export function MotionShell({
     }
 
     preloaderPlayed = true;
+    let dismissed = false;
+    let fadeTimer: number | undefined;
+    const finishPreloader = () => {
+      if (dismissed) return;
+      dismissed = true;
+      setProgressNum(100);
+      setPreloaderExiting(true);
+      fadeTimer = window.setTimeout(() => setShowPreloader(false), 500);
+    };
+
     const obj = { val: 0 };
     const tween = gsap.to(obj, {
       val: 100,
       duration: 0.72,
       ease: 'power3.out',
       onUpdate: () => setProgressNum(Math.round(obj.val)),
-      onComplete: () => {
-        setPreloaderExiting(true);
-        window.setTimeout(() => setShowPreloader(false), 620);
-      },
+      onComplete: finishPreloader,
     });
+
+    const failsafeTimer = window.setTimeout(finishPreloader, 1100);
 
     return () => {
       tween.kill();
+      window.clearTimeout(failsafeTimer);
+      if (fadeTimer !== undefined) window.clearTimeout(fadeTimer);
     };
   }, [showPreloader]);
 

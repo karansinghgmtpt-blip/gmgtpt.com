@@ -10,6 +10,82 @@ export function isHtmlPayload(res: Response, text: string): boolean {
   );
 }
 
+export function isProxyHtmlResponse(res: Response): boolean {
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  if (res.status === 502 || res.status === 503 || res.status === 504) {
+    return true;
+  }
+  return ct.includes('text/html') && (res.redirected || res.status === 401 || res.status === 403);
+}
+
+let pendingProxyRefresh: Promise<boolean> | null = null;
+
+export async function refreshProxySessionIfNeeded(): Promise<boolean> {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return false;
+  }
+  if (pendingProxyRefresh) {
+    return pendingProxyRefresh;
+  }
+
+  pendingProxyRefresh = (async () => {
+    try {
+      const probe = await fetch('/api/health', {
+        credentials: 'include',
+        cache: 'no-store',
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+      });
+      const probeCt = (probe.headers.get('content-type') || '').toLowerCase();
+      if (probe.ok && !probe.redirected && probeCt.includes('application/json')) {
+        return true;
+      }
+
+      // If the preview hosting proxy redirected to /__cookie_check.html or auth bridge,
+      // load /api/health inside a hidden same-origin iframe so cookie checks can run silently.
+      await new Promise<void>((resolve) => {
+        const iframe = document.createElement('iframe');
+        iframe.style.display = 'none';
+        iframe.setAttribute('aria-hidden', 'true');
+        iframe.src = `/api/health?__proxy_refresh=${Date.now()}`;
+
+        let settled = false;
+        const cleanup = () => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
+          try {
+            iframe.remove();
+          } catch {
+            // Ignore removal error
+          }
+          resolve();
+        };
+
+        const timer = window.setTimeout(cleanup, 3200);
+        iframe.onload = () => {
+          window.setTimeout(cleanup, 350);
+        };
+        iframe.onerror = cleanup;
+        document.body.appendChild(iframe);
+      });
+
+      const recheck = await fetch('/api/health', {
+        credentials: 'include',
+        cache: 'no-store',
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+      });
+      const recheckCt = (recheck.headers.get('content-type') || '').toLowerCase();
+      return recheck.ok && !recheck.redirected && recheckCt.includes('application/json');
+    } catch {
+      return false;
+    } finally {
+      pendingProxyRefresh = null;
+    }
+  })();
+
+  return pendingProxyRefresh;
+}
+
 export async function safeParseJson<T = any>(res: Response): Promise<T> {
   const text = await res.text();
   if (!text) {
@@ -49,7 +125,7 @@ export async function fetchJsonWithRetry<T = any>(
   let lastRes: Response | null = null;
 
   for (let attempt = 0; attempt <= retries; attempt++) {
-    const res = await fetch(input, init);
+    const res = await fetch(input, { credentials: 'include', ...init });
     lastRes = res;
 
     const ct = (res.headers.get('content-type') || '').toLowerCase();
@@ -60,7 +136,11 @@ export async function fetchJsonWithRetry<T = any>(
       (ct.includes('text/html') && attempt < retries);
 
     if (isTransientGateway && attempt < retries) {
-      await new Promise((resolve) => window.setTimeout(resolve, 900));
+      if (isProxyHtmlResponse(res)) {
+        await refreshProxySessionIfNeeded();
+      } else {
+        await new Promise((resolve) => window.setTimeout(resolve, 900));
+      }
       continue;
     }
 

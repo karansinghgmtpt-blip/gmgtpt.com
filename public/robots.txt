@@ -5,4 +5,4 @@ Disallow: /driver
 Disallow: /dashboard
 Disallow: /api/
 
-Sitemap: /sitemap.xml
+Sitemap: https://ais-pre-tsnnx7pdycb7dqnucpipbp-440085888753.europe-west2.run.app/sitemap.xml

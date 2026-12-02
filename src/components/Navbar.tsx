@@ -28,7 +28,7 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
   };
 
   const navLinkClass = (path: string) =>
-    `gmg-var-weight text-sm transition-colors whitespace-nowrap shrink-0 py-1 border-b-2 cursor-pointer ${
+    `gmg-var-weight text-[13px] lg:text-sm transition-colors whitespace-nowrap shrink-0 py-1 border-b-2 cursor-pointer ${
       currentPath === path
         ? 'text-[#F3D48B] border-[#D6A83E]'
         : 'text-slate-300 border-transparent hover:text-white hover:border-white/30'
@@ -36,7 +36,7 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
 
   return (
     <header className="sticky top-0 z-40 bg-[#07111E]/90 backdrop-blur-md border-b border-white/10 text-white">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4 lg:gap-8">
         {/* Zone 1: Brand wordmark only */}
         <button
           type="button"
@@ -46,13 +46,16 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
           <span className="inline-flex h-8 w-8 items-center justify-center bg-[#D6A83E] text-[#07111E] font-display font-bold text-sm rounded">
             G
           </span>
-          <span className="font-display font-bold text-lg tracking-tight text-white whitespace-nowrap">
+          <span className="font-display font-bold text-base lg:text-lg tracking-tight text-white whitespace-nowrap">
             GMG TRANSPORT LLC
           </span>
         </button>
 
-        {/* Zone 2: 5 single-line nav links */}
-        <nav className="hidden md:flex items-center gap-7" aria-label="Primary navigation">
+        {/* Zone 2: Single-line nav links */}
+        <nav className="hidden md:flex items-center gap-4 lg:gap-6" aria-label="Primary navigation">
+          <button type="button" onClick={() => go('/about')} className={navLinkClass('/about')}>
+            About Us
+          </button>
           <button type="button" onClick={() => go('/services')} className={navLinkClass('/services')}>
             Services
           </button>

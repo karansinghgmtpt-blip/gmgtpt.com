@@ -232,3 +232,65 @@ export interface CustomerDocumentRecord {
   updatedAt: string;
 }
 
+export interface PassengerFleetRecord {
+  id: number;
+  slug: string;
+  imageUrl: string;
+  nameEn: string;
+  nameAr: string;
+  capacityEn: string;
+  capacityAr: string;
+  descEn: string;
+  descAr: string;
+  altText: string;
+  sortOrder: number;
+}
+
+export interface PublicDriverRecord {
+  id: number;
+  driverCode: string;
+  nameEn: string;
+  nameAr: string;
+  expYears: number;
+  languagesEn: string;
+  languagesAr: string;
+  bioEn: string;
+  bioAr: string;
+  accentHue: string;
+  sortOrder: number;
+}
+
+export interface CustomerReviewRecord {
+  id: number;
+  reviewSlug: string;
+  reviewerName: string;
+  roleEn: string;
+  roleAr: string;
+  quoteEn: string;
+  quoteAr: string;
+  rating: number;
+  sortOrder: number;
+}
+
+export interface FaqItemRecord {
+  id: number;
+  faqKey: string;
+  questionEn: string;
+  answerEn: string;
+  questionAr: string | null;
+  answerAr: string | null;
+  category: string;
+  sortOrder: number;
+}
+
+export interface CompanyLicenseRecord {
+  id: number;
+  code: string;
+  titleEn: string;
+  titleAr: string;
+  detailEn: string;
+  detailAr: string;
+  sortOrder: number;
+}
+
+

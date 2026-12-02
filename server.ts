@@ -56,6 +56,10 @@ import {
   webauthnCredentials,
 } from './src/db/repository.ts';
 import {
+  syncBookingToSupabase,
+  syncEnquiryToSupabase,
+} from './src/lib/supabaseSync.ts';
+import {
   INACTIVITY_TIMEOUT_SECONDS,
   apiRateLimiter,
   checkAccountLockout,
@@ -133,6 +137,7 @@ import {
 } from './src/middleware/auth.ts';
 import {
   DEFAULT_PUBLIC_ORIGIN,
+  buildSitemapXml,
   renderSeoMetaBlock,
   resolveSeoForPath,
 } from './src/lib/seoMeta.ts';
@@ -422,7 +427,7 @@ const customerDocUpload = makeMulter(CUSTOMER_DOC_UPLOAD_DIR, ALLOWED_DOC_MIMES)
 
 async function startServer() {
   const app = express();
-  app.set('trust proxy', 1);
+  app.set('trust proxy', true);
   app.disable('x-powered-by');
   initFileIntegrityBaseline();
   setSmtpAuditLogger(async (params) => {
@@ -464,7 +469,7 @@ async function startServer() {
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
         "font-src 'self' data: https://fonts.gstatic.com",
         "img-src 'self' data: blob: https://maps.gstatic.com https://maps.googleapis.com https://lh3.googleusercontent.com https://firebasestorage.googleapis.com https://*.firebasestorage.app",
-        "connect-src 'self' ws: wss: https://maps.googleapis.com https://routes.googleapis.com https://places.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.googleapis.com https://*.firebaseio.com https://firebasestorage.googleapis.com https://*.firebasestorage.app https://storage.googleapis.com https://challenges.cloudflare.com",
+        "connect-src 'self' ws: wss: https://firestore.googleapis.com https://maps.googleapis.com https://routes.googleapis.com https://places.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://firebasestorage.googleapis.com https://*.firebasestorage.app https://storage.googleapis.com https://challenges.cloudflare.com",
         "frame-src 'self' blob: https://accounts.google.com https://*.firebaseapp.com https://challenges.cloudflare.com",
         "object-src 'none'",
         "base-uri 'self'",
@@ -742,6 +747,8 @@ async function startServer() {
           details: `${pickupLocation} -> ${deliveryLocation} (${containerSize})`,
           ipAddress: req.ip,
         });
+
+        void syncBookingToSupabase(created);
 
         res.status(201).json({
           booking: created,
@@ -1078,6 +1085,8 @@ async function startServer() {
         phone,
         message: `${serviceType ? `Service: ${serviceType}\n` : ''}${pickupLocation ? `Pickup: ${pickupLocation}\n` : ''}${deliveryLocation ? `Delivery: ${deliveryLocation}\n` : ''}${message}`,
       });
+
+      void syncEnquiryToSupabase(created);
 
       res.status(201).json({
         enquiry: created,
@@ -5685,6 +5694,35 @@ async function startServer() {
       res.status(status).json({ error: err?.message || 'Internal server error.' });
     }
   );
+
+  // Dynamic XML sitemap & robots.txt using active request origin / custom domain
+  app.get('/sitemap.xml', (req, res) => {
+    const baseUrl = getAppBaseUrl(req);
+    const xml = buildSitemapXml(baseUrl, '2026-12-01');
+    res.status(200);
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=600');
+    res.send(xml);
+  });
+
+  app.get('/robots.txt', (req, res) => {
+    const baseUrl = getAppBaseUrl(req);
+    const robotsTxt = [
+      'User-agent: *',
+      'Allow: /',
+      'Disallow: /admin',
+      'Disallow: /driver',
+      'Disallow: /dashboard',
+      'Disallow: /api/',
+      '',
+      `Sitemap: ${baseUrl}/sitemap.xml`,
+      '',
+    ].join('\n');
+    res.status(200);
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(robotsTxt);
+  });
 
   // Public Open Graph preview images (accessible without login, cross-origin safe for social scrapers)
   const ogImagesDir = path.resolve(process.cwd(), 'public/assets/og');

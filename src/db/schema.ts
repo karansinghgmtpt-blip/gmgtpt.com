@@ -400,3 +400,75 @@ export const customerDocuments = pgTable(
   () => [appRlsPolicy('rls_customer_documents_app')]
 );
 
+export const passengerFleet = pgTable('passenger_fleet', {
+  id: serial('id').primaryKey(),
+  slug: text('slug').notNull().unique(),
+  imageUrl: text('image_url').notNull(),
+  nameEn: text('name_en').notNull(),
+  nameAr: text('name_ar').notNull(),
+  capacityEn: text('capacity_en').notNull(),
+  capacityAr: text('capacity_ar').notNull(),
+  descEn: text('desc_en').notNull(),
+  descAr: text('desc_ar').notNull(),
+  altText: text('alt_text').notNull(),
+  sortOrder: integer('sort_order').notNull().default(0),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const publicDrivers = pgTable('public_drivers', {
+  id: serial('id').primaryKey(),
+  driverCode: text('driver_code').notNull().unique(),
+  nameEn: text('name_en').notNull(),
+  nameAr: text('name_ar').notNull(),
+  expYears: integer('exp_years').notNull(),
+  languagesEn: text('languages_en').notNull(),
+  languagesAr: text('languages_ar').notNull(),
+  bioEn: text('bio_en').notNull(),
+  bioAr: text('bio_ar').notNull(),
+  accentHue: text('accent_hue').notNull().default('#16355B'),
+  sortOrder: integer('sort_order').notNull().default(0),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const customerReviews = pgTable('customer_reviews', {
+  id: serial('id').primaryKey(),
+  reviewSlug: text('review_slug').notNull().unique(),
+  reviewerName: text('reviewer_name').notNull(),
+  roleEn: text('role_en').notNull(),
+  roleAr: text('role_ar').notNull(),
+  quoteEn: text('quote_en').notNull(),
+  quoteAr: text('quote_ar').notNull(),
+  rating: integer('rating').notNull().default(5),
+  isFeatured: boolean('is_featured').notNull().default(true),
+  sortOrder: integer('sort_order').notNull().default(0),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const faqItems = pgTable('faq_items', {
+  id: serial('id').primaryKey(),
+  faqKey: text('faq_key').notNull().unique(),
+  questionEn: text('question_en').notNull(),
+  answerEn: text('answer_en').notNull(),
+  questionAr: text('question_ar'),
+  answerAr: text('answer_ar'),
+  category: text('category').notNull().default('General'),
+  sortOrder: integer('sort_order').notNull().default(0),
+  isPublished: boolean('is_published').notNull().default(true),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const companyLicenses = pgTable('company_licenses', {
+  id: serial('id').primaryKey(),
+  code: text('code').notNull().unique(),
+  titleEn: text('title_en').notNull(),
+  titleAr: text('title_ar').notNull(),
+  detailEn: text('detail_en').notNull(),
+  detailAr: text('detail_ar').notNull(),
+  sortOrder: integer('sort_order').notNull().default(0),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+

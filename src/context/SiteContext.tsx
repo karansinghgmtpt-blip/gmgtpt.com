@@ -1,9 +1,21 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { fetchJsonWithRetry } from '../lib/http';
-import type { FleetUnit } from '../types';
+import type {
+  CompanyLicenseRecord,
+  CustomerReviewRecord,
+  FaqItemRecord,
+  FleetUnit,
+  PassengerFleetRecord,
+  PublicDriverRecord,
+} from '../types';
 
 interface SiteContextValue {
   fleet: FleetUnit[];
+  passengerFleet: PassengerFleetRecord[];
+  publicDrivers: PublicDriverRecord[];
+  reviews: CustomerReviewRecord[];
+  faqs: FaqItemRecord[];
+  licenses: CompanyLicenseRecord[];
   content: Record<string, string>;
   settings: Record<string, string>;
   mapsApiKeyConfigured: boolean;
@@ -31,6 +43,11 @@ const ENV_WHATSAPP_FALLBACK =
 
 export function SiteProvider({ children }: { children: React.ReactNode }) {
   const [fleet, setFleet] = useState<FleetUnit[]>([]);
+  const [passengerFleet, setPassengerFleet] = useState<PassengerFleetRecord[]>([]);
+  const [publicDrivers, setPublicDrivers] = useState<PublicDriverRecord[]>([]);
+  const [reviews, setReviews] = useState<CustomerReviewRecord[]>([]);
+  const [faqs, setFaqs] = useState<FaqItemRecord[]>([]);
+  const [licenses, setLicenses] = useState<CompanyLicenseRecord[]>([]);
   const [content, setContent] = useState<Record<string, string>>(DEFAULT_CONTENT);
   const [settings, setSettings] = useState<Record<string, string>>({
     whatsapp_number: ENV_WHATSAPP_FALLBACK,
@@ -45,6 +62,11 @@ export function SiteProvider({ children }: { children: React.ReactNode }) {
       const { res, data } = await fetchJsonWithRetry('/api/site');
       if (res.ok) {
         setFleet(data.fleet || []);
+        setPassengerFleet(data.passengerFleet || []);
+        setPublicDrivers(data.publicDrivers || []);
+        setReviews(data.reviews || []);
+        setFaqs(data.faqs || []);
+        setLicenses(data.licenses || []);
         setContent({ ...DEFAULT_CONTENT, ...(data.content || {}) });
         setSettings((prev) => ({
           ...prev,
@@ -74,7 +96,20 @@ export function SiteProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <SiteContext.Provider
-      value={{ fleet, content, settings, mapsApiKeyConfigured, loading, refreshSite, getWhatsAppUrl }}
+      value={{
+        fleet,
+        passengerFleet,
+        publicDrivers,
+        reviews,
+        faqs,
+        licenses,
+        content,
+        settings,
+        mapsApiKeyConfigured,
+        loading,
+        refreshSite,
+        getWhatsAppUrl,
+      }}
     >
       {children}
     </SiteContext.Provider>

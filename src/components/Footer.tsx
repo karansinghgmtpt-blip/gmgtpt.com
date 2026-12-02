@@ -56,6 +56,16 @@ export function Footer({ onNavigate }: { onNavigate: (path: string) => void }) {
                   Company Flyer (A4)
                 </button>
               </li>
+              <li>
+                <button type="button" onClick={() => onNavigate('/faq')} className="hover:text-white cursor-pointer">
+                  FAQ
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => onNavigate('/sitemap')} className="hover:text-white cursor-pointer font-medium text-[#F3D48B]">
+                  Site Map
+                </button>
+              </li>
             </ul>
           </div>
 
@@ -137,9 +147,25 @@ export function Footer({ onNavigate }: { onNavigate: (path: string) => void }) {
           </div>
         </div>
 
-        <div className="mt-12 pt-6 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-400">
+        <div className="mt-12 pt-6 border-t border-slate-800 flex flex-col md:flex-row items-center justify-between gap-4 text-xs text-slate-400">
           <p>© {new Date().getFullYear()} GMG TRANSPORT LLC · United Arab Emirates · Est. 2022</p>
-          <p>20ft & 40ft Container Transportation · Port-to-Warehouse · Flatbed Haulage</p>
+          <div className="flex flex-wrap items-center justify-center gap-4">
+            <button type="button" onClick={() => onNavigate('/privacy-policy')} className="hover:text-white cursor-pointer">
+              Privacy Policy
+            </button>
+            <span aria-hidden="true" className="text-slate-600">·</span>
+            <button type="button" onClick={() => onNavigate('/terms')} className="hover:text-white cursor-pointer">
+              Terms &amp; Conditions
+            </button>
+            <span aria-hidden="true" className="text-slate-600">·</span>
+            <button type="button" onClick={() => onNavigate('/cancellation-policy')} className="hover:text-white cursor-pointer">
+              Cancellation Policy
+            </button>
+            <span aria-hidden="true" className="text-slate-600">·</span>
+            <button type="button" onClick={() => onNavigate('/sitemap')} className="text-[#F3D48B] hover:text-white font-medium cursor-pointer">
+              Site Map
+            </button>
+          </div>
         </div>
       </div>
     </footer>
