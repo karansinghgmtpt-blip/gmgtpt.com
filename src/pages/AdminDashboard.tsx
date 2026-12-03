@@ -154,6 +154,12 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
   const [securityStatus, setSecurityStatus] = useState<any | null>(null);
   const [backupVerifyResult, setBackupVerifyResult] = useState<any | null>(null);
   const [backupVerifying, setBackupVerifying] = useState(false);
+  const [supabaseSyncing, setSupabaseSyncing] = useState(false);
+  const [supabaseSyncResult, setSupabaseSyncResult] = useState<{
+    configured: boolean;
+    synced: Record<string, number>;
+    error?: string;
+  } | null>(null);
 
   // Directory governance state
   const [directoryCounts, setDirectoryCounts] = useState({
@@ -500,6 +506,42 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
       });
     } finally {
       setBackupVerifying(false);
+    }
+  };
+
+  const handleSupabasePortalSync = async () => {
+    setSupabaseSyncing(true);
+    setSupabaseSyncResult(null);
+    setError(null);
+    try {
+      const res = await apiFetch('/api/admin/supabase/sync', {
+        method: 'POST',
+      });
+      const data = await safeParseJson<{
+        configured?: boolean;
+        synced?: Record<string, number>;
+        error?: string;
+      }>(res);
+      if (!res.ok) {
+        setSupabaseSyncResult({
+          configured: false,
+          synced: {},
+          error: data.error || 'Failed to sync portal data to Supabase.',
+        });
+      } else {
+        setSupabaseSyncResult({
+          configured: Boolean(data.configured),
+          synced: data.synced || {},
+        });
+      }
+    } catch {
+      setSupabaseSyncResult({
+        configured: false,
+        synced: {},
+        error: 'Network error while syncing portal data to Supabase.',
+      });
+    } finally {
+      setSupabaseSyncing(false);
     }
   };
 
@@ -2265,8 +2307,60 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                           className="hidden"
                         />
                       </label>
+                      <button
+                        type="button"
+                        onClick={() => void handleSupabasePortalSync()}
+                        disabled={supabaseSyncing}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 border border-[#D6A83E] bg-[#FFFBEB] text-[#10243A] rounded-md text-xs font-semibold cursor-pointer disabled:opacity-60"
+                      >
+                        <RefreshCw
+                          className={`w-4 h-4 text-[#B45309] ${supabaseSyncing ? 'animate-spin' : ''}`}
+                        />
+                        {supabaseSyncing ? 'Syncing to Supabase...' : 'Sync Portal Data to Supabase'}
+                      </button>
                     </div>
                   </div>
+
+                  {supabaseSyncResult && (
+                    <div
+                      className={`border rounded-md p-4 text-xs ${
+                        supabaseSyncResult.error || !supabaseSyncResult.configured
+                          ? 'bg-amber-50 border-amber-200 text-amber-900'
+                          : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-semibold flex items-center gap-1.5">
+                          <CheckCircle2 className="w-4 h-4" />
+                          {supabaseSyncResult.error
+                            ? supabaseSyncResult.error
+                            : !supabaseSyncResult.configured
+                              ? 'Supabase credentials are not configured on this server.'
+                              : 'Portal Data Synced to Supabase'}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setSupabaseSyncResult(null)}
+                          className="text-xs underline cursor-pointer"
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                      {supabaseSyncResult.configured && !supabaseSyncResult.error && (
+                        <div className="mt-2 grid grid-cols-2 sm:grid-cols-4 gap-2">
+                          {Object.entries(supabaseSyncResult.synced).map(([table, count]) => (
+                            <div
+                              key={table}
+                              className="bg-white/80 border border-emerald-200 rounded px-2.5 py-1.5 flex items-center justify-between"
+                            >
+                              <span className="font-medium text-slate-700">{table}</span>
+                              <span className="font-bold text-emerald-800">{count}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {backupVerifyResult && (
                     <div

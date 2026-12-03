@@ -1,7 +1,12 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../lib/firebase';
-import { isProxyHtmlResponse, refreshProxySessionIfNeeded, safeParseJson } from '../lib/http';
+import {
+  fetchJsonWithRetry,
+  isProxyHtmlResponse,
+  refreshProxySessionIfNeeded,
+  safeParseJson,
+} from '../lib/http';
 import type { AuthUser, UserRole } from '../types';
 
 export const PORTAL_INACTIVITY_TIMEOUT_MS = 15 * 60 * 1000; // 15 minutes
@@ -186,13 +191,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         if (fbUser) {
           const idToken = await fbUser.getIdToken();
-          const res = await fetch('/api/auth/me', {
+          let res = await fetch('/api/auth/me', {
             credentials: 'include',
             headers: {
               Authorization: `Bearer ${idToken}`,
               'X-Requested-With': 'XMLHttpRequest',
             },
           });
+          if (isProxyHtmlResponse(res)) {
+            await refreshProxySessionIfNeeded();
+            res = await fetch('/api/auth/me', {
+              credentials: 'include',
+              headers: {
+                Authorization: `Bearer ${idToken}`,
+                'X-Requested-With': 'XMLHttpRequest',
+              },
+            });
+          }
           if (res.ok && active) {
             const data = await safeParseJson(res);
             if (!readStoredLastActivity()) markActivity();
@@ -201,10 +216,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
         } else {
           // Restore HttpOnly cookie session on page reload
-          const res = await fetch('/api/auth/me', {
+          let res = await fetch('/api/auth/me', {
             credentials: 'include',
             headers: { 'X-Requested-With': 'XMLHttpRequest' },
           });
+          if (isProxyHtmlResponse(res)) {
+            await refreshProxySessionIfNeeded();
+            res = await fetch('/api/auth/me', {
+              credentials: 'include',
+              headers: { 'X-Requested-With': 'XMLHttpRequest' },
+            });
+          }
           if (res.ok && active) {
             const data = await safeParseJson(res);
             if (!readStoredLastActivity()) markActivity();
@@ -248,7 +270,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         throw new Error(fbErr?.message || 'Google Sign-In failed.');
       }
       const idToken = await cred.user.getIdToken();
-      const res = await fetch('/api/auth/me', {
+      const { res, data } = await fetchJsonWithRetry('/api/auth/me', {
         credentials: 'include',
         headers: {
           Authorization: `Bearer ${idToken}`,
@@ -256,10 +278,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         },
       });
       if (!res.ok) {
-        const errData = await safeParseJson(res).catch((e) => ({ error: e.message }));
-        throw new Error(errData?.error || 'Unable to verify Google account with server.');
+        throw new Error(data?.error || 'Unable to verify Google account with server.');
       }
-      const data = await safeParseJson(res);
       warningActiveRef.current = false;
       setInactivityWarningSeconds(null);
       setLogoutReason(null);

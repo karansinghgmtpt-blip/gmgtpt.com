@@ -15,7 +15,10 @@ export function isProxyHtmlResponse(res: Response): boolean {
   if (res.status === 502 || res.status === 503 || res.status === 504) {
     return true;
   }
-  return ct.includes('text/html') && (res.redirected || res.status === 401 || res.status === 403);
+  return (
+    ct.includes('text/html') &&
+    (res.redirected || res.status === 401 || res.status === 403 || res.status === 404)
+  );
 }
 
 let pendingProxyRefresh: Promise<boolean> | null = null;
@@ -103,6 +106,11 @@ export async function safeParseJson<T = any>(res: Response): Promise<T> {
         'Your preview session expired or was interrupted by the hosting proxy. Please refresh the page and try again.'
       );
     }
+    if (res.status === 404) {
+      throw new Error(
+        'API endpoint returned a web page instead of JSON (HTTP 404). Refresh the page to reconnect your preview session, or ensure your deployment routes /api/* to the Node backend.'
+      );
+    }
     throw new Error(
       `The server returned an unexpected web page instead of a JSON response (HTTP ${res.status}). Please refresh the page and try again.`
     );
@@ -120,7 +128,7 @@ export async function safeParseJson<T = any>(res: Response): Promise<T> {
 export async function fetchJsonWithRetry<T = any>(
   input: RequestInfo | URL,
   init?: RequestInit,
-  retries = 1
+  retries = 2
 ): Promise<{ res: Response; data: T }> {
   let lastRes: Response | null = null;
 
@@ -138,9 +146,8 @@ export async function fetchJsonWithRetry<T = any>(
     if (isTransientGateway && attempt < retries) {
       if (isProxyHtmlResponse(res)) {
         await refreshProxySessionIfNeeded();
-      } else {
-        await new Promise((resolve) => window.setTimeout(resolve, 900));
       }
+      await new Promise((resolve) => window.setTimeout(resolve, 650 * (attempt + 1)));
       continue;
     }
 

@@ -56,8 +56,29 @@ import {
   webauthnCredentials,
 } from './src/db/repository.ts';
 import {
+  deleteCustomerDocumentFromSupabase,
+  deleteDriverFromSupabase,
+  deleteDriverProfileFromSupabase,
+  deleteExpenseFromSupabase,
+  deleteFleetFromSupabase,
+  deleteUserFromSupabase,
+  syncAllPortalDataToSupabase,
+  syncBookingAlertToSupabase,
   syncBookingToSupabase,
+  syncCustomerDocumentToSupabase,
+  syncDriverProfileToSupabase,
+  syncDriverToSupabase,
   syncEnquiryToSupabase,
+  syncExpenseToSupabase,
+  syncFleetToSupabase,
+  syncInvoiceToSupabase,
+  syncPaymentToSupabase,
+  syncQuotationToSupabase,
+  syncRelatedEntitiesByIds,
+  syncSettingToSupabase,
+  syncSiteContentToSupabase,
+  syncTripToSupabase,
+  syncUserToSupabase,
 } from './src/lib/supabaseSync.ts';
 import {
   INACTIVITY_TIMEOUT_SECONDS,
@@ -376,10 +397,12 @@ async function notifyBookingSubscribers(params: {
       });
 
       if (emailRes.sent) {
-        await db
+        const [updatedSub] = await db
           .update(bookingAlerts)
           .set({ lastNotifiedStatus: params.statusKey })
-          .where(eq(bookingAlerts.id, sub.id));
+          .where(eq(bookingAlerts.id, sub.id))
+          .returning();
+        if (updatedSub) void syncBookingAlertToSupabase(updatedSub);
       }
     }
   } catch (err) {
@@ -896,10 +919,12 @@ async function startServer() {
         }
 
         const newToken = crypto.randomBytes(24).toString('hex');
-        await db
+        const [reactivatedAlert] = await db
           .update(bookingAlerts)
           .set({ active: true, unsubscribeToken: newToken })
-          .where(eq(bookingAlerts.id, sub.id));
+          .where(eq(bookingAlerts.id, sub.id))
+          .returning();
+        if (reactivatedAlert) void syncBookingAlertToSupabase(reactivatedAlert);
 
         const mailResult = await sendBookingAlertSubscribedEmail({
           email,
@@ -936,14 +961,18 @@ async function startServer() {
       }
 
       const unsubscribeToken = crypto.randomBytes(24).toString('hex');
-      await db.insert(bookingAlerts).values({
-        bookingId: found.id,
-        bookingRef: found.bookingRef,
-        email,
-        active: true,
-        unsubscribeToken,
-        lastNotifiedStatus: found.status,
-      });
+      const [createdAlert] = await db
+        .insert(bookingAlerts)
+        .values({
+          bookingId: found.id,
+          bookingRef: found.bookingRef,
+          email,
+          active: true,
+          unsubscribeToken,
+          lastNotifiedStatus: found.status,
+        })
+        .returning();
+      if (createdAlert) void syncBookingAlertToSupabase(createdAlert);
 
       const mailResult = await sendBookingAlertSubscribedEmail({
         email,
@@ -1011,10 +1040,12 @@ async function startServer() {
           );
       }
 
-      await db
+      const [unsubAlert] = await db
         .update(bookingAlerts)
         .set({ active: false })
-        .where(eq(bookingAlerts.id, sub.id));
+        .where(eq(bookingAlerts.id, sub.id))
+        .returning();
+      if (unsubAlert) void syncBookingAlertToSupabase(unsubAlert);
 
       return res
         .status(200)
@@ -1210,6 +1241,7 @@ async function startServer() {
           .returning();
         adminUser = inserted;
       }
+      if (adminUser) void syncUserToSupabase(adminUser);
 
       await clearCombinedAccountLockout(req, adminUser.email);
       const token = signSessionToken({
@@ -1738,21 +1770,31 @@ async function startServer() {
         })
         .returning();
 
-      await db.insert(driversProfile).values({
-        userId: createdUser.id,
-        licenseNumber,
-        vehicleType,
-        vehicleNumber,
-      });
+      const [createdProfile] = await db
+        .insert(driversProfile)
+        .values({
+          userId: createdUser.id,
+          licenseNumber,
+          vehicleType,
+          vehicleNumber,
+        })
+        .returning();
 
-      await db.insert(drivers).values({
-        userId: createdUser.id,
-        fullName,
-        phone,
-        email,
-        status: 'Pending Approval',
-        notes: `${vehicleType} · Plate ${vehicleNumber} · License ${licenseNumber}`,
-      });
+      const [createdDriver] = await db
+        .insert(drivers)
+        .values({
+          userId: createdUser.id,
+          fullName,
+          phone,
+          email,
+          status: 'Pending Approval',
+          notes: `${vehicleType} · Plate ${vehicleNumber} · License ${licenseNumber}`,
+        })
+        .returning();
+
+      void syncUserToSupabase(createdUser);
+      if (createdProfile) void syncDriverProfileToSupabase(createdProfile, createdUser.email);
+      if (createdDriver) void syncDriverToSupabase(createdDriver, { userEmail: createdUser.email });
 
       await logAudit({
         actorEmail: email,
@@ -1954,6 +1996,7 @@ async function startServer() {
           passwordHash,
         })
         .returning();
+      if (created) void syncUserToSupabase(created);
 
       const token = signSessionToken({
         userId: created.id,
@@ -2331,10 +2374,12 @@ async function startServer() {
       }
 
       const passwordHash = await hashPassword(password);
-      await db
+      const [resetUser] = await db
         .update(users)
         .set({ passwordHash, emailVerified: true })
-        .where(eq(users.id, record.userId));
+        .where(eq(users.id, record.userId))
+        .returning();
+      if (resetUser) void syncUserToSupabase(resetUser);
 
       await db
         .update(passwordResets)
@@ -2520,13 +2565,15 @@ async function startServer() {
         return res.status(400).json({ error: 'Authenticator code did not match. Please try again.' });
       }
 
-      await db
+      const [totpEnabledUser] = await db
         .update(users)
         .set({
           totpSecretEncrypted: encryptSecretValue(parsed.secretBase32),
           totpEnabled: true,
         })
-        .where(eq(users.id, req.user!.id));
+        .where(eq(users.id, req.user!.id))
+        .returning();
+      if (totpEnabledUser) void syncUserToSupabase(totpEnabledUser);
 
       await logAudit({
         actorEmail: req.user!.email,
@@ -2562,10 +2609,12 @@ async function startServer() {
         });
       }
 
-      await db
+      const [totpDisabledUser] = await db
         .update(users)
         .set({ totpEnabled: false, totpSecretEncrypted: null })
-        .where(eq(users.id, req.user!.id));
+        .where(eq(users.id, req.user!.id))
+        .returning();
+      if (totpDisabledUser) void syncUserToSupabase(totpDisabledUser);
 
       await logAudit({
         actorEmail: req.user!.email,
@@ -2967,6 +3016,13 @@ async function startServer() {
             status: users.status,
           });
 
+        const [updatedFull] = await db
+          .select()
+          .from(users)
+          .where(eq(users.id, req.user!.id))
+          .limit(1);
+        if (updatedFull) void syncUserToSupabase(updatedFull);
+
         res.json({ profile: updated, user: updated, message: 'Profile updated successfully.' });
       } catch {
         res.status(500).json({ error: 'Unable to update customer profile.' });
@@ -3104,6 +3160,12 @@ async function startServer() {
           .set({ status: decision })
           .where(and(eq(quotations.id, quoteId), eq(quotations.status, 'Sent')))
           .returning();
+
+        if (updated) {
+          void syncRelatedEntitiesByIds({ bookingId: updated.bookingId }).then((rel) =>
+            syncQuotationToSupabase(updated, rel.bookingRef)
+          );
+        }
 
         res.json({ quotation: updated });
       } catch (error) {
@@ -3415,6 +3477,17 @@ async function startServer() {
           ipAddress: req.ip,
         });
 
+        void syncRelatedEntitiesByIds({ bookingId: created.bookingId }).then(async (rel) => {
+          const tripRows = created.tripId
+            ? await db.select({ tripRef: trips.tripRef }).from(trips).where(eq(trips.id, created.tripId)).limit(1)
+            : [];
+          void syncCustomerDocumentToSupabase(created, {
+            customerEmail: req.user!.email,
+            bookingRef: rel.bookingRef,
+            tripRef: tripRows[0]?.tripRef ?? null,
+          });
+        });
+
         res.status(201).json({ document: created });
       } catch (error) {
         console.error('Register Firebase document failed:', error);
@@ -3534,6 +3607,17 @@ async function startServer() {
           ipAddress: req.ip,
         });
 
+        void syncRelatedEntitiesByIds({ bookingId: created.bookingId }).then(async (rel) => {
+          const tripRows = created.tripId
+            ? await db.select({ tripRef: trips.tripRef }).from(trips).where(eq(trips.id, created.tripId)).limit(1)
+            : [];
+          void syncCustomerDocumentToSupabase(created, {
+            customerEmail: req.user!.email,
+            bookingRef: rel.bookingRef,
+            tripRef: tripRows[0]?.tripRef ?? null,
+          });
+        });
+
         res.status(201).json({ document: created });
       } catch (error) {
         cleanupUploadedDoc();
@@ -3616,6 +3700,19 @@ async function startServer() {
             )
           )
           .returning();
+
+        if (updated) {
+          void syncRelatedEntitiesByIds({ bookingId: updated.bookingId }).then(async (rel) => {
+            const tripRows = updated.tripId
+              ? await db.select({ tripRef: trips.tripRef }).from(trips).where(eq(trips.id, updated.tripId)).limit(1)
+              : [];
+            void syncCustomerDocumentToSupabase(updated, {
+              customerEmail: req.user!.email,
+              bookingRef: rel.bookingRef,
+              tripRef: tripRows[0]?.tripRef ?? null,
+            });
+          });
+        }
 
         res.json({ document: updated });
       } catch (error) {
@@ -3724,6 +3821,8 @@ async function startServer() {
             }
           }
         }
+
+        void deleteCustomerDocumentFromSupabase(doc.docUid);
 
         await logAudit({
           actorEmail: req.user!.email,
@@ -3854,16 +3953,26 @@ async function startServer() {
             },
           });
 
-        await db
+        const [updatedDriver] = await db
           .update(drivers)
           .set({ fullName: name, phone })
-          .where(eq(drivers.userId, req.user!.id));
+          .where(eq(drivers.userId, req.user!.id))
+          .returning();
 
-        const profileRows = await db
-          .select()
-          .from(driversProfile)
-          .where(eq(driversProfile.userId, req.user!.id))
-          .limit(1);
+        const [fullUserRows, profileRows] = await Promise.all([
+          db.select().from(users).where(eq(users.id, req.user!.id)).limit(1),
+          db.select().from(driversProfile).where(eq(driversProfile.userId, req.user!.id)).limit(1),
+        ]);
+        if (fullUserRows[0]) void syncUserToSupabase(fullUserRows[0]);
+        if (profileRows[0]) void syncDriverProfileToSupabase(profileRows[0], req.user!.email);
+        if (updatedDriver) {
+          void syncRelatedEntitiesByIds({ fleetId: updatedDriver.assignedTruckId }).then((rel) =>
+            syncDriverToSupabase(updatedDriver, {
+              userEmail: req.user!.email,
+              assignedTruckUnitCode: rel.fleetUnitCode,
+            })
+          );
+        }
 
         res.json({
           user: updatedUser,
@@ -4019,16 +4128,52 @@ async function startServer() {
           .where(eq(trips.id, tripId))
           .returning();
 
+        if (updated) {
+          void syncRelatedEntitiesByIds({
+            bookingId: updated.bookingId,
+            driverId: updated.driverId,
+            fleetId: updated.fleetId,
+          }).then((rel) =>
+            syncTripToSupabase(updated, {
+              bookingRef: rel.bookingRef,
+              driverEmail: rel.driverEmail,
+              fleetUnitCode: rel.fleetUnitCode,
+            })
+          );
+        }
+
         if (nextStatus === 'Delivered') {
           if (trip.fleetId) {
-            await db.update(fleet).set({ status: 'Available' }).where(eq(fleet.id, trip.fleetId));
+            const [availFleet] = await db
+              .update(fleet)
+              .set({ status: 'Available' })
+              .where(eq(fleet.id, trip.fleetId))
+              .returning();
+            if (availFleet) void syncFleetToSupabase(availFleet);
           }
-          await db.update(drivers).set({ status: 'Available' }).where(eq(drivers.id, driver.id));
+          const [availDriver] = await db
+            .update(drivers)
+            .set({ status: 'Available' })
+            .where(eq(drivers.id, driver.id))
+            .returning();
+          if (availDriver) {
+            void syncRelatedEntitiesByIds({
+              userId: availDriver.userId,
+              fleetId: availDriver.assignedTruckId,
+            }).then((rel) =>
+              syncDriverToSupabase(availDriver, {
+                userEmail: rel.userEmail,
+                assignedTruckUnitCode: rel.fleetUnitCode,
+              })
+            );
+          }
           if (trip.bookingId) {
-            await db
+            const [completedBooking] = await db
               .update(bookings)
               .set({ status: 'Completed', updatedAt: new Date() })
-              .where(eq(bookings.id, trip.bookingId));
+              .where(eq(bookings.id, trip.bookingId))
+              .returning();
+            if (completedBooking) void syncBookingToSupabase(completedBooking);
           }
 
           const adminEmail = await getSettingValue(
@@ -4260,6 +4405,7 @@ async function startServer() {
         .where(eq(bookings.id, id))
         .returning();
       if (!updated) return res.status(404).json({ error: 'Booking not found.' });
+      void syncBookingToSupabase(updated);
 
       await notifyBookingSubscribers({
         bookingId: updated.id,
@@ -4319,6 +4465,7 @@ async function startServer() {
         .insert(fleet)
         .values({ unitCode, title, truckType, containerCapacity, status, imageUrl, notes })
         .returning();
+      if (created) void syncFleetToSupabase(created);
 
       await logAudit({
         actorEmail: req.user!.email,
@@ -4362,6 +4509,7 @@ async function startServer() {
         .where(eq(fleet.id, id))
         .returning();
       if (!updated) return res.status(404).json({ error: 'Fleet record not found.' });
+      void syncFleetToSupabase(updated);
 
       await logAudit({
         actorEmail: req.user!.email,
@@ -4384,6 +4532,7 @@ async function startServer() {
       if (!id) return res.status(400).json({ error: 'Invalid fleet ID.' });
       const [deleted] = await db.delete(fleet).where(eq(fleet.id, id)).returning();
       if (!deleted) return res.status(404).json({ error: 'Fleet record not found.' });
+      void deleteFleetFromSupabase(deleted.unitCode);
 
       await logAudit({
         actorEmail: req.user!.email,
@@ -4455,13 +4604,18 @@ async function startServer() {
         })
         .returning();
 
+      let createdProfile = null;
       if (licenseNumber && vehicleType && vehicleNumber) {
-        await db.insert(driversProfile).values({
-          userId: newUser.id,
-          licenseNumber,
-          vehicleType,
-          vehicleNumber,
-        });
+        const [dp] = await db
+          .insert(driversProfile)
+          .values({
+            userId: newUser.id,
+            licenseNumber,
+            vehicleType,
+            vehicleNumber,
+          })
+          .returning();
+        createdProfile = dp;
       }
 
       const [created] = await db
@@ -4476,6 +4630,17 @@ async function startServer() {
           notes: notes || null,
         })
         .returning();
+
+      void syncUserToSupabase(newUser);
+      if (createdProfile) void syncDriverProfileToSupabase(createdProfile, newUser.email);
+      if (created) {
+        void syncRelatedEntitiesByIds({ fleetId: created.assignedTruckId }).then((rel) =>
+          syncDriverToSupabase(created, {
+            userEmail: newUser.email,
+            assignedTruckUnitCode: rel.fleetUnitCode,
+          })
+        );
+      }
 
       await logAudit({
         actorEmail: req.user!.email,
@@ -4513,6 +4678,15 @@ async function startServer() {
         .where(eq(drivers.id, id))
         .returning();
       if (!updated) return res.status(404).json({ error: 'Driver not found.' });
+      void syncRelatedEntitiesByIds({
+        userId: updated.userId,
+        fleetId: updated.assignedTruckId,
+      }).then((rel) =>
+        syncDriverToSupabase(updated, {
+          userEmail: rel.userEmail,
+          assignedTruckUnitCode: rel.fleetUnitCode,
+        })
+      );
       res.json({ driver: updated });
     } catch {
       res.status(500).json({ error: 'Failed to update driver.' });
@@ -4525,8 +4699,14 @@ async function startServer() {
       if (!id) return res.status(400).json({ error: 'Invalid driver ID.' });
       const [deleted] = await db.delete(drivers).where(eq(drivers.id, id)).returning();
       if (!deleted) return res.status(404).json({ error: 'Driver not found.' });
+      void deleteDriverFromSupabase(deleted.email);
       if (deleted.userId) {
-        await db.update(users).set({ isActive: false }).where(eq(users.id, deleted.userId));
+        const [deactivatedUser] = await db
+          .update(users)
+          .set({ isActive: false })
+          .where(eq(users.id, deleted.userId))
+          .returning();
+        if (deactivatedUser) void syncUserToSupabase(deactivatedUser);
       }
       res.json({ success: true });
     } catch {
@@ -4586,15 +4766,48 @@ async function startServer() {
         })
         .returning();
 
-      await db.update(drivers).set({ status: 'On Trip' }).where(eq(drivers.id, driverId));
+      const [onTripDriver] = await db
+        .update(drivers)
+        .set({ status: 'On Trip' })
+        .where(eq(drivers.id, driverId))
+        .returning();
+      let onTripFleet = null;
       if (fleetId) {
-        await db.update(fleet).set({ status: 'On Trip' }).where(eq(fleet.id, fleetId));
+        const [fl] = await db
+          .update(fleet)
+          .set({ status: 'On Trip' })
+          .where(eq(fleet.id, fleetId))
+          .returning();
+        onTripFleet = fl;
+        if (fl) void syncFleetToSupabase(fl);
       }
+      let dispatchedBooking = null;
       if (bookingId) {
-        await db
+        const [bk] = await db
           .update(bookings)
           .set({ status: 'Dispatched', updatedAt: new Date() })
-          .where(eq(bookings.id, bookingId));
+          .where(eq(bookings.id, bookingId))
+          .returning();
+        dispatchedBooking = bk;
+        if (bk) void syncBookingToSupabase(bk);
+      }
+      if (onTripDriver) {
+        void syncRelatedEntitiesByIds({
+          userId: onTripDriver.userId,
+          fleetId: onTripDriver.assignedTruckId,
+        }).then((rel) =>
+          syncDriverToSupabase(onTripDriver, {
+            userEmail: rel.userEmail,
+            assignedTruckUnitCode: rel.fleetUnitCode,
+          })
+        );
+      }
+      if (created) {
+        void syncTripToSupabase(created, {
+          bookingRef: dispatchedBooking?.bookingRef ?? null,
+          driverEmail: driver.email,
+          fleetUnitCode: onTripFleet?.unitCode ?? null,
+        });
       }
 
       await sendDriverAssignmentEmail({
@@ -4654,13 +4867,26 @@ async function startServer() {
         .where(eq(trips.id, id))
         .returning();
       if (!updated) return res.status(404).json({ error: 'Trip not found.' });
+      void syncRelatedEntitiesByIds({
+        bookingId: updated.bookingId,
+        driverId: updated.driverId,
+        fleetId: updated.fleetId,
+      }).then((rel) =>
+        syncTripToSupabase(updated, {
+          bookingRef: rel.bookingRef,
+          driverEmail: rel.driverEmail,
+          fleetUnitCode: rel.fleetUnitCode,
+        })
+      );
 
       if (updated.bookingId) {
         if (status === 'Delivered') {
-          await db
+          const [completedBooking] = await db
             .update(bookings)
             .set({ status: 'Completed', updatedAt: new Date() })
-            .where(eq(bookings.id, updated.bookingId));
+            .where(eq(bookings.id, updated.bookingId))
+            .returning();
+          if (completedBooking) void syncBookingToSupabase(completedBooking);
         }
         await notifyBookingSubscribers({
           bookingId: updated.bookingId,
@@ -4769,10 +4995,13 @@ async function startServer() {
         .returning();
 
       if (created.bookingId) {
-        await db
+        const [quotedBooking] = await db
           .update(bookings)
           .set({ status: 'Quoted', updatedAt: new Date() })
-          .where(eq(bookings.id, created.bookingId));
+          .where(eq(bookings.id, created.bookingId))
+          .returning();
+        if (quotedBooking) void syncBookingToSupabase(quotedBooking);
+        if (created) void syncQuotationToSupabase(created, quotedBooking?.bookingRef ?? null);
 
         await notifyBookingSubscribers({
           bookingId: created.bookingId,
@@ -4781,6 +5010,8 @@ async function startServer() {
           statusDetail: `Quotation ${quoteNumber} has been prepared for your transport request. Please sign in to the Customer Portal or contact dispatch to confirm.`,
           req,
         });
+      } else if (created) {
+        void syncQuotationToSupabase(created, null);
       }
 
       await logAudit({
@@ -4835,7 +5066,20 @@ async function startServer() {
         })
         .returning();
 
-      await db.update(quotations).set({ status: 'Invoiced' }).where(eq(quotations.id, q.id));
+      const [invoicedQuote] = await db
+        .update(quotations)
+        .set({ status: 'Invoiced' })
+        .where(eq(quotations.id, q.id))
+        .returning();
+      if (inv) {
+        void syncRelatedEntitiesByIds({ bookingId: inv.bookingId }).then((rel) => {
+          void syncInvoiceToSupabase(inv, {
+            quoteNumber: q.quoteNumber,
+            bookingRef: rel.bookingRef,
+          });
+          if (invoicedQuote) void syncQuotationToSupabase(invoicedQuote, rel.bookingRef);
+        });
+      }
 
       await logAudit({
         actorEmail: req.user!.email,
@@ -4920,6 +5164,12 @@ async function startServer() {
         })
         .returning();
 
+      if (created) {
+        void syncRelatedEntitiesByIds({ bookingId: created.bookingId }).then((rel) =>
+          syncInvoiceToSupabase(created, { bookingRef: rel.bookingRef })
+        );
+      }
+
       res.status(201).json({ invoice: created });
     } catch {
       res.status(500).json({ error: 'Failed to create invoice.' });
@@ -4967,6 +5217,19 @@ async function startServer() {
         .where(eq(invoices.id, invoiceId))
         .returning();
 
+      if (payment) void syncPaymentToSupabase(payment, inv.invoiceNumber);
+      if (updatedInv) {
+        void syncRelatedEntitiesByIds({
+          quotationId: updatedInv.quotationId,
+          bookingId: updatedInv.bookingId,
+        }).then((rel) =>
+          syncInvoiceToSupabase(updatedInv, {
+            quoteNumber: rel.quoteNumber,
+            bookingRef: rel.bookingRef,
+          })
+        );
+      }
+
       await logAudit({
         actorEmail: req.user!.email,
         actorRole: 'admin',
@@ -5010,6 +5273,11 @@ async function startServer() {
         .insert(expenses)
         .values({ category, description, amountAed, expenseDate, fleetId })
         .returning();
+      if (created) {
+        void syncRelatedEntitiesByIds({ fleetId: created.fleetId }).then((rel) =>
+          syncExpenseToSupabase(created, rel.fleetUnitCode)
+        );
+      }
       res.status(201).json({ expense: created });
     } catch {
       res.status(500).json({ error: 'Failed to log expense.' });
@@ -5021,6 +5289,7 @@ async function startServer() {
       const id = parsePositiveId(req.params.id);
       if (!id) return res.status(400).json({ error: 'Invalid expense ID.' });
       await db.delete(expenses).where(eq(expenses.id, id));
+      void deleteExpenseFromSupabase(id);
       res.json({ success: true });
     } catch {
       res.status(500).json({ error: 'Failed to delete expense.' });
@@ -5051,6 +5320,7 @@ async function startServer() {
         .set({ status })
         .where(eq(enquiries.id, id))
         .returning();
+      if (updated) void syncEnquiryToSupabase(updated);
       res.json({ enquiry: updated });
     } catch {
       res.status(500).json({ error: 'Failed to update enquiry.' });
@@ -5282,6 +5552,7 @@ async function startServer() {
         ipAddress: req.ip,
       });
       const rows = await db.select().from(siteContent).orderBy(siteContent.id);
+      for (const row of rows) void syncSiteContentToSupabase(row);
       res.json({ content: rows });
     } catch {
       res.status(500).json({ error: 'Failed to update site content.' });
@@ -5467,6 +5738,9 @@ async function startServer() {
           isActive: users.isActive,
         });
 
+      const [fullUpdatedUser] = await db.select().from(users).where(eq(users.id, id)).limit(1);
+      if (fullUpdatedUser) void syncUserToSupabase(fullUpdatedUser);
+
       if (target.role === 'driver') {
         const existingDriver = await db
           .select()
@@ -5474,18 +5748,33 @@ async function startServer() {
           .where(eq(drivers.userId, id))
           .limit(1);
         if (existingDriver[0]) {
-          await db
+          const [updDrv] = await db
             .update(drivers)
             .set({ status: nextActive ? 'Available' : 'Blocked' })
-            .where(eq(drivers.id, existingDriver[0].id));
+            .where(eq(drivers.id, existingDriver[0].id))
+            .returning();
+          if (updDrv) {
+            void syncRelatedEntitiesByIds({ fleetId: updDrv.assignedTruckId }).then((rel) =>
+              syncDriverToSupabase(updDrv, {
+                userEmail: target.email,
+                assignedTruckUnitCode: rel.fleetUnitCode,
+              })
+            );
+          }
         } else if (nextActive) {
-          await db.insert(drivers).values({
-            userId: id,
-            fullName: target.name,
-            phone: target.phone || 'N/A',
-            email: target.email,
-            status: 'Available',
-          });
+          const [insDrv] = await db
+            .insert(drivers)
+            .values({
+              userId: id,
+              fullName: target.name,
+              phone: target.phone || 'N/A',
+              email: target.email,
+              status: 'Available',
+            })
+            .returning();
+          if (insDrv) {
+            void syncDriverToSupabase(insDrv, { userEmail: target.email });
+          }
         }
 
         await sendDriverStatusEmail({
@@ -5534,18 +5823,30 @@ async function startServer() {
           .where(eq(trips.driverId, drv.id))
           .limit(1);
         if (drvTrips.length > 0) {
-          await db
+          const [updDrv] = await db
             .update(drivers)
             .set({ userId: null, status: 'Deleted User' })
-            .where(eq(drivers.id, drv.id));
+            .where(eq(drivers.id, drv.id))
+            .returning();
+          if (updDrv) {
+            void syncRelatedEntitiesByIds({ fleetId: updDrv.assignedTruckId }).then((rel) =>
+              syncDriverToSupabase(updDrv, {
+                userEmail: null,
+                assignedTruckUnitCode: rel.fleetUnitCode,
+              })
+            );
+          }
         } else {
           await db.delete(drivers).where(eq(drivers.id, drv.id));
+          void deleteDriverFromSupabase(drv.email);
         }
       }
 
       await db.delete(driversProfile).where(eq(driversProfile.userId, id));
+      void deleteDriverProfileFromSupabase(target.email);
       await db.delete(passwordResets).where(eq(passwordResets.userId, id));
       await db.delete(users).where(eq(users.id, id));
+      void deleteUserFromSupabase(target.email);
 
       await logAudit({
         actorEmail: req.user!.email,
@@ -5615,6 +5916,9 @@ async function startServer() {
           isActive: users.isActive,
           otpEnabled: users.otpEnabled,
         });
+      const [fullEditedUser] = await db.select().from(users).where(eq(users.id, id)).limit(1);
+      if (fullEditedUser) void syncUserToSupabase(fullEditedUser);
+
       await logAudit({
         actorEmail: req.user!.email,
         actorRole: 'admin',
@@ -5683,9 +5987,28 @@ async function startServer() {
         ipAddress: req.ip,
       });
       const rows = await db.select().from(settings).orderBy(settings.id);
+      for (const row of rows) void syncSettingToSupabase(row);
       res.json({ settings: rows });
     } catch {
       res.status(500).json({ error: 'Failed to update settings.' });
+    }
+  });
+
+  // Admin: Sync all existing portal & CMS data to Supabase
+  app.post('/api/admin/supabase/sync', async (req: AuthRequest, res) => {
+    try {
+      const result = await syncAllPortalDataToSupabase();
+      await logAudit({
+        actorEmail: req.user!.email,
+        actorRole: 'admin',
+        action: 'SUPABASE_PORTAL_SYNC',
+        entityType: 'database',
+        details: result.configured ? JSON.stringify(result.synced) : 'Supabase not configured',
+        ipAddress: req.ip,
+      });
+      res.json(result);
+    } catch {
+      res.status(500).json({ error: 'Failed to sync portal data to Supabase.' });
     }
   });
 
@@ -5845,6 +6168,7 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`GMG TRANSPORT LLC server running on port ${PORT}`);
+    void ensureInitialSeed().then(() => void syncAllPortalDataToSupabase());
   });
 }
 

@@ -221,25 +221,289 @@ INSERT INTO company_licenses (code, title_en, title_ar, detail_en, detail_ar, so
 ON CONFLICT (code) DO NOTHING;
 
 -- ============================================================================
--- PERMISSIONS & COLUMN SAFETY FOR SUPABASE SERVICE ROLE
--- Ensures tables created via Table Editor UI have all columns and service_role access
+-- PORTAL DATA TABLES (Admin, Driver & Customer Portals)
 -- ============================================================================
 
+CREATE TABLE IF NOT EXISTS users (
+  id SERIAL PRIMARY KEY,
+  source_id INTEGER UNIQUE,
+  uid TEXT NOT NULL UNIQUE,
+  email TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  company_name TEXT,
+  phone TEXT,
+  role TEXT NOT NULL DEFAULT 'customer',
+  status TEXT NOT NULL DEFAULT 'active',
+  email_verified BOOLEAN NOT NULL DEFAULT FALSE,
+  otp_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  totp_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS drivers (
+  id SERIAL PRIMARY KEY,
+  source_id INTEGER UNIQUE,
+  user_email TEXT,
+  full_name TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  email TEXT NOT NULL UNIQUE,
+  assigned_truck_unit_code TEXT,
+  status TEXT NOT NULL DEFAULT 'Available',
+  notes TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS drivers_profile (
+  id SERIAL PRIMARY KEY,
+  source_id INTEGER UNIQUE,
+  driver_email TEXT NOT NULL UNIQUE,
+  license_number TEXT NOT NULL UNIQUE,
+  vehicle_type TEXT NOT NULL,
+  vehicle_number TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS trips (
+  id SERIAL PRIMARY KEY,
+  source_id INTEGER UNIQUE,
+  trip_ref TEXT NOT NULL UNIQUE,
+  booking_ref TEXT,
+  driver_email TEXT,
+  fleet_unit_code TEXT,
+  customer_name TEXT NOT NULL,
+  pickup_location TEXT NOT NULL,
+  pickup_lat DOUBLE PRECISION,
+  pickup_lng DOUBLE PRECISION,
+  delivery_location TEXT NOT NULL,
+  delivery_lat DOUBLE PRECISION,
+  delivery_lng DOUBLE PRECISION,
+  container_size TEXT NOT NULL,
+  container_number TEXT,
+  scheduled_date TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'Assigned',
+  pod_photo_path TEXT,
+  pod_notes TEXT,
+  delivered_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS quotations (
+  id SERIAL PRIMARY KEY,
+  source_id INTEGER UNIQUE,
+  quote_number TEXT NOT NULL UNIQUE,
+  booking_ref TEXT,
+  customer_name TEXT NOT NULL,
+  company_name TEXT NOT NULL,
+  customer_email TEXT NOT NULL,
+  customer_phone TEXT,
+  pickup_location TEXT NOT NULL,
+  delivery_location TEXT NOT NULL,
+  service_description TEXT NOT NULL,
+  base_charge_aed DOUBLE PRECISION NOT NULL,
+  additional_charges_aed DOUBLE PRECISION NOT NULL DEFAULT 0,
+  vat_applicable BOOLEAN NOT NULL DEFAULT TRUE,
+  vat_rate_percent DOUBLE PRECISION NOT NULL DEFAULT 5,
+  vat_amount_aed DOUBLE PRECISION NOT NULL,
+  total_amount_aed DOUBLE PRECISION NOT NULL,
+  valid_until TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'Draft',
+  notes TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS invoices (
+  id SERIAL PRIMARY KEY,
+  source_id INTEGER UNIQUE,
+  invoice_number TEXT NOT NULL UNIQUE,
+  quote_number TEXT,
+  booking_ref TEXT,
+  customer_name TEXT NOT NULL,
+  company_name TEXT NOT NULL,
+  customer_email TEXT NOT NULL,
+  pickup_location TEXT NOT NULL,
+  delivery_location TEXT NOT NULL,
+  service_description TEXT NOT NULL,
+  subtotal_aed DOUBLE PRECISION NOT NULL,
+  vat_amount_aed DOUBLE PRECISION NOT NULL,
+  total_amount_aed DOUBLE PRECISION NOT NULL,
+  paid_amount_aed DOUBLE PRECISION NOT NULL DEFAULT 0,
+  due_date TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'Unpaid',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS payments (
+  id SERIAL PRIMARY KEY,
+  source_id INTEGER NOT NULL UNIQUE,
+  invoice_number TEXT,
+  amount_aed DOUBLE PRECISION NOT NULL,
+  payment_method TEXT NOT NULL,
+  reference_no TEXT,
+  payment_date TEXT NOT NULL,
+  notes TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS expenses (
+  id SERIAL PRIMARY KEY,
+  source_id INTEGER NOT NULL UNIQUE,
+  category TEXT NOT NULL,
+  description TEXT NOT NULL,
+  amount_aed DOUBLE PRECISION NOT NULL,
+  expense_date TEXT NOT NULL,
+  fleet_unit_code TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS customer_documents (
+  id SERIAL PRIMARY KEY,
+  source_id INTEGER UNIQUE,
+  doc_uid TEXT NOT NULL UNIQUE,
+  customer_email TEXT NOT NULL,
+  booking_ref TEXT,
+  trip_ref TEXT,
+  title TEXT NOT NULL,
+  category TEXT NOT NULL,
+  folder TEXT NOT NULL DEFAULT 'General',
+  original_filename TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  file_size_bytes INTEGER NOT NULL,
+  storage_provider TEXT NOT NULL DEFAULT 'vault',
+  notes TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS booking_alerts (
+  id SERIAL PRIMARY KEY,
+  source_id INTEGER NOT NULL UNIQUE,
+  booking_ref TEXT NOT NULL,
+  email TEXT NOT NULL,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  last_notified_status TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id SERIAL PRIMARY KEY,
+  source_id INTEGER NOT NULL UNIQUE,
+  actor_email TEXT NOT NULL,
+  actor_role TEXT NOT NULL,
+  action TEXT NOT NULL,
+  entity_type TEXT NOT NULL,
+  entity_id TEXT,
+  details TEXT,
+  ip_address TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- ============================================================================
+-- PERMISSIONS, COLUMN SAFETY & RLS FOR SUPABASE SERVICE ROLE
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS public.fleet (
+  id SERIAL PRIMARY KEY,
+  unit_code TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  truck_type TEXT NOT NULL,
+  container_capacity TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'Available',
+  image_url TEXT NOT NULL,
+  notes TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.site_content (
+  id SERIAL PRIMARY KEY,
+  key TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  value TEXT NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.settings (
+  id SERIAL PRIMARY KEY,
+  key TEXT NOT NULL UNIQUE,
+  value TEXT NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.bookings (
+  id SERIAL PRIMARY KEY,
+  source_id INTEGER,
+  booking_ref TEXT NOT NULL UNIQUE,
+  customer_email TEXT,
+  customer_name TEXT NOT NULL,
+  company_name TEXT NOT NULL,
+  email TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  pickup_location TEXT NOT NULL,
+  pickup_lat DOUBLE PRECISION,
+  pickup_lng DOUBLE PRECISION,
+  delivery_location TEXT NOT NULL,
+  delivery_lat DOUBLE PRECISION,
+  delivery_lng DOUBLE PRECISION,
+  estimated_distance_km DOUBLE PRECISION,
+  estimated_duration_min INTEGER,
+  container_size TEXT NOT NULL,
+  truck_type TEXT NOT NULL,
+  loading_date TEXT NOT NULL,
+  additional_instructions TEXT,
+  document_name TEXT,
+  status TEXT NOT NULL DEFAULT 'Pending Review',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.enquiries (
+  id SERIAL PRIMARY KEY,
+  source_id INTEGER,
+  enquiry_type TEXT NOT NULL,
+  name TEXT NOT NULL,
+  company_name TEXT,
+  email TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  service_type TEXT,
+  pickup_location TEXT,
+  delivery_location TEXT,
+  container_size TEXT,
+  message TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'New',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 ALTER TABLE IF EXISTS public.bookings
+  ADD COLUMN IF NOT EXISTS source_id INTEGER,
   ADD COLUMN IF NOT EXISTS booking_ref TEXT,
+  ADD COLUMN IF NOT EXISTS customer_email TEXT,
   ADD COLUMN IF NOT EXISTS customer_name TEXT,
   ADD COLUMN IF NOT EXISTS company_name TEXT,
   ADD COLUMN IF NOT EXISTS email TEXT,
   ADD COLUMN IF NOT EXISTS phone TEXT,
   ADD COLUMN IF NOT EXISTS pickup_location TEXT,
+  ADD COLUMN IF NOT EXISTS pickup_lat DOUBLE PRECISION,
+  ADD COLUMN IF NOT EXISTS pickup_lng DOUBLE PRECISION,
   ADD COLUMN IF NOT EXISTS delivery_location TEXT,
+  ADD COLUMN IF NOT EXISTS delivery_lat DOUBLE PRECISION,
+  ADD COLUMN IF NOT EXISTS delivery_lng DOUBLE PRECISION,
+  ADD COLUMN IF NOT EXISTS estimated_distance_km DOUBLE PRECISION,
+  ADD COLUMN IF NOT EXISTS estimated_duration_min INTEGER,
   ADD COLUMN IF NOT EXISTS container_size TEXT,
   ADD COLUMN IF NOT EXISTS truck_type TEXT,
   ADD COLUMN IF NOT EXISTS loading_date TEXT,
   ADD COLUMN IF NOT EXISTS additional_instructions TEXT,
-  ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'Pending Review';
+  ADD COLUMN IF NOT EXISTS document_name TEXT,
+  ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'Pending Review',
+  ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_bookings_booking_ref_unique ON public.bookings (booking_ref);
 
 ALTER TABLE IF EXISTS public.enquiries
+  ADD COLUMN IF NOT EXISTS source_id INTEGER,
   ADD COLUMN IF NOT EXISTS enquiry_type TEXT,
   ADD COLUMN IF NOT EXISTS name TEXT,
   ADD COLUMN IF NOT EXISTS company_name TEXT,
@@ -252,9 +516,26 @@ ALTER TABLE IF EXISTS public.enquiries
   ADD COLUMN IF NOT EXISTS message TEXT,
   ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'New';
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_enquiries_source_id_unique ON public.enquiries (source_id);
+
+ALTER TABLE IF EXISTS public.users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.drivers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.drivers_profile ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.bookings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.trips ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.quotations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.invoices ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.payments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.expenses ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.enquiries ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.customer_documents ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.booking_alerts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.audit_logs ENABLE ROW LEVEL SECURITY;
+
 GRANT USAGE ON SCHEMA public TO service_role;
 GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO service_role;
 GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO service_role;
 
 NOTIFY pgrst, 'reload schema';
+
 

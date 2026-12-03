@@ -2,6 +2,7 @@ import { and, asc, desc, eq, gt, lt, ne, sql } from 'drizzle-orm';
 import crypto from 'crypto';
 import { db } from './index.ts';
 import { hashPassword } from '../lib/security.ts';
+import { syncAuditLogToSupabase, syncUserToSupabase } from '../lib/supabaseSync.ts';
 import {
   adminOtps,
   auditLogs,
@@ -665,6 +666,7 @@ export async function upsertFirebaseUser(params: {
         })
         .where(eq(users.id, existingByEmail[0].id))
         .returning();
+      if (updated[0]) void syncUserToSupabase(updated[0]);
       return updated[0];
     }
 
@@ -686,6 +688,7 @@ export async function upsertFirebaseUser(params: {
         },
       })
       .returning();
+    if (inserted[0]) void syncUserToSupabase(inserted[0]);
     return inserted[0];
   } catch (error) {
     wrapDbError('Failed to synchronize user account.', error);
@@ -714,7 +717,10 @@ export async function logAudit(params: {
   ipAddress?: string;
 }) {
   try {
-    await db.insert(auditLogs).values(params);
+    const [created] = await db.insert(auditLogs).values(params).returning();
+    if (created) {
+      void syncAuditLogToSupabase(created);
+    }
   } catch (error) {
     console.error('Audit log error:', error);
   }

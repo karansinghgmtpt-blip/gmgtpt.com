@@ -1369,21 +1369,35 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
   const [cfTurnstileToken, setCfTurnstileToken] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [setupStatusLoaded, setSetupStatusLoaded] = useState(false);
+  const [apiConnectionError, setApiConnectionError] = useState<string | null>(null);
   const passkeyEnv = getPasskeyEnvironmentStatus('publickey-credentials-get');
   const [passkeyIframeBlocked, setPasskeyIframeBlocked] = useState(passkeyEnv.blockedByIframePolicy);
   const webAuthnAvailable = passkeyEnv.supported;
 
-  useEffect(() => {
-    fetch('/api/auth/setup-status')
-      .then((r) => safeParseJson(r))
-      .then((d) => {
-        setNeedsAdminClaim(Boolean(d.needsAdminClaim));
-        setSmtpConfigured(Boolean(d.smtpConfigured));
-        setSmtpIssue(d.smtpIssue || null);
-        setSmtpCategory(d.smtpCategory || (d.smtpConfigured ? 'none' : 'unconfigured'));
-      })
-      .catch(() => {});
+  const loadSetupStatus = React.useCallback(async () => {
+    setApiConnectionError(null);
+    try {
+      const { res, data } = await fetchJsonWithRetry('/api/auth/setup-status');
+      if (!res.ok) {
+        throw new Error(data?.error || `Unable to reach authentication service (HTTP ${res.status}).`);
+      }
+      setNeedsAdminClaim(Boolean(data.needsAdminClaim));
+      setSmtpConfigured(Boolean(data.smtpConfigured));
+      setSmtpIssue(data.smtpIssue || null);
+      setSmtpCategory(data.smtpCategory || (data.smtpConfigured ? 'none' : 'unconfigured'));
+      setSetupStatusLoaded(true);
+    } catch (err: any) {
+      setSetupStatusLoaded(false);
+      setApiConnectionError(
+        err?.message || 'Unable to reach the backend server. Please refresh the page and try again.'
+      );
+    }
   }, []);
+
+  useEffect(() => {
+    void loadSetupStatus();
+  }, [loadSetupStatus]);
 
   useEffect(() => {
     if (user) {
@@ -1602,6 +1616,23 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
                 </div>
               )}
 
+              {apiConnectionError && !error && (
+                <div className="p-3 bg-amber-50 border border-amber-200 text-amber-950 text-xs rounded-md space-y-2">
+                  <p className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                    <span>{apiConnectionError}</span>
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void loadSetupStatus()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 bg-amber-900 text-white text-[11px] font-semibold rounded hover:bg-amber-800 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    Reconnect Server
+                  </button>
+                </div>
+              )}
+
               {error && (
                 <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-md space-y-2">
                   <p>{error}</p>
@@ -1747,9 +1778,11 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
                     />
                   ) : (
                     <p className="text-[11px] text-slate-500">
-                      {smtpConfigured
-                        ? 'SMTP Email OTP 2FA is active when enabled on the admin account.'
-                        : 'Configure SMTP environment secrets to enable Email OTP 2FA & password reset emails.'}
+                      {!setupStatusLoaded
+                        ? 'Checking authentication & Email OTP server status...'
+                        : smtpConfigured
+                          ? 'SMTP Email OTP 2FA is active when enabled on the admin account.'
+                          : 'Configure SMTP environment secrets to enable Email OTP 2FA & password reset emails.'}
                     </p>
                   )}
 
