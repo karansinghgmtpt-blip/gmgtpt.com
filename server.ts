@@ -484,6 +484,36 @@ async function startServer() {
     const scriptSrc = isProd
       ? `script-src 'self' 'nonce-${cspNonce}' https://maps.googleapis.com https://apis.google.com https://challenges.cloudflare.com`
       : `script-src 'self' 'unsafe-inline' 'unsafe-eval' https://maps.googleapis.com https://apis.google.com https://challenges.cloudflare.com`;
+    const configuredApiOrigin = (() => {
+      const raw = (process.env.VITE_API_URL || '').trim();
+      if (!raw || !/^https?:\/\//i.test(raw)) return '';
+      try {
+        return new URL(raw).origin;
+      } catch {
+        return '';
+      }
+    })();
+    const connectSrc = [
+      "'self'",
+      configuredApiOrigin,
+      'ws:',
+      'wss:',
+      'https://firestore.googleapis.com',
+      'https://maps.googleapis.com',
+      'https://routes.googleapis.com',
+      'https://places.googleapis.com',
+      'https://identitytoolkit.googleapis.com',
+      'https://securetoken.googleapis.com',
+      'https://*.googleapis.com',
+      'https://*.firebaseio.com',
+      'https://*.firebaseapp.com',
+      'https://firebasestorage.googleapis.com',
+      'https://*.firebasestorage.app',
+      'https://storage.googleapis.com',
+      'https://challenges.cloudflare.com',
+    ]
+      .filter(Boolean)
+      .join(' ');
     res.setHeader(
       'Content-Security-Policy',
       [
@@ -492,7 +522,7 @@ async function startServer() {
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
         "font-src 'self' data: https://fonts.gstatic.com",
         "img-src 'self' data: blob: https://maps.gstatic.com https://maps.googleapis.com https://lh3.googleusercontent.com https://firebasestorage.googleapis.com https://*.firebasestorage.app",
-        "connect-src 'self' ws: wss: https://firestore.googleapis.com https://maps.googleapis.com https://routes.googleapis.com https://places.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://firebasestorage.googleapis.com https://*.firebasestorage.app https://storage.googleapis.com https://challenges.cloudflare.com",
+        `connect-src ${connectSrc}`,
         "frame-src 'self' blob: https://accounts.google.com https://*.firebaseapp.com https://challenges.cloudflare.com",
         "object-src 'none'",
         "base-uri 'self'",
@@ -525,6 +555,20 @@ async function startServer() {
         }
       }
 
+      const frontendUrl = (process.env.FRONTEND_URL || '').trim();
+      let frontendOrigin = '';
+      let frontendHost = '';
+      if (frontendUrl && /^https?:\/\//i.test(frontendUrl)) {
+        try {
+          const parsedFrontend = new URL(frontendUrl);
+          frontendOrigin = parsedFrontend.origin;
+          frontendHost = parsedFrontend.host.toLowerCase();
+        } catch {
+          frontendOrigin = '';
+          frontendHost = '';
+        }
+      }
+
       let isSameOrigin = false;
       let originHost = '';
       try {
@@ -542,12 +586,20 @@ async function startServer() {
         res.setHeader('Access-Control-Allow-Origin', 'https://gmgtransport.ae');
       } else if (originHost === 'www.gmgtransport.ae') {
         res.setHeader('Access-Control-Allow-Origin', 'https://www.gmgtransport.ae');
+      } else if (originHost === 'gmgtransport.netlify.app') {
+        res.setHeader('Access-Control-Allow-Origin', 'https://gmgtransport.netlify.app');
       } else if (originHost === 'localhost:3000') {
         res.setHeader('Access-Control-Allow-Origin', 'http://localhost:3000');
       } else if (originHost === '127.0.0.1:3000') {
         res.setHeader('Access-Control-Allow-Origin', 'http://127.0.0.1:3000');
+      } else if (originHost === 'localhost:5173') {
+        res.setHeader('Access-Control-Allow-Origin', 'http://localhost:5173');
+      } else if (originHost === '127.0.0.1:5173') {
+        res.setHeader('Access-Control-Allow-Origin', 'http://127.0.0.1:5173');
       } else if (appOrigin && appHost && originHost === appHost) {
         res.setHeader('Access-Control-Allow-Origin', appOrigin);
+      } else if (frontendOrigin && frontendHost && originHost === frontendHost) {
+        res.setHeader('Access-Control-Allow-Origin', frontendOrigin);
       } else {
         matchedCors = false;
       }
@@ -567,6 +619,7 @@ async function startServer() {
 
       if (matchedCors) {
         res.setHeader('Vary', 'Origin');
+        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
         res.setHeader('Access-Control-Allow-Credentials', 'true');
         res.setHeader(
           'Access-Control-Allow-Headers',
@@ -1183,6 +1236,26 @@ async function startServer() {
     } catch (error) {
       console.error('Setup status check failed:', error);
       res.status(500).json({ error: 'Unable to verify setup state.' });
+    }
+  });
+
+  // Email OTP / 2FA status endpoint
+  app.get('/api/otp/status', async (_req, res) => {
+    try {
+      const smtpReady = isSmtpConfigured();
+      const smtpIssueDetail = getSmtpDetailedIssue();
+      res.json({
+        ok: true,
+        smtpConfigured: smtpReady,
+        smtpIssue: smtpReady
+          ? null
+          : 'SMTP email delivery requires valid credentials in Secrets. You can sign in using Owner Google Sign-In.',
+        smtpCategory: smtpReady ? 'none' : (smtpIssueDetail?.category ?? 'unconfigured'),
+        totpSupported: true,
+      });
+    } catch (error) {
+      console.error('OTP status check failed:', error);
+      res.status(500).json({ error: 'Unable to check Email OTP status.' });
     }
   });
 

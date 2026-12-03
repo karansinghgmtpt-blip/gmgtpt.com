@@ -858,19 +858,30 @@ export function parseCookies(cookieHeader: string | undefined): Record<string, s
   return out;
 }
 
+function resolveCookieFlags(res: Response): string {
+  const req = res.req;
+  const forwardedProto = String(req?.headers?.['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const isHttps =
+    Boolean(req?.secure) ||
+    forwardedProto === 'https' ||
+    process.env.NODE_ENV === 'production';
+  return isHttps ? 'HttpOnly; Secure; SameSite=None; Partitioned' : 'HttpOnly; SameSite=Lax';
+}
+
 export function setSessionCookie(res: Response, token: string, ttlSeconds = 86400) {
   res.setHeader(
     'Set-Cookie',
-    `${SESSION_COOKIE_NAME}=${encodeURIComponent(
-      token
-    )}; Path=/; Max-Age=${ttlSeconds}; HttpOnly; Secure; SameSite=None; Partitioned`
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${ttlSeconds}; ${resolveCookieFlags(res)}`
   );
 }
 
 export function clearSessionCookie(res: Response) {
   res.setHeader(
     'Set-Cookie',
-    `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`
+    `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; ${resolveCookieFlags(res)}`
   );
 }
 

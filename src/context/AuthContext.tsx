@@ -5,6 +5,7 @@ import {
   fetchJsonWithRetry,
   isProxyHtmlResponse,
   refreshProxySessionIfNeeded,
+  resolveApiUrl,
   safeParseJson,
 } from '../lib/http';
 import type { AuthUser, UserRole } from '../types';
@@ -122,7 +123,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (currentToken) {
         headers.Authorization = `Bearer ${currentToken}`;
       }
-      await fetch('/api/auth/logout', {
+      await fetch(resolveApiUrl('/api/auth/logout'), {
         method: 'POST',
         credentials: 'include',
         headers,
@@ -160,7 +161,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           if (storedActivity && Date.now() - storedActivity >= PORTAL_INACTIVITY_TIMEOUT_MS) {
             clearStoredLastActivity();
             try {
-              await fetch('/api/auth/logout', {
+              await fetch(resolveApiUrl('/api/auth/logout'), {
                 method: 'POST',
                 credentials: 'include',
                 headers: {
@@ -191,56 +192,34 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         if (fbUser) {
           const idToken = await fbUser.getIdToken();
-          let res = await fetch('/api/auth/me', {
+          const { res, data } = await fetchJsonWithRetry('/api/auth/me', {
             credentials: 'include',
             headers: {
               Authorization: `Bearer ${idToken}`,
               'X-Requested-With': 'XMLHttpRequest',
             },
           });
-          if (isProxyHtmlResponse(res)) {
-            await refreshProxySessionIfNeeded();
-            res = await fetch('/api/auth/me', {
-              credentials: 'include',
-              headers: {
-                Authorization: `Bearer ${idToken}`,
-                'X-Requested-With': 'XMLHttpRequest',
-              },
-            });
-          }
           if (res.ok && active) {
-            const data = await safeParseJson(res);
             if (!readStoredLastActivity()) markActivity();
             setToken(idToken);
             setUser(data.user);
           }
         } else {
           // Restore HttpOnly cookie session on page reload
-          let res = await fetch('/api/auth/me', {
+          const { res, data } = await fetchJsonWithRetry('/api/auth/me', {
             credentials: 'include',
             headers: { 'X-Requested-With': 'XMLHttpRequest' },
           });
-          if (isProxyHtmlResponse(res)) {
-            await refreshProxySessionIfNeeded();
-            res = await fetch('/api/auth/me', {
-              credentials: 'include',
-              headers: { 'X-Requested-With': 'XMLHttpRequest' },
-            });
-          }
           if (res.ok && active) {
-            const data = await safeParseJson(res);
             if (!readStoredLastActivity()) markActivity();
             setUser(data.user);
-          } else if (res.status === 401 && active) {
-            const errData = await safeParseJson(res).catch(() => ({}));
-            if (errData?.idleExpired) {
-              clearStoredLastActivity();
-              setLogoutReason('inactivity');
-            }
+          } else if (res.status === 401 && active && data?.idleExpired) {
+            clearStoredLastActivity();
+            setLogoutReason('inactivity');
           }
         }
       } catch (err) {
-        console.error('Auth sync failed:', err);
+        console.warn('Auth sync retry exhausted:', err);
       } finally {
         if (active) setLoading(false);
       }
@@ -322,14 +301,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (activeToken) {
         headers.set('Authorization', `Bearer ${activeToken}`);
       }
-      let res = await fetch(input, { ...init, credentials: 'include', headers });
+      const target = resolveApiUrl(input);
+      let res = await fetch(target, { ...init, credentials: 'include', headers });
       if (isProxyHtmlResponse(res)) {
         if (res.status === 502 || res.status === 503 || res.status === 504) {
           await new Promise((resolve) => window.setTimeout(resolve, 900));
         } else {
           await refreshProxySessionIfNeeded();
         }
-        res = await fetch(input, { ...init, credentials: 'include', headers });
+        res = await fetch(target, { ...init, credentials: 'include', headers });
       }
       if (res.status === 401 && userRef.current) {
         try {

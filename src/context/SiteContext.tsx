@@ -76,7 +76,7 @@ export function SiteProvider({ children }: { children: React.ReactNode }) {
         setMapsApiKeyConfigured(Boolean(data.mapsApiKeyConfigured));
       }
     } catch (err) {
-      console.error('Failed to load site data:', err);
+      console.warn('Unable to refresh site data from backend; using default copy:', err);
     } finally {
       setLoading(false);
     }

@@ -1369,13 +1369,16 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
   const [cfTurnstileToken, setCfTurnstileToken] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [setupStatusLoaded, setSetupStatusLoaded] = useState(false);
+  const [setupStatusState, setSetupStatusState] = useState<'checking' | 'ready' | 'error'>(
+    'checking'
+  );
   const [apiConnectionError, setApiConnectionError] = useState<string | null>(null);
   const passkeyEnv = getPasskeyEnvironmentStatus('publickey-credentials-get');
   const [passkeyIframeBlocked, setPasskeyIframeBlocked] = useState(passkeyEnv.blockedByIframePolicy);
   const webAuthnAvailable = passkeyEnv.supported;
 
   const loadSetupStatus = React.useCallback(async () => {
+    setSetupStatusState('checking');
     setApiConnectionError(null);
     try {
       const { res, data } = await fetchJsonWithRetry('/api/auth/setup-status');
@@ -1386,9 +1389,9 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
       setSmtpConfigured(Boolean(data.smtpConfigured));
       setSmtpIssue(data.smtpIssue || null);
       setSmtpCategory(data.smtpCategory || (data.smtpConfigured ? 'none' : 'unconfigured'));
-      setSetupStatusLoaded(true);
+      setSetupStatusState('ready');
     } catch (err: any) {
-      setSetupStatusLoaded(false);
+      setSetupStatusState('error');
       setApiConnectionError(
         err?.message || 'Unable to reach the backend server. Please refresh the page and try again.'
       );
@@ -1405,6 +1408,23 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
     }
   }, [user, onNavigate]);
 
+  const syncConnectionFailure = React.useCallback((message: string): boolean => {
+    const lower = message.toLowerCase();
+    const isApiFailure =
+      lower.includes('http 404') ||
+      lower.includes('web page instead of') ||
+      lower.includes('failed to fetch') ||
+      lower.includes('unable to reach') ||
+      lower.includes('network request failed') ||
+      lower.includes('temporarily unavailable') ||
+      lower.includes('preview session expired');
+    if (isApiFailure) {
+      setSetupStatusState('error');
+      setApiConnectionError(message);
+    }
+    return isApiFailure;
+  }, []);
+
   const handleGoogleAdmin = async () => {
     setError(null);
     setLoading(true);
@@ -1412,7 +1432,10 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
       const logged = await signInWithGoogle();
       onNavigate(dashboardForRole(logged.role));
     } catch (err: any) {
-      setError(err.message || 'Owner Google Sign-In failed.');
+      const msg = err?.message || 'Owner Google Sign-In failed.';
+      if (!syncConnectionFailure(msg)) {
+        setError(msg);
+      }
     } finally {
       setLoading(false);
     }
@@ -1430,7 +1453,10 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
       if (err instanceof PasskeyIframeBlockedError) {
         setPasskeyIframeBlocked(true);
       }
-      setError(err?.message || 'Passkey sign-in failed.');
+      const msg = err?.message || 'Passkey sign-in failed.';
+      if (!syncConnectionFailure(msg)) {
+        setError(msg);
+      }
     } finally {
       setLoading(false);
     }
@@ -1527,7 +1553,10 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
         onNavigate('/admin/dashboard');
       }
     } catch (err: any) {
-      setError(err.message);
+      const msg = err?.message || 'Administrator sign-in failed.';
+      if (!syncConnectionFailure(msg)) {
+        setError(msg);
+      }
     } finally {
       setLoading(false);
     }
@@ -1616,12 +1645,21 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
                 </div>
               )}
 
-              {apiConnectionError && !error && (
+              {apiConnectionError && (
                 <div className="p-3 bg-amber-50 border border-amber-200 text-amber-950 text-xs rounded-md space-y-2">
                   <p className="flex items-start gap-2">
                     <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
                     <span>{apiConnectionError}</span>
                   </p>
+                  {typeof window !== 'undefined' &&
+                    window.location.hostname.toLowerCase().endsWith('.netlify.app') && (
+                      <p className="text-[11px] text-amber-900">
+                        Netlify deployment note: push the latest code containing{' '}
+                        <code>public/_redirects</code> and <code>server.ts</code> updates to GitHub{' '}
+                        <code>main</code> so both Netlify and the Render backend deploy the{' '}
+                        <code>/api/*</code> proxy and CORS rules.
+                      </p>
+                    )}
                   <button
                     type="button"
                     onClick={() => void loadSetupStatus()}
@@ -1633,7 +1671,7 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
                 </div>
               )}
 
-              {error && (
+              {error && error !== apiConnectionError && (
                 <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-md space-y-2">
                   <p>{error}</p>
                   {passkeyIframeBlocked && typeof window !== 'undefined' && (
@@ -1778,11 +1816,13 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
                     />
                   ) : (
                     <p className="text-[11px] text-slate-500">
-                      {!setupStatusLoaded
+                      {setupStatusState === 'checking'
                         ? 'Checking authentication & Email OTP server status...'
-                        : smtpConfigured
-                          ? 'SMTP Email OTP 2FA is active when enabled on the admin account.'
-                          : 'Configure SMTP environment secrets to enable Email OTP 2FA & password reset emails.'}
+                        : setupStatusState === 'error'
+                          ? 'Authentication API unreachable — click Reconnect Server above or verify /api routing.'
+                          : smtpConfigured
+                            ? 'SMTP Email OTP 2FA is active when enabled on the admin account.'
+                            : 'Configure SMTP environment secrets to enable Email OTP 2FA & password reset emails.'}
                     </p>
                   )}
 

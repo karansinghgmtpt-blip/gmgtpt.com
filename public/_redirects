@@ -1,0 +1,2 @@
+/api/*  https://gmgtpt-com.onrender.com/api/:splat  200
+/*      /index.html                                 200
