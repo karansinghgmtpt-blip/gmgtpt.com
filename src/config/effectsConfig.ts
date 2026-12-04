@@ -48,6 +48,7 @@ export const EFFECTS_CONFIG = {
   velocitySkewGallery: true,
   scrollSvgLineDraw: true,
   sectionClipReveals: true,
+  pourScroll: true,
 
   // Cursor & Hover Micro-Interactions
   customCursor: true,
@@ -58,9 +59,11 @@ export const EFFECTS_CONFIG = {
   hoverVideoCards: true,
   rgbSplitGlitchHover: true,
   rippleDistortionMedia: true,
+  glassShatter: true,
 
   // Typography & Motion Extras
   splitTextHero: true,
+  followText: true,
   marqueeTicker: true,
   outlinedFillText: true,
   videoMaskedHeadline: true,

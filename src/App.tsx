@@ -5,6 +5,8 @@ import { Navbar } from './components/Navbar';
 import { Footer } from './components/Footer';
 import { InactivityWarningModal } from './components/InactivityWarningModal';
 import { MotionShell, safeStartViewTransition } from './components/MotionShell';
+import { BookTruckPromoModal } from './components/BookTruckPromoModal';
+import { CookieConsentBanner } from './components/CookieConsentBanner';
 import { GlassOTP } from './components/GlassOTP';
 import { WhatsAppFloatingButton } from './components/WhatsAppFloatingButton';
 import { resolveSeoForPath } from './lib/seoMeta';
@@ -33,6 +35,7 @@ import { GmailPage } from './pages/GmailPage';
 import { FormsPage } from './pages/FormsPage';
 import { DocsPage } from './pages/DocsPage';
 import { FlyerPage } from './pages/FlyerPage';
+import { LogoRevealPage } from './pages/LogoRevealPage';
 import { SiteMapPage } from './pages/SiteMapPage';
 import { LegalAndFaqPage } from './pages/LegalAndFaqPage';
 
@@ -177,12 +180,16 @@ function AppRouter() {
         return <DocsPage />;
       case '/flyer':
         return <FlyerPage onNavigate={navigate} />;
+      case '/logo-reveal':
+        return <LogoRevealPage onNavigate={navigate} />;
       case '/sitemap':
         return <SiteMapPage onNavigate={navigate} />;
       case '/faq':
         return <LegalAndFaqPage section="faq" onNavigate={navigate} />;
       case '/privacy-policy':
         return <LegalAndFaqPage section="privacy" onNavigate={navigate} />;
+      case '/cookie-policy':
+        return <LegalAndFaqPage section="cookies" onNavigate={navigate} />;
       case '/terms':
         return <LegalAndFaqPage section="terms" onNavigate={navigate} />;
       case '/cancellation-policy':
@@ -209,6 +216,8 @@ function AppRouter() {
       <main className="flex-1">{renderPage()}</main>
       <Footer onNavigate={navigate} />
       <WhatsAppFloatingButton />
+      <BookTruckPromoModal currentPath={path} onNavigate={navigate} />
+      <CookieConsentBanner onNavigate={navigate} />
       <InactivityWarningModal />
     </div>
   );

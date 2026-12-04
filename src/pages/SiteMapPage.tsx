@@ -166,6 +166,11 @@ const SITE_MAP_GROUPS: SiteMapGroup[] = [
         href: '/flyer',
         description: 'Printable English & Arabic company profile flyer',
       },
+      {
+        label: 'Brand Intro & Logo Reveal',
+        href: '/logo-reveal',
+        description: '5-second 16:9 animated logo reveal player and 4K video export',
+      },
     ],
   },
   {
@@ -178,6 +183,11 @@ const SITE_MAP_GROUPS: SiteMapGroup[] = [
         label: 'Privacy Policy',
         href: '/privacy-policy',
         description: 'How booking and contact details are safeguarded',
+      },
+      {
+        label: 'Cookie Policy',
+        href: '/cookie-policy',
+        description: 'Essential booking cookies, analytics consent & preference controls',
       },
       {
         label: 'Terms & Conditions',

@@ -239,6 +239,7 @@ export function BookTruckPage() {
       formData.append('truckType', truckType);
       formData.append('loadingDate', loadingDate);
       formData.append('additionalInstructions', combinedInstructions);
+      if (cfTurnstileToken) formData.append('cfTurnstileToken', cfTurnstileToken);
       if (documentFile) formData.append('document', documentFile);
 
       const res = await apiFetch('/api/bookings', {

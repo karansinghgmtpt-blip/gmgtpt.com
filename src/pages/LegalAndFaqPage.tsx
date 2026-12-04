@@ -11,10 +11,12 @@ import {
   MessageCircle,
   Phone,
   Scale,
+  ShieldCheck,
 } from 'lucide-react';
 import { useSite } from '../context/SiteContext';
+import { openCookieSettings } from '../lib/cookieConsent';
 
-export type LegalOrFaqSection = 'faq' | 'privacy' | 'terms' | 'cancellation';
+export type LegalOrFaqSection = 'faq' | 'privacy' | 'cookies' | 'terms' | 'cancellation';
 
 interface LegalAndFaqPageProps {
   section: LegalOrFaqSection;
@@ -82,6 +84,14 @@ export function LegalAndFaqPage({ section, onNavigate }: LegalAndFaqPageProps) {
       icon: Lock,
       path: '/privacy-policy',
     },
+    cookies: {
+      title: 'Cookie Policy',
+      eyebrow: 'COOKIE PREFERENCES & TRACKING',
+      subtitle:
+        'Transparent disclosure of how GMG Transport LLC uses essential and optional cookies under UAE PDPL, GDPR, and CCPA principles.',
+      icon: ShieldCheck,
+      path: '/cookie-policy',
+    },
     terms: {
       title: 'Terms & Conditions',
       eyebrow: 'LEGAL & SERVICE AGREEMENT',
@@ -106,6 +116,7 @@ export function LegalAndFaqPage({ section, onNavigate }: LegalAndFaqPageProps) {
   const tabs: { key: LegalOrFaqSection; label: string; path: string }[] = [
     { key: 'faq', label: 'FAQ', path: '/faq' },
     { key: 'privacy', label: 'Privacy Policy', path: '/privacy-policy' },
+    { key: 'cookies', label: 'Cookie Policy', path: '/cookie-policy' },
     { key: 'terms', label: 'Terms & Conditions', path: '/terms' },
     { key: 'cancellation', label: 'Cancellation Policy', path: '/cancellation-policy' },
   ];
@@ -256,6 +267,80 @@ export function LegalAndFaqPage({ section, onNavigate }: LegalAndFaqPageProps) {
                   Booking records are stored using encrypted cloud infrastructure with role-based
                   access limited to authorized dispatchers and assigned drivers. You may request
                   correction or deletion of your contact records at any time via{' '}
+                  <a
+                    href={`mailto:${content.contact_email || 'gmgtpt@gmail.com'}`}
+                    className="text-[#10243A] font-medium underline"
+                  >
+                    {content.contact_email || 'gmgtpt@gmail.com'}
+                  </a>
+                  .
+                </p>
+              </section>
+            </article>
+          )}
+
+          {section === 'cookies' && (
+            <article className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-6 text-sm text-slate-700 leading-relaxed">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4 text-xs text-slate-500">
+                <span>GMG Transport LLC · UAE PDPL, GDPR &amp; CCPA Cookie Standards</span>
+                <button
+                  type="button"
+                  onClick={openCookieSettings}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#10243A] text-white text-xs font-semibold hover:bg-[#193554] transition-colors cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#D6A83E]" />
+                  <span>Manage Cookie Settings</span>
+                </button>
+              </div>
+              <section className="space-y-2">
+                <h2 className="font-display font-bold text-lg text-[#10243A]">
+                  1. What Are Cookies?
+                </h2>
+                <p>
+                  Cookies are small text files placed on your computer or mobile device when you
+                  visit our transportation booking platform. They help remember your dispatch
+                  session, secure portal sign-ins, and improve route planning efficiency.
+                </p>
+              </section>
+              <section className="space-y-2">
+                <h2 className="font-display font-bold text-lg text-[#10243A]">
+                  2. Cookie Categories We Use
+                </h2>
+                <ul className="list-disc pl-5 space-y-2">
+                  <li>
+                    <strong>Strictly Necessary (Always Active):</strong> Essential for truck and
+                    container reservations, customer/driver portal authentication, payment security,
+                    and live shipment tracking.
+                  </li>
+                  <li>
+                    <strong>Analytics (Consent Required):</strong> Helps us understand popular UAE
+                    ports, industrial corridors, and page performance without selling personal data.
+                  </li>
+                  <li>
+                    <strong>Functional (Consent Required):</strong> Remembers saved pickup/drop-off
+                    warehouses, preferred English/Arabic interface language, and quotation form inputs.
+                  </li>
+                  <li>
+                    <strong>Marketing (Consent Required):</strong> Delivers relevant freight rate
+                    promotions and measures campaign effectiveness only if you opt in.
+                  </li>
+                </ul>
+              </section>
+              <section className="space-y-2">
+                <h2 className="font-display font-bold text-lg text-[#10243A]">
+                  3. Retention &amp; Your Choices
+                </h2>
+                <p>
+                  Your cookie preference selection is stored for <strong>12 months</strong>. You may
+                  withdraw consent or update categories at any time via the{' '}
+                  <button
+                    type="button"
+                    onClick={openCookieSettings}
+                    className="font-semibold text-[#10243A] underline decoration-[#D6A83E] underline-offset-4 hover:text-[#8E6512] cursor-pointer"
+                  >
+                    Cookie settings
+                  </button>{' '}
+                  control in the website footer or by emailing{' '}
                   <a
                     href={`mailto:${content.contact_email || 'gmgtpt@gmail.com'}`}
                     className="text-[#10243A] font-medium underline"

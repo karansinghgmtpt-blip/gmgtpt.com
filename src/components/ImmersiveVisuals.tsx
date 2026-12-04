@@ -411,17 +411,28 @@ export function ScrollSvgCorridorLine({ progress }: { progress: number }) {
     ? Math.max(0.08, Math.min(1, progress))
     : 1;
   const offset = pathLength * (1 - clamped);
+  const textOffsetPct = `${Math.round(8 + clamped * 68)}%`;
 
   return (
-    <svg viewBox="0 0 360 36" className="w-full h-8 overflow-visible" aria-hidden="true">
-      <path
-        d="M 10 18 C 80 4, 130 32, 185 18 C 240 4, 290 28, 350 18"
+    <svg viewBox="0 0 360 44" className="w-full h-10 overflow-visible" aria-hidden="true">
+      <defs>
+        <path
+          id="gmgCorridorSpline"
+          d="M 10 24 C 80 10, 130 38, 185 24 C 240 10, 290 34, 350 24"
+        />
+        <linearGradient id="gmgRouteGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stopColor="#D6A83E" />
+          <stop offset="100%" stopColor="#38BDF8" />
+        </linearGradient>
+      </defs>
+      <use
+        href="#gmgCorridorSpline"
         fill="none"
         stroke="rgba(255,255,255,0.12)"
         strokeWidth="2"
       />
-      <path
-        d="M 10 18 C 80 4, 130 32, 185 18 C 240 4, 290 28, 350 18"
+      <use
+        href="#gmgCorridorSpline"
         fill="none"
         stroke="url(#gmgRouteGrad)"
         strokeWidth="2.5"
@@ -429,12 +440,20 @@ export function ScrollSvgCorridorLine({ progress }: { progress: number }) {
         strokeDasharray={pathLength}
         strokeDashoffset={offset}
       />
-      <defs>
-        <linearGradient id="gmgRouteGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-          <stop offset="0%" stopColor="#D6A83E" />
-          <stop offset="100%" stopColor="#38BDF8" />
-        </linearGradient>
-      </defs>
+      {EFFECTS_CONFIG.followText && (
+        <text
+          fill="#F3D48B"
+          fontSize="8.5"
+          fontFamily="JetBrains Mono, monospace"
+          fontWeight="600"
+          letterSpacing="1.6"
+          dy="-6"
+        >
+          <textPath href="#gmgCorridorSpline" startOffset={textOffsetPct}>
+            PORT GATE · TRANSIT · POD
+          </textPath>
+        </text>
+      )}
     </svg>
   );
 }
@@ -912,4 +931,895 @@ export function LottieDispatchIcon({ className = 'w-11 h-11' }: { className?: st
   }, []);
 
   return <div ref={hostRef} className={className} aria-hidden="true" />;
+}
+
+/* ---------------------------------------------------------------------------
+   Physics-Driven Glass Shatter Animation Engine & Interactive Shatter Media
+   --------------------------------------------------------------------------- */
+export interface GlassShatterPayload {
+  x: number;
+  y: number;
+  intensity?: 'subtle' | 'medium' | 'dramatic';
+  palette?: 'crystal' | 'emerald';
+}
+
+interface GlassShard {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  rot: number;
+  vRot: number;
+  tilt: number;
+  vTilt: number;
+  alpha: number;
+  decay: number;
+  gravity: number;
+  vertices: Array<{ x: number; y: number }>;
+  fill: string;
+  edge: string;
+}
+
+interface CrackSpoke {
+  points: Array<{ x: number; y: number }>;
+  width: number;
+}
+
+interface FractureBurst {
+  cx: number;
+  cy: number;
+  age: number;
+  maxCrackAge: number;
+  shockRadius: number;
+  maxShockRadius: number;
+  spokes: CrackSpoke[];
+  shards: GlassShard[];
+}
+
+export function triggerGlobalGlassShatter(
+  clientX?: number,
+  clientY?: number,
+  options?: { intensity?: 'subtle' | 'medium' | 'dramatic'; palette?: 'crystal' | 'emerald' }
+) {
+  if (typeof window === 'undefined' || !EFFECTS_CONFIG.glassShatter || prefersReducedMotion()) {
+    return;
+  }
+  const x = typeof clientX === 'number' && clientX > 0 ? clientX : window.innerWidth * 0.5;
+  const y = typeof clientY === 'number' && clientY > 0 ? clientY : window.innerHeight * 0.45;
+  window.dispatchEvent(
+    new CustomEvent<GlassShatterPayload>('gmg:glass-shatter', {
+      detail: {
+        x,
+        y,
+        intensity: options?.intensity ?? 'medium',
+        palette: options?.palette ?? 'crystal',
+      },
+    })
+  );
+}
+
+function createFractureBurst(
+  cx: number,
+  cy: number,
+  intensity: 'subtle' | 'medium' | 'dramatic' = 'medium',
+  palette: 'crystal' | 'emerald' = 'crystal'
+): FractureBurst {
+  const shardCount = intensity === 'dramatic' ? 38 : intensity === 'medium' ? 24 : 16;
+  const spokeCount = intensity === 'dramatic' ? 14 : intensity === 'medium' ? 10 : 7;
+  const speedScale = intensity === 'dramatic' ? 1.35 : intensity === 'medium' ? 1 : 0.78;
+
+  const fills =
+    palette === 'emerald'
+      ? [
+          'rgba(255, 255, 255, 0.34)',
+          'rgba(52, 211, 153, 0.30)',
+          'rgba(167, 243, 208, 0.26)',
+          'rgba(214, 168, 62, 0.22)',
+        ]
+      : [
+          'rgba(255, 255, 255, 0.36)',
+          'rgba(56, 189, 248, 0.26)',
+          'rgba(214, 168, 62, 0.22)',
+          'rgba(226, 232, 240, 0.28)',
+        ];
+
+  const spokes: CrackSpoke[] = [];
+  for (let i = 0; i < spokeCount; i += 1) {
+    const baseAngle = (Math.PI * 2 * i) / spokeCount + (Math.random() - 0.5) * 0.35;
+    const len = (55 + Math.random() * 110) * speedScale;
+    const segs = 4;
+    const pts: Array<{ x: number; y: number }> = [{ x: cx, y: cy }];
+    for (let s = 1; s <= segs; s += 1) {
+      const dist = (len * s) / segs;
+      const jitterAngle = baseAngle + (Math.random() - 0.5) * 0.24;
+      pts.push({
+        x: cx + Math.cos(jitterAngle) * dist,
+        y: cy + Math.sin(jitterAngle) * dist,
+      });
+    }
+    spokes.push({ points: pts, width: 0.7 + Math.random() * 0.9 });
+  }
+
+  const shards: GlassShard[] = [];
+  for (let i = 0; i < shardCount; i += 1) {
+    const angle = (Math.PI * 2 * i) / shardCount + (Math.random() - 0.5) * 0.45;
+    const radialOffset = 4 + Math.random() * 24;
+    const speed = (3.2 + Math.random() * 7.8) * speedScale;
+    const size = (8 + Math.random() * 16) * (intensity === 'dramatic' ? 1.15 : 0.95);
+    const vertCount = Math.random() > 0.45 ? 3 : 4;
+    const vertices: Array<{ x: number; y: number }> = [];
+    for (let v = 0; v < vertCount; v += 1) {
+      const va = (Math.PI * 2 * v) / vertCount + (Math.random() - 0.5) * 0.55;
+      const vr = size * (0.55 + Math.random() * 0.75);
+      vertices.push({ x: Math.cos(va) * vr, y: Math.sin(va) * vr });
+    }
+
+    shards.push({
+      x: cx + Math.cos(angle) * radialOffset,
+      y: cy + Math.sin(angle) * radialOffset,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed - (1.2 + Math.random() * 2.2),
+      rot: Math.random() * Math.PI * 2,
+      vRot: (Math.random() - 0.5) * 0.22,
+      tilt: Math.random() * Math.PI,
+      vTilt: (Math.random() - 0.5) * 0.16,
+      alpha: 0.95,
+      decay: 0.016 + Math.random() * 0.012,
+      gravity: 0.26 + Math.random() * 0.12,
+      vertices,
+      fill: fills[i % fills.length],
+      edge:
+        palette === 'emerald'
+          ? 'rgba(209, 250, 229, 0.85)'
+          : 'rgba(255, 255, 255, 0.82)',
+    });
+  }
+
+  return {
+    cx,
+    cy,
+    age: 0,
+    maxCrackAge: 22,
+    shockRadius: 6,
+    maxShockRadius: 115 * speedScale,
+    spokes,
+    shards,
+  };
+}
+
+function stepAndDrawBursts(
+  ctx: CanvasRenderingContext2D,
+  bursts: FractureBurst[],
+  width: number,
+  height: number
+): FractureBurst[] {
+  ctx.clearRect(0, 0, width, height);
+  const alive: FractureBurst[] = [];
+
+  for (const burst of bursts) {
+    burst.age += 1;
+
+    // 1. Expanding crystalline shockwave & spiderweb hairline fractures
+    if (burst.age <= burst.maxCrackAge) {
+      const crackAlpha = Math.max(0, 1 - burst.age / burst.maxCrackAge);
+      burst.shockRadius += (burst.maxShockRadius - burst.shockRadius) * 0.24;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(burst.cx, burst.cy, burst.shockRadius, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(255, 255, 255, ${(crackAlpha * 0.55).toFixed(3)})`;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      for (const spoke of burst.spokes) {
+        ctx.beginPath();
+        spoke.points.forEach((pt, idx) => {
+          if (idx === 0) ctx.moveTo(pt.x, pt.y);
+          else ctx.lineTo(pt.x, pt.y);
+        });
+        ctx.strokeStyle = `rgba(241, 245, 249, ${(crackAlpha * 0.72).toFixed(3)})`;
+        ctx.lineWidth = spoke.width;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 2. Tumbling faceted glass shards with specular bevels
+    const activeShards: GlassShard[] = [];
+    for (const shard of burst.shards) {
+      shard.vx *= 0.985;
+      shard.vy = shard.vy * 0.985 + shard.gravity;
+      shard.x += shard.vx;
+      shard.y += shard.vy;
+      shard.rot += shard.vRot;
+      shard.tilt += shard.vTilt;
+      shard.alpha -= shard.decay;
+
+      if (shard.alpha <= 0.02) continue;
+      activeShards.push(shard);
+
+      const scaleY = 0.35 + 0.65 * Math.abs(Math.cos(shard.tilt));
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, Math.min(1, shard.alpha));
+      ctx.translate(shard.x, shard.y);
+      ctx.rotate(shard.rot);
+      ctx.scale(1, scaleY);
+
+      ctx.beginPath();
+      shard.vertices.forEach((v, idx) => {
+        if (idx === 0) ctx.moveTo(v.x, v.y);
+        else ctx.lineTo(v.x, v.y);
+      });
+      ctx.closePath();
+
+      ctx.fillStyle = shard.fill;
+      ctx.fill();
+      ctx.strokeStyle = shard.edge;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      // Internal specular sheen diagonal across shard facet
+      if (shard.vertices.length >= 3) {
+        ctx.beginPath();
+        ctx.moveTo(shard.vertices[0].x * 0.65, shard.vertices[0].y * 0.65);
+        ctx.lineTo(shard.vertices[2].x * 0.65, shard.vertices[2].y * 0.65);
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+        ctx.lineWidth = 0.7;
+        ctx.stroke();
+      }
+
+      ctx.restore();
+    }
+
+    burst.shards = activeShards;
+    if (burst.shards.length > 0 || burst.age <= burst.maxCrackAge) {
+      alive.push(burst);
+    }
+  }
+
+  return alive;
+}
+
+export function GlassShatterOverlay() {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const burstsRef = useRef<FractureBurst[]>([]);
+  const rafRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!EFFECTS_CONFIG.glassShatter || prefersReducedMotion()) return;
+
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const syncCanvasSize = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.max(1, Math.floor(window.innerWidth * dpr));
+      canvas.height = Math.max(1, Math.floor(window.innerHeight * dpr));
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+    syncCanvasSize();
+
+    const tick = () => {
+      burstsRef.current = stepAndDrawBursts(
+        ctx,
+        burstsRef.current,
+        window.innerWidth,
+        window.innerHeight
+      );
+      if (burstsRef.current.length > 0) {
+        rafRef.current = window.requestAnimationFrame(tick);
+      } else {
+        ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+        rafRef.current = 0;
+      }
+    };
+
+    const onShatter = (e: Event) => {
+      const detail = (e as CustomEvent<GlassShatterPayload>).detail;
+      if (!detail) return;
+      burstsRef.current.push(
+        createFractureBurst(detail.x, detail.y, detail.intensity, detail.palette)
+      );
+      if (!rafRef.current) {
+        rafRef.current = window.requestAnimationFrame(tick);
+      }
+    };
+
+    window.addEventListener('resize', syncCanvasSize);
+    window.addEventListener('gmg:glass-shatter', onShatter);
+
+    return () => {
+      window.removeEventListener('resize', syncCanvasSize);
+      window.removeEventListener('gmg:glass-shatter', onShatter);
+      if (rafRef.current) {
+        window.cancelAnimationFrame(rafRef.current);
+      }
+    };
+  }, []);
+
+  if (!EFFECTS_CONFIG.glassShatter || prefersReducedMotion()) return null;
+
+  return (
+    <canvas
+      ref={canvasRef}
+      aria-hidden="true"
+      className="fixed inset-0 w-full h-full pointer-events-none z-[160]"
+    />
+  );
+}
+
+/* ---------------------------------------------------------------------------
+   Interactive Frosted Glass Pane Media Card (Shatters on Hover / Click)
+   --------------------------------------------------------------------------- */
+export function ShatterGlassMedia({
+  src,
+  alt,
+  className = '',
+}: {
+  src: string;
+  alt: string;
+  className?: string;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const burstsRef = useRef<FractureBurst[]>([]);
+  const rafRef = useRef<number>(0);
+  const [shattered, setShattered] = useState(false);
+
+  const allowShatter = EFFECTS_CONFIG.glassShatter && !prefersReducedMotion();
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current) window.cancelAnimationFrame(rafRef.current);
+    };
+  }, []);
+
+  const triggerLocalBurst = (relX: number, relY: number) => {
+    if (!allowShatter) return;
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext('2d');
+    if (!canvas || !ctx) return;
+
+    canvas.width = Math.max(1, canvas.offsetWidth);
+    canvas.height = Math.max(1, canvas.offsetHeight);
+
+    burstsRef.current.push(createFractureBurst(relX, relY, 'medium', 'crystal'));
+
+    if (!rafRef.current) {
+      const tick = () => {
+        burstsRef.current = stepAndDrawBursts(
+          ctx,
+          burstsRef.current,
+          canvas.width,
+          canvas.height
+        );
+        if (burstsRef.current.length > 0) {
+          rafRef.current = window.requestAnimationFrame(tick);
+        } else {
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          rafRef.current = 0;
+        }
+      };
+      rafRef.current = window.requestAnimationFrame(tick);
+    }
+  };
+
+  const handleInteraction = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!allowShatter) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    setShattered(true);
+    triggerLocalBurst(e.clientX - rect.left, e.clientY - rect.top);
+  };
+
+  return (
+    <div
+      className={`relative overflow-hidden select-none ${className}`}
+      onMouseEnter={handleInteraction}
+      onClick={handleInteraction}
+      onMouseLeave={() => setShattered(false)}
+    >
+      <SafeImage
+        src={src}
+        alt={alt}
+        className={`w-full h-full object-cover transition-transform duration-500 ease-out ${
+          shattered ? 'scale-[1.06]' : 'scale-100'
+        }`}
+      />
+
+      {/* Frosted Glass Pane Layer that fractures away on hover/click */}
+      {allowShatter && (
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-0 transition-all duration-300 ${
+            shattered
+              ? 'opacity-0 backdrop-blur-0 scale-105'
+              : 'opacity-100 backdrop-blur-[2px] bg-gradient-to-br from-white/[0.10] via-sky-200/[0.04] to-transparent'
+          }`}
+        >
+          <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/45 to-transparent" />
+        </div>
+      )}
+
+      {/* Local Glass Fracture Canvas */}
+      <canvas
+        ref={canvasRef}
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 w-full h-full z-10"
+      />
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------------------
+   Pour Scroll Stream (Global Scroll-Velocity Liquid Pour Spine & Droplets)
+   --------------------------------------------------------------------------- */
+interface PourDrop {
+  x: number;
+  y: number;
+  vy: number;
+  r: number;
+  alpha: number;
+  color: string;
+}
+
+export function PourScrollStream() {
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const streamRef = useRef<HTMLDivElement | null>(null);
+  const dropletTipRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    if (!EFFECTS_CONFIG.pourScroll || prefersReducedMotion()) return;
+
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext('2d') || null;
+    const drops: PourDrop[] = [];
+    let lastScrollY = window.scrollY;
+    let currentRatio = 0;
+    let velocityStretch = 0;
+    let rafId = 0;
+
+    const syncCanvas = () => {
+      if (!canvas || !trackRef.current) return;
+      canvas.width = 24;
+      canvas.height = Math.max(120, trackRef.current.clientHeight);
+    };
+    syncCanvas();
+
+    const step = () => {
+      const doc = document.documentElement;
+      const scrollable = Math.max(1, doc.scrollHeight - window.innerHeight);
+      const targetRatio = Math.min(1, Math.max(0.02, window.scrollY / scrollable));
+      const deltaY = window.scrollY - lastScrollY;
+      lastScrollY = window.scrollY;
+
+      currentRatio += (targetRatio - currentRatio) * 0.22;
+      const targetStretch = Math.min(1.65, Math.abs(deltaY) * 0.04);
+      velocityStretch += (targetStretch - velocityStretch) * 0.25;
+
+      const trackHeight = trackRef.current?.clientHeight || 320;
+      const fillHeightPx = currentRatio * trackHeight;
+
+      if (streamRef.current) {
+        streamRef.current.style.transform = `scaleY(${currentRatio.toFixed(4)})`;
+      }
+      if (dropletTipRef.current) {
+        const stretchY = (1 + velocityStretch * 0.55).toFixed(3);
+        dropletTipRef.current.style.transform = `translate3d(0, ${fillHeightPx.toFixed(
+          1
+        )}px, 0) scaleY(${stretchY})`;
+      }
+
+      if (Math.abs(deltaY) > 6 && drops.length < 18 && canvas) {
+        drops.push({
+          x: 12 + (Math.random() - 0.5) * 4,
+          y: Math.min(canvas.height - 8, fillHeightPx),
+          vy: (deltaY > 0 ? 1.8 : -0.8) + Math.random() * 1.4,
+          r: 1.3 + Math.random() * 1.5,
+          alpha: 0.85,
+          color: Math.random() > 0.35 ? '214, 168, 62' : '56, 189, 248',
+        });
+      }
+
+      if (canvas && ctx) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        for (let i = drops.length - 1; i >= 0; i -= 1) {
+          const d = drops[i];
+          d.vy += 0.14;
+          d.y += d.vy;
+          d.alpha -= 0.028;
+          if (d.alpha <= 0.02 || d.y > canvas.height) {
+            drops.splice(i, 1);
+            continue;
+          }
+          ctx.beginPath();
+          ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(${d.color}, ${d.alpha.toFixed(2)})`;
+          ctx.fill();
+        }
+      }
+
+      const needsMoreFrames =
+        Math.abs(targetRatio - currentRatio) > 0.001 ||
+        velocityStretch > 0.02 ||
+        drops.length > 0;
+
+      if (needsMoreFrames) {
+        rafId = window.requestAnimationFrame(step);
+      } else {
+        rafId = 0;
+      }
+    };
+
+    const kick = () => {
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(step);
+      }
+    };
+
+    window.addEventListener('scroll', kick, { passive: true });
+    window.addEventListener('resize', syncCanvas, { passive: true });
+    kick();
+
+    return () => {
+      window.removeEventListener('scroll', kick);
+      window.removeEventListener('resize', syncCanvas);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, []);
+
+  if (!EFFECTS_CONFIG.pourScroll || prefersReducedMotion()) return null;
+
+  return (
+    <div
+      aria-hidden="true"
+      className="hidden xl:flex fixed right-3 top-24 bottom-12 w-6 pointer-events-none z-40 flex-col items-center"
+    >
+      <div
+        ref={trackRef}
+        className="relative w-full h-full flex justify-center"
+      >
+        {/* Subtle Glass Vessel Track */}
+        <div className="w-[3px] h-full rounded-full bg-slate-400/15 backdrop-blur-xs overflow-hidden">
+          <div
+            ref={streamRef}
+            className="w-full h-full origin-top rounded-full bg-gradient-to-b from-[#D6A83E] via-[#F3D48B] to-[#38BDF8]"
+            style={{ transform: 'scaleY(0.02)' }}
+          />
+        </div>
+
+        {/* Elastic Liquid Meniscus Droplet Tip */}
+        <div
+          ref={dropletTipRef}
+          className="absolute -top-1.5 w-2.5 h-3.5 rounded-full bg-gradient-to-b from-[#F3D48B] to-[#38BDF8] shadow-[0_0_12px_rgba(214,168,62,0.75)] origin-top"
+          style={{ transform: 'translate3d(0, 6px, 0)' }}
+        />
+
+        {/* Scroll-Velocity Falling Micro-Droplets */}
+        <canvas
+          ref={canvasRef}
+          className="absolute inset-0 w-6 h-full pointer-events-none"
+        />
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------------------
+   Pour Scroll Section Transition (Liquid Stream Pouring Into Wave Pool)
+   --------------------------------------------------------------------------- */
+export function PourScrollWaveTransition({
+  topBg = '#07111E',
+  bottomBg = '#F2F5F8',
+  accentColor = '#D6A83E',
+}: {
+  topBg?: string;
+  bottomBg?: string;
+  accentColor?: string;
+}) {
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const [pourProgress, setPourProgress] = useState<number>(0.45);
+
+  useEffect(() => {
+    if (!EFFECTS_CONFIG.pourScroll || prefersReducedMotion()) {
+      setPourProgress(1);
+      return;
+    }
+
+    let rafId = 0;
+    const update = () => {
+      rafId = 0;
+      const el = wrapRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const vh = window.innerHeight || 800;
+      const raw = (vh - rect.top) / (vh * 0.72 + rect.height);
+      const clamped = Math.max(0.08, Math.min(1, raw));
+      setPourProgress(clamped);
+    };
+
+    const onScroll = () => {
+      if (!rafId) rafId = window.requestAnimationFrame(update);
+    };
+
+    update();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, []);
+
+  if (!EFFECTS_CONFIG.pourScroll) return null;
+
+  const streamScale = Math.min(1, pourProgress * 1.25);
+  const waveLift = (1 - pourProgress) * 18;
+
+  return (
+    <div
+      ref={wrapRef}
+      aria-hidden="true"
+      className="relative w-full h-16 sm:h-24 overflow-hidden select-none pointer-events-none"
+      style={{ backgroundColor: topBg }}
+    >
+      {/* Vertical Liquid Pour Column */}
+      <div
+        className="absolute left-1/2 -translate-x-1/2 top-0 w-3 sm:w-4 h-full origin-top rounded-b-full opacity-85"
+        style={{
+          background: `linear-gradient(180deg, ${accentColor} 0%, #F3D48B 60%, #38BDF8 100%)`,
+          transform: `scaleY(${streamScale.toFixed(3)})`,
+          boxShadow: `0 0 22px ${accentColor}88`,
+        }}
+      />
+
+      {/* Double Animated Meniscus Liquid Wave */}
+      <div
+        className="absolute inset-x-0 bottom-0 h-14 sm:h-20"
+        style={{
+          transform: `translate3d(0, ${waveLift.toFixed(1)}px, 0)`,
+          transition: 'transform 120ms ease-out',
+        }}
+      >
+        {/* Back Translucent Gold/Cyan Wave */}
+        <svg
+          viewBox="0 0 1440 80"
+          preserveAspectRatio="none"
+          className="gmg-pour-wave-path-slow absolute bottom-0 left-0 w-[200%] h-full opacity-55"
+        >
+          <path
+            d="M0,44 C180,10 360,72 540,40 C720,8 900,72 1080,40 C1260,10 1350,55 1440,44 L1440,80 L0,80 Z"
+            fill={accentColor}
+            fillOpacity="0.28"
+          />
+        </svg>
+
+        {/* Front Solid Destination Surface Wave */}
+        <svg
+          viewBox="0 0 1440 80"
+          preserveAspectRatio="none"
+          className="gmg-pour-wave-path absolute bottom-0 left-0 w-[200%] h-full"
+        >
+          <path
+            d="M0,36 C160,68 320,12 480,38 C640,64 800,12 960,38 C1120,64 1280,18 1440,36 L1440,80 L0,80 Z"
+            fill={bottomBg}
+          />
+        </svg>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------------------
+   Pointer-Following Kinetic Headline Characters (Desktop Fine-Pointer)
+   --------------------------------------------------------------------------- */
+export function PointerFollowText({
+  text,
+  className = '',
+  accentColor = '#F3D48B',
+}: {
+  text: string;
+  className?: string;
+  accentColor?: string;
+}) {
+  const containerRef = useRef<HTMLSpanElement | null>(null);
+  const charRefs = useRef<Array<HTMLSpanElement | null>>([]);
+  const [active, setActive] = useState(false);
+
+  const allowFollow =
+    EFFECTS_CONFIG.followText && !prefersReducedMotion() && typeof window !== 'undefined';
+
+  const onMouseMove = (e: React.MouseEvent<HTMLSpanElement>) => {
+    if (!allowFollow || !isFinePointerDesktop()) return;
+    if (!active) setActive(true);
+    const radius = 115;
+
+    charRefs.current.forEach((span) => {
+      if (!span) return;
+      const rect = span.getBoundingClientRect();
+      const cx = rect.left + rect.width * 0.5;
+      const cy = rect.top + rect.height * 0.5;
+      const dx = e.clientX - cx;
+      const dy = e.clientY - cy;
+      const dist = Math.hypot(dx, dy);
+
+      if (dist < radius) {
+        const pull = (1 - dist / radius) * 0.28;
+        const tx = Math.max(-7, Math.min(7, dx * pull));
+        const ty = Math.max(-6, Math.min(6, dy * pull));
+        const scale = 1 + (1 - dist / radius) * 0.08;
+        span.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${scale.toFixed(3)})`;
+        span.style.color = dist < 56 ? accentColor : '';
+      } else {
+        span.style.transform = 'translate3d(0, 0, 0) scale(1)';
+        span.style.color = '';
+      }
+    });
+  };
+
+  const onMouseLeave = () => {
+    setActive(false);
+    charRefs.current.forEach((span) => {
+      if (!span) return;
+      span.style.transform = 'translate3d(0, 0, 0) scale(1)';
+      span.style.color = '';
+    });
+  };
+
+  if (!allowFollow) {
+    return <span className={className}>{text}</span>;
+  }
+
+  let charCounter = 0;
+  const words = text.split(' ');
+
+  return (
+    <span
+      ref={containerRef}
+      aria-label={text}
+      onMouseMove={onMouseMove}
+      onMouseLeave={onMouseLeave}
+      className={`inline ${className}`}
+    >
+      {words.map((word, wIdx) => (
+        <span
+          key={`${word}-${wIdx}`}
+          className={`inline-block whitespace-nowrap ${wIdx < words.length - 1 ? 'mr-[0.26em]' : ''}`}
+          aria-hidden="true"
+        >
+          {word.split('').map((ch, cIdx) => {
+            const idx = charCounter;
+            charCounter += 1;
+            return (
+              <span
+                key={`${wIdx}-${cIdx}`}
+                ref={(el) => {
+                  charRefs.current[idx] = el;
+                }}
+                className="gmg-follow-char"
+              >
+                {ch}
+              </span>
+            );
+          })}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/* ---------------------------------------------------------------------------
+   Scroll-Following Dual Kinetic Text Lanes (Follows Vertical Scroll Direction)
+   --------------------------------------------------------------------------- */
+export function ScrollFollowTextBand() {
+  const sectionRef = useRef<HTMLDivElement | null>(null);
+  const topLaneRef = useRef<HTMLDivElement | null>(null);
+  const bottomLaneRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!EFFECTS_CONFIG.followText || prefersReducedMotion()) return;
+
+    let currentTopX = 0;
+    let currentBottomX = 0;
+    let rafId = 0;
+
+    const update = () => {
+      rafId = 0;
+      const section = sectionRef.current;
+      if (!section) return;
+      const rect = section.getBoundingClientRect();
+      const vh = window.innerHeight || 800;
+      const progress = Math.max(-0.5, Math.min(1.5, (vh - rect.top) / (vh + rect.height)));
+
+      const targetTopX = (progress - 0.5) * -140;
+      const targetBottomX = (progress - 0.5) * 140;
+
+      currentTopX += (targetTopX - currentTopX) * 0.2;
+      currentBottomX += (targetBottomX - currentBottomX) * 0.2;
+
+      if (topLaneRef.current) {
+        topLaneRef.current.style.transform = `translate3d(${currentTopX.toFixed(1)}px, 0, 0)`;
+      }
+      if (bottomLaneRef.current) {
+        bottomLaneRef.current.style.transform = `translate3d(${currentBottomX.toFixed(1)}px, 0, 0)`;
+      }
+
+      if (
+        Math.abs(targetTopX - currentTopX) > 0.3 ||
+        Math.abs(targetBottomX - currentBottomX) > 0.3
+      ) {
+        rafId = window.requestAnimationFrame(update);
+      }
+    };
+
+    const onScroll = () => {
+      if (!rafId) rafId = window.requestAnimationFrame(update);
+    };
+
+    update();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, []);
+
+  if (!EFFECTS_CONFIG.followText) return null;
+
+  const laneOne = [
+    'JEBEL ALI PORT',
+    'KHALIFA PORT KIZAD',
+    'MUSSAFAH ICAD',
+    'DUBAI INDUSTRIAL CITY',
+    'FUJAIRAH TERMINALS',
+  ];
+  const laneTwo = [
+    '20FT SKELETAL CHASSIS',
+    '40FT HIGH-CUBE HAULAGE',
+    'HEAVY FLATBED CARGO',
+    'PORT-TO-WAREHOUSE DISPATCH',
+    'PHOTOGRAPHIC POD',
+  ];
+
+  return (
+    <section
+      ref={sectionRef}
+      aria-label="UAE Freight Corridors"
+      className="bg-[#07111E] border-y border-white/10 py-6 overflow-hidden select-none"
+    >
+      <div className="space-y-2.5">
+        <div
+          ref={topLaneRef}
+          className="flex items-center justify-center gap-6 whitespace-nowrap will-change-transform"
+        >
+          {[...laneOne, ...laneOne].map((item, i) => (
+            <span key={`top-${i}`} className="inline-flex items-center gap-6">
+              <span className="font-display font-bold text-base sm:text-xl tracking-wide text-white">
+                {item}
+              </span>
+              <span className="text-[#D6A83E] text-sm" aria-hidden="true">
+                ·
+              </span>
+            </span>
+          ))}
+        </div>
+
+        <div
+          ref={bottomLaneRef}
+          className="flex items-center justify-center gap-6 whitespace-nowrap will-change-transform"
+        >
+          {[...laneTwo, ...laneTwo].map((item, i) => (
+            <span key={`bot-${i}`} className="inline-flex items-center gap-6">
+              <span className="font-mono font-semibold text-xs sm:text-sm tracking-widest text-[#F3D48B]">
+                {item}
+              </span>
+              <span className="text-[#38BDF8] text-xs" aria-hidden="true">
+                /
+              </span>
+            </span>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
 }

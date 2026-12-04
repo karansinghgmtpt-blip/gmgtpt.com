@@ -16,6 +16,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import cozyInteriorBg from '../assets/images/cozy_interior_backdrop_1795683902202.jpg';
+import { triggerGlobalGlassShatter } from './ImmersiveVisuals';
 
 export interface GlassOTPProps {
   /** Destination email address (masked automatically for display). */
@@ -122,6 +123,7 @@ export const GlassOTP: React.FC<GlassOTPProps> = ({
   const [verifiedAt, setVerifiedAt] = useState<Date>(() => new Date());
   const [bgFailed, setBgFailed] = useState<boolean>(false);
 
+  const cardRef = useRef<HTMLDivElement | null>(null);
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
   const timersRef = useRef<number[]>([]);
   const verifyingLockRef = useRef<boolean>(false);
@@ -208,6 +210,13 @@ export const GlassOTP: React.FC<GlassOTPProps> = ({
 
         scheduleTimer(() => {
           setPhase('success_merge');
+          const rect = cardRef.current?.getBoundingClientRect();
+          if (rect) {
+            triggerGlobalGlassShatter(rect.left + rect.width * 0.5, rect.top + rect.height * 0.48, {
+              intensity: 'dramatic',
+              palette: 'emerald',
+            });
+          }
         }, gridDuration);
 
         scheduleTimer(() => {
@@ -463,10 +472,30 @@ export const GlassOTP: React.FC<GlassOTPProps> = ({
 
         {/* Centered Frosted-Glass VisionOS / iOS Card (360px wide, <= 92vw on mobile) */}
         <motion.div
+          ref={cardRef}
           layout={!shouldReduceMotion}
           transition={SPRING_SMOOTH}
           className="relative z-10 w-[360px] max-w-[92vw] rounded-[30px] backdrop-blur-2xl bg-gradient-to-b from-white/5 via-[#1c130e]/35 to-black/30 border border-white/15 p-7 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.24),0_32px_80px_-16px_rgba(0,0,0,0.78)] overflow-hidden"
         >
+          {/* Brief Hairline Glass Crack Web Overlay on Wrong Code */}
+          {hasError && phase === 'input' && !shouldReduceMotion && (
+            <svg
+              key={`crack-${errorCount}`}
+              viewBox="0 0 360 440"
+              aria-hidden="true"
+              className="gmg-shatter-flash pointer-events-none absolute inset-0 w-full h-full z-20"
+            >
+              <g stroke="rgba(255,255,255,0.48)" strokeWidth="1" fill="none" strokeLinecap="round">
+                <path d="M180 220 L132 182 L94 148" />
+                <path d="M180 220 L226 176 L278 156" />
+                <path d="M180 220 L248 242 L310 278" />
+                <path d="M180 220 L122 252 L68 296" />
+                <path d="M180 220 L194 142 L208 92" />
+                <path d="M132 182 L148 214 L122 252" />
+                <path d="M226 176 L216 218 L248 242" />
+              </g>
+            </svg>
+          )}
           {/* Subtle Inner Top Specular Highlight */}
           <div
             aria-hidden="true"

@@ -19,6 +19,8 @@ interface SiteContextValue {
   content: Record<string, string>;
   settings: Record<string, string>;
   mapsApiKeyConfigured: boolean;
+  turnstileEnabled: boolean;
+  turnstileSiteKey: string;
   loading: boolean;
   refreshSite: () => Promise<void>;
   getWhatsAppUrl: (customText?: string) => string;
@@ -55,6 +57,8 @@ export function SiteProvider({ children }: { children: React.ReactNode }) {
     vat_enabled: 'true',
   });
   const [mapsApiKeyConfigured, setMapsApiKeyConfigured] = useState(false);
+  const [turnstileEnabled, setTurnstileEnabled] = useState(false);
+  const [turnstileSiteKey, setTurnstileSiteKey] = useState('');
   const [loading, setLoading] = useState(true);
 
   const refreshSite = useCallback(async () => {
@@ -74,6 +78,8 @@ export function SiteProvider({ children }: { children: React.ReactNode }) {
           ...(data.whatsappNumber ? { whatsapp_number: String(data.whatsappNumber) } : {}),
         }));
         setMapsApiKeyConfigured(Boolean(data.mapsApiKeyConfigured));
+        setTurnstileEnabled(Boolean(data.turnstileEnabled));
+        setTurnstileSiteKey(String(data.turnstileSiteKey || '').trim());
       }
     } catch (err) {
       console.warn('Unable to refresh site data from backend; using default copy:', err);
@@ -106,6 +112,8 @@ export function SiteProvider({ children }: { children: React.ReactNode }) {
         content,
         settings,
         mapsApiKeyConfigured,
+        turnstileEnabled,
+        turnstileSiteKey,
         loading,
         refreshSite,
         getWhatsAppUrl,
@@ -114,6 +122,10 @@ export function SiteProvider({ children }: { children: React.ReactNode }) {
       {children}
     </SiteContext.Provider>
   );
+}
+
+export function useOptionalSite() {
+  return useContext(SiteContext);
 }
 
 export function useSite() {

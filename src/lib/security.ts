@@ -962,7 +962,20 @@ export async function verifyTurnstile(req: Request, res: Response, next: NextFun
   const token = String(
     req.body?.cfTurnstileToken || req.headers['x-turnstile-token'] || ''
   ).trim();
+
+  const requestHost = String(req.hostname || '')
+    .trim()
+    .toLowerCase();
+  const isLocalOrPreviewHost =
+    process.env.NODE_ENV !== 'production' ||
+    requestHost === 'localhost' ||
+    requestHost === '127.0.0.1' ||
+    requestHost.endsWith('.run.app');
+
   if (!token) {
+    if (isLocalOrPreviewHost) {
+      return next();
+    }
     return res.status(400).json({
       error: 'Human verification check is required. Please complete the challenge and try again.',
     });

@@ -1,5 +1,6 @@
 import React from 'react';
 import { useSite } from '../context/SiteContext';
+import { openCookieSettings } from '../lib/cookieConsent';
 
 export function Footer({ onNavigate }: { onNavigate: (path: string) => void }) {
   const { content, getWhatsAppUrl } = useSite();
@@ -152,6 +153,14 @@ export function Footer({ onNavigate }: { onNavigate: (path: string) => void }) {
           <div className="flex flex-wrap items-center justify-center gap-4">
             <button type="button" onClick={() => onNavigate('/privacy-policy')} className="hover:text-white cursor-pointer">
               Privacy Policy
+            </button>
+            <span aria-hidden="true" className="text-slate-600">·</span>
+            <button type="button" onClick={() => onNavigate('/cookie-policy')} className="hover:text-white cursor-pointer">
+              Cookie Policy
+            </button>
+            <span aria-hidden="true" className="text-slate-600">·</span>
+            <button type="button" onClick={openCookieSettings} className="hover:text-white cursor-pointer">
+              Cookie settings
             </button>
             <span aria-hidden="true" className="text-slate-600">·</span>
             <button type="button" onClick={() => onNavigate('/terms')} className="hover:text-white cursor-pointer">

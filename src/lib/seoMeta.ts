@@ -161,6 +161,15 @@ export const ROUTE_SEO_MAP: Record<string, RouteSeoEntry> = {
     imageAlt: 'GMG Transport LLC Privacy Policy',
     robots: 'index, follow',
   },
+  '/cookie-policy': {
+    path: '/cookie-policy',
+    title: 'Cookie Policy | GMG Transport LLC',
+    description:
+      'Learn how GMG Transport LLC uses essential and optional cookies for container truck bookings, portal security, and analytics under UAE PDPL and GDPR.',
+    imageFile: 'og-home.jpg',
+    imageAlt: 'GMG Transport LLC Cookie Policy',
+    robots: 'index, follow',
+  },
   '/terms': {
     path: '/terms',
     title: 'Terms & Conditions | GMG Transport LLC',
@@ -618,6 +627,7 @@ export const XML_SITEMAP_ENTRIES: XmlSitemapEntry[] = [
   { path: '/faq', changefreq: 'monthly', priority: '0.7' },
   { path: '/flyer', changefreq: 'monthly', priority: '0.6' },
   { path: '/privacy-policy', changefreq: 'yearly', priority: '0.4' },
+  { path: '/cookie-policy', changefreq: 'yearly', priority: '0.4' },
   { path: '/terms', changefreq: 'yearly', priority: '0.4' },
   { path: '/cancellation-policy', changefreq: 'yearly', priority: '0.4' },
   { path: '/sitemap', changefreq: 'monthly', priority: '0.5' },

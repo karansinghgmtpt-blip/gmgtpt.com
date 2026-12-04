@@ -29,9 +29,13 @@ import {
   HoverVideoCard,
   LottieDispatchIcon,
   MorphingLiquidBlob,
+  PointerFollowText,
+  PourScrollWaveTransition,
   RippleMedia,
+  ScrollFollowTextBand,
   ScrollScrubCanvas,
   ScrollSvgCorridorLine,
+  ShatterGlassMedia,
   VideoMaskedDisplay,
   WebGLAuroraBg,
   handleCardTiltLeave,
@@ -39,6 +43,7 @@ import {
   handleMagneticLeave,
   handleMagneticMove,
   triggerButtonRipple,
+  triggerGlobalGlassShatter,
 } from '../components/ImmersiveVisuals';
 
 gsap.registerPlugin(ScrollTrigger);
@@ -127,7 +132,7 @@ const HOME_SERVICES = [
   {
     num: '03',
     mode: 'container',
-    mediaKind: 'image' as const,
+    mediaKind: 'shatter' as const,
     title: 'Empty Container Shifting',
     desc: 'Rapid empty container repositioning between yards, depots, and shipping line terminals with disciplined turnaround.',
     span: 'md:col-span-1',
@@ -366,6 +371,29 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
         });
       }
 
+      // Pour-scroll liquid top-down wipe reveal
+      if (EFFECTS_CONFIG.pourScroll) {
+        gsap.utils.toArray<HTMLElement>('.gmg-pour-reveal').forEach((el) => {
+          gsap.fromTo(
+            el,
+            { clipPath: 'inset(0% 0% 100% 0%)', opacity: 0.35, y: -16 },
+            {
+              clipPath: 'inset(0% 0% 0% 0%)',
+              opacity: 1,
+              y: 0,
+              duration: 0.85,
+              ease: 'power2.out',
+              clearProps: 'clip-path,transform,opacity',
+              scrollTrigger: {
+                trigger: el,
+                start: 'top 86%',
+                once: true,
+              },
+            },
+          );
+        });
+      }
+
       // Image zoom-out on scroll
       if (EFFECTS_CONFIG.scrollImageZoomOut) {
         gsap.utils.toArray<HTMLElement>('.gmg-zoom-out-frame img').forEach((img) => {
@@ -547,10 +575,12 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
               <div className="pt-2 flex flex-wrap items-center gap-3.5">
                 <button
                   type="button"
+                  data-follow-text="Open Booking"
                   onMouseMove={handleMagneticMove}
                   onMouseLeave={handleMagneticLeave}
                   onClick={(e) => {
                     triggerButtonRipple(e);
+                    triggerGlobalGlassShatter(e.clientX, e.clientY, { intensity: 'medium' });
                     onNavigate('/book');
                   }}
                   className="gmg-ripple-btn inline-flex items-center gap-2 px-6 py-3.5 bg-[#D6A83E] text-[#07111E] font-semibold text-sm rounded-md hover:bg-[#e5ba54] transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer"
@@ -560,10 +590,12 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
                 </button>
                 <button
                   type="button"
+                  data-follow-text="Get Quote"
                   onMouseMove={handleMagneticMove}
                   onMouseLeave={handleMagneticLeave}
                   onClick={(e) => {
                     triggerButtonRipple(e);
+                    triggerGlobalGlassShatter(e.clientX, e.clientY, { intensity: 'subtle' });
                     onNavigate('/quote');
                   }}
                   className="gmg-ripple-btn inline-flex items-center gap-2 px-6 py-3.5 bg-white/10 backdrop-blur-sm text-white border border-white/20 font-semibold text-sm rounded-md hover:bg-white/20 transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer"
@@ -625,7 +657,11 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
 
                 <button
                   type="button"
-                  onClick={() => onNavigate('/track')}
+                  data-follow-text="Live Tracker"
+                  onClick={(e) => {
+                    triggerGlobalGlassShatter(e.clientX, e.clientY, { intensity: 'medium' });
+                    onNavigate('/track');
+                  }}
                   className="w-full py-2.5 px-4 rounded-md bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-white flex items-center justify-between transition-colors cursor-pointer"
                 >
                   <span>Track Existing Booking Reference</span>
@@ -656,6 +692,8 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
       )}
 
       <VideoMaskedDisplay title="GMG UAE" />
+
+      <PourScrollWaveTransition topBg="#07111E" bottomBg="#F2F5F8" accentColor="#D6A83E" />
 
       {/* 3. VERIFIED KPI COUNTERS & PUBLIC TRACK MY BOOKING */}
       <section className="bg-[#F2F5F8] border-b border-slate-200">
@@ -698,7 +736,7 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
       </section>
 
       <section className="py-12 bg-white border-b border-slate-200">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 gmg-reveal">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 gmg-pour-reveal">
           <TrackMyBooking onNavigate={onNavigate} />
         </div>
       </section>
@@ -713,8 +751,9 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
                 Core Capabilities
               </p>
               <h2 className="font-display font-bold text-3xl sm:text-4xl tracking-tight text-balance">
-                Container, Flatbed &{' '}
-                <span className="gmg-gradient-text">Commercial Cargo</span> Solutions
+                <PointerFollowText text="Container, Flatbed &" />{' '}
+                <span className="gmg-gradient-text">Commercial Cargo</span>{' '}
+                <PointerFollowText text="Solutions" />
               </h2>
             </div>
 
@@ -785,6 +824,8 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
                       />
                     ) : svc.mediaKind === 'glitch' ? (
                       <GlitchMedia src={svc.image} alt={svc.title} className="w-full h-full" />
+                    ) : svc.mediaKind === 'shatter' ? (
+                      <ShatterGlassMedia src={svc.image} alt={svc.title} className="w-full h-full" />
                     ) : (
                       <SafeImage
                         src={svc.image}
@@ -976,6 +1017,7 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
                 type="button"
                 onClick={(e) => {
                   triggerButtonRipple(e);
+                  triggerGlobalGlassShatter(e.clientX, e.clientY, { intensity: 'dramatic' });
                   onNavigate('/book');
                 }}
                 className="gmg-ripple-btn px-5 py-2.5 bg-[#D6A83E] text-[#07111E] text-xs font-semibold rounded-md hover:bg-[#e5ba54] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
@@ -987,6 +1029,8 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
         </div>
       </section>
 
+      <PourScrollWaveTransition topBg="#07111E" bottomBg="#FFFFFF" accentColor="#38BDF8" />
+
       {/* 7. HORIZONTAL-SCROLL FLEET SHOWCASE (SCROLL VELOCITY SKEW + IMAGE ZOOM-OUT + RIPPLE) */}
       <section ref={horizWrapRef} className="bg-white py-16 lg:py-20 overflow-hidden">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mb-8">
@@ -996,7 +1040,10 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
                 Fleet & Corridors
               </p>
               <h2 className="font-display font-bold text-3xl text-[#10243A] mt-1 tracking-tight">
-                Active Fleet Deployment Showcase
+                <PointerFollowText
+                  text="Active Fleet Deployment Showcase"
+                  accentColor="#D6A83E"
+                />
               </h2>
             </div>
 
@@ -1027,6 +1074,7 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
             {filteredGallery.map((card) => (
               <article
                 key={card.id}
+                data-follow-text="View Fleet Specs"
                 className="gmg-skew-card lg:w-[400px] lg:shrink-0 bg-[#F2F5F8] border border-slate-200 rounded-xl overflow-hidden flex flex-col"
               >
                 <div className="gmg-zoom-out-frame h-56 overflow-hidden">
@@ -1131,6 +1179,7 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
               <button
                 key={hub.name}
                 type="button"
+                data-follow-text="View Corridor"
                 onMouseMove={handleMagneticMove}
                 onMouseLeave={handleMagneticLeave}
                 onClick={() => onNavigate('/coverage')}
@@ -1149,6 +1198,8 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
           </div>
         </div>
       </section>
+
+      <ScrollFollowTextBand />
 
       {/* 9. CONSTELLATION PARTICLES + TESTIMONIALS (WITH SKELETON HYDRATION) */}
       <section className="relative py-20 bg-[#07111E] text-white overflow-hidden">
@@ -1239,7 +1290,7 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
                   Direct Dispatch Desk
                 </p>
                 <h2 className="font-display font-bold text-3xl tracking-tight text-balance">
-                  Ready to Schedule a Container or Flatbed Movement?
+                  <PointerFollowText text="Ready to Schedule a Container or Flatbed Movement?" />
                 </h2>
                 <p className="text-sm text-slate-300 leading-relaxed">
                   Send your pickup terminal, delivery zone, and cargo details below for a quick
