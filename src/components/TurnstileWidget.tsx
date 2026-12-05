@@ -21,6 +21,14 @@ declare global {
   }
 }
 
+export const TURNSTILE_RESET_EVENT = 'gmg:turnstile-reset';
+
+export function resetTurnstileWidgets(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(TURNSTILE_RESET_EVENT));
+  }
+}
+
 let cachedFallbackSiteKey: string | null = null;
 let fallbackSiteKeyPromise: Promise<string> | null = null;
 
@@ -64,18 +72,17 @@ export function TurnstileWidget({
   const siteCtx = useOptionalSite();
   const [fallbackKey, setFallbackKey] = useState<string>(cachedFallbackSiteKey || '');
   const [resolvingKey, setResolvingKey] = useState<boolean>(false);
+  const [hasToken, setHasToken] = useState(false);
 
-  const directKey = (
-    siteKey ||
-    import.meta.env.VITE_TURNSTILE_SITE_KEY ||
-    siteCtx?.turnstileSiteKey ||
-    ''
-  ).trim();
-  const effectiveKey = directKey || fallbackKey;
+  // Prefer the backend's live turnstileSiteKey (paired with TURNSTILE_SECRET_KEY) over stale build-time Vite env
+  const backendKey = (siteCtx?.turnstileSiteKey || fallbackKey || '').trim();
+  const buildKey = (import.meta.env.VITE_TURNSTILE_SITE_KEY || '').trim();
+  const effectiveKey = (siteKey || backendKey || (siteCtx?.loading ? '' : buildKey)).trim();
   const isPreviewHost = isPreviewOrLocalBrowser();
 
   useEffect(() => {
-    if (directKey) return;
+    if (siteKey || (siteCtx && !siteCtx.loading && siteCtx.turnstileSiteKey)) return;
+    if (siteCtx?.loading) return;
     let active = true;
     setResolvingKey(true);
     void fetchFallbackTurnstileKey().then((resolved) => {
@@ -87,7 +94,7 @@ export function TurnstileWidget({
     return () => {
       active = false;
     };
-  }, [directKey]);
+  }, [siteKey, siteCtx]);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const widgetIdRef = useRef<string | null>(null);
@@ -109,6 +116,7 @@ export function TurnstileWidget({
     }
     setWidgetError(false);
     setErrorCode(null);
+    setHasToken(false);
     try {
       widgetIdRef.current = window.turnstile.render(containerRef.current, {
         sitekey: effectiveKey,
@@ -116,12 +124,15 @@ export function TurnstileWidget({
         callback: (token) => {
           setWidgetError(false);
           setErrorCode(null);
+          setHasToken(Boolean(token));
           onTokenRef.current(token);
         },
         'expired-callback': () => {
+          setHasToken(false);
           onTokenRef.current('');
         },
         'error-callback': (code) => {
+          setHasToken(false);
           onTokenRef.current('');
           setErrorCode(code !== undefined && code !== null ? String(code) : null);
           setWidgetError(true);
@@ -129,11 +140,39 @@ export function TurnstileWidget({
       });
       return true;
     } catch {
+      setHasToken(false);
       onTokenRef.current('');
       setWidgetError(true);
       return false;
     }
   }, [effectiveKey, isPreviewHost, theme]);
+
+  const refreshChallenge = useCallback(() => {
+    setHasToken(false);
+    onTokenRef.current('');
+    if (widgetIdRef.current && window.turnstile) {
+      try {
+        setWidgetError(false);
+        setErrorCode(null);
+        window.turnstile.reset(widgetIdRef.current);
+        return;
+      } catch {
+        // Fall through to full re-render
+      }
+    }
+    void renderWidget();
+  }, [renderWidget]);
+
+  useEffect(() => {
+    if (isPreviewHost) return;
+    const handleReset = () => {
+      refreshChallenge();
+    };
+    window.addEventListener(TURNSTILE_RESET_EVENT, handleReset);
+    return () => {
+      window.removeEventListener(TURNSTILE_RESET_EVENT, handleReset);
+    };
+  }, [isPreviewHost, refreshChallenge]);
 
   useEffect(() => {
     if (isPreviewHost || !effectiveKey || !containerRef.current) return;
@@ -220,6 +259,21 @@ export function TurnstileWidget({
         ref={containerRef}
         className={widgetError ? 'hidden' : 'min-h-[65px]'}
       />
+      {!widgetError && hasToken && (
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={refreshChallenge}
+            className={`text-[11px] underline cursor-pointer ${
+              theme === 'dark'
+                ? 'text-slate-400 hover:text-slate-200'
+                : 'text-slate-500 hover:text-[#10243A]'
+            }`}
+          >
+            Refresh verification check
+          </button>
+        </div>
+      )}
       {widgetError && (
         <div
           className={`text-xs flex items-start justify-between gap-2 px-3 py-2.5 rounded border ${
@@ -236,7 +290,7 @@ export function TurnstileWidget({
           </span>
           <button
             type="button"
-            onClick={() => void renderWidget()}
+            onClick={() => void refreshChallenge()}
             className="font-semibold underline cursor-pointer shrink-0"
           >
             Retry

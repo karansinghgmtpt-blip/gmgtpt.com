@@ -944,17 +944,21 @@ export function decryptSecretValue(stored: string | null | undefined): string | 
 
 /* ---------------- BOT PROTECTION (CLOUDFLARE TURNSTILE) ---------------- */
 
+export function readCleanTurnstileEnv(name: string): string {
+  const raw = (process.env[name] || '').trim();
+  return raw.replace(/^(['"])(.*)\1$/, '$2').trim();
+}
+
+export function getTurnstileSiteKeyEnv(): string {
+  return readCleanTurnstileEnv('VITE_TURNSTILE_SITE_KEY') || readCleanTurnstileEnv('TURNSTILE_SITE_KEY');
+}
+
 export function isTurnstileConfigured(): boolean {
-  return Boolean(
-    process.env.TURNSTILE_SECRET_KEY &&
-      process.env.TURNSTILE_SECRET_KEY.trim().length > 0 &&
-      process.env.VITE_TURNSTILE_SITE_KEY &&
-      process.env.VITE_TURNSTILE_SITE_KEY.trim().length > 0
-  );
+  return Boolean(readCleanTurnstileEnv('TURNSTILE_SECRET_KEY') && getTurnstileSiteKeyEnv());
 }
 
 export async function verifyTurnstile(req: Request, res: Response, next: NextFunction) {
-  const secret = (process.env.TURNSTILE_SECRET_KEY || '').trim();
+  const secret = readCleanTurnstileEnv('TURNSTILE_SECRET_KEY');
   if (!secret || !isTurnstileConfigured()) {
     return next();
   }
@@ -978,14 +982,15 @@ export async function verifyTurnstile(req: Request, res: Response, next: NextFun
     }
     return res.status(400).json({
       error: 'Human verification check is required. Please complete the challenge and try again.',
+      turnstileResetRequired: true,
     });
   }
 
   try {
+    // Omit remoteip across multi-hop Netlify/Render reverse proxies to avoid false IP mismatch rejections.
     const formData = new URLSearchParams({
       secret,
       response: token,
-      remoteip: req.ip || '',
     });
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
@@ -995,16 +1000,53 @@ export async function verifyTurnstile(req: Request, res: Response, next: NextFun
       signal: controller.signal,
     });
     clearTimeout(timer);
-    const result = (await resp.json()) as { success?: boolean };
+    const result = (await resp.json()) as {
+      success?: boolean;
+      'error-codes'?: string[];
+      hostname?: string;
+    };
     if (!result.success) {
+      const codes = Array.isArray(result['error-codes']) ? result['error-codes'] : [];
+      console.warn('[Turnstile] siteverify rejected:', {
+        host: requestHost || undefined,
+        widgetHost: result.hostname || undefined,
+        codes,
+      });
+
+      if (codes.includes('invalid-input-secret') || codes.includes('missing-input-secret')) {
+        return res.status(503).json({
+          error:
+            'Cloudflare Turnstile secret key on the server does not match the site key (invalid-input-secret). Verify TURNSTILE_SECRET_KEY matches VITE_TURNSTILE_SITE_KEY in Render Environment Variables.',
+          turnstileResetRequired: true,
+        });
+      }
+
+      if (codes.includes('timeout-or-duplicate')) {
+        return res.status(403).json({
+          error:
+            'Security check expired or was already used on a previous submit. The check has been refreshed—please wait for the checkmark and try again.',
+          turnstileResetRequired: true,
+        });
+      }
+
+      if (codes.includes('invalid-input-response')) {
+        return res.status(403).json({
+          error:
+            'Bot verification token rejected (Site Key and Secret Key do not belong to the same Turnstile widget, or token is invalid). Please refresh the challenge or align your Netlify/Render keys.',
+          turnstileResetRequired: true,
+        });
+      }
+
       return res.status(403).json({
-        error: 'Bot verification failed. Please refresh the challenge and try again.',
+        error: `Bot verification failed${codes.length ? ` (${codes.join(', ')})` : ''}. Please refresh the challenge and try again.`,
+        turnstileResetRequired: true,
       });
     }
     next();
   } catch {
     return res.status(503).json({
       error: 'Unable to verify bot protection challenge right now. Please try again shortly.',
+      turnstileResetRequired: true,
     });
   }
 }

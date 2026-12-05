@@ -154,12 +154,40 @@ export async function safeParseJson<T = any>(res: Response): Promise<T> {
   }
 
   try {
-    return JSON.parse(text) as T;
+    const parsed = JSON.parse(text) as T;
+    if (
+      typeof window !== 'undefined' &&
+      !res.ok &&
+      parsed &&
+      typeof parsed === 'object' &&
+      ((parsed as any).turnstileResetRequired === true ||
+        (typeof (parsed as any).error === 'string' &&
+          /bot verification|human verification|security verification|turnstile/i.test(
+            (parsed as any).error
+          )))
+    ) {
+      window.dispatchEvent(new CustomEvent('gmg:turnstile-reset'));
+    }
+    return parsed;
   } catch {
     throw new Error(
       `Invalid response received from server (HTTP ${res.status}). Please refresh the page and try again.`
     );
   }
+}
+
+function requestHadTurnstileToken(init?: RequestInit): boolean {
+  if (!init || (init.method || 'GET').toUpperCase() !== 'POST') return false;
+  if (typeof init.body === 'string' && init.body.includes('cfTurnstileToken')) {
+    return true;
+  }
+  if (init.headers && typeof init.headers === 'object') {
+    const headersObj = init.headers as Record<string, string>;
+    if (headersObj['x-turnstile-token'] || headersObj['X-Turnstile-Token']) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export async function fetchJsonWithRetry<T = any>(
@@ -208,6 +236,10 @@ export async function fetchJsonWithRetry<T = any>(
     }
 
     const data = await safeParseJson<T>(res);
+    if (!res.ok && typeof window !== 'undefined' && requestHadTurnstileToken(init)) {
+      // Single-use Turnstile tokens are consumed on the first verifyTurnstile attempt even if the route later returns 400/409
+      window.dispatchEvent(new CustomEvent('gmg:turnstile-reset'));
+    }
     return { res, data };
   }
 
@@ -217,5 +249,8 @@ export async function fetchJsonWithRetry<T = any>(
       : new Error('Unable to reach the server. Please try again.');
   }
   const data = await safeParseJson<T>(lastRes);
+  if (!lastRes.ok && typeof window !== 'undefined' && requestHadTurnstileToken(init)) {
+    window.dispatchEvent(new CustomEvent('gmg:turnstile-reset'));
+  }
   return { res: lastRes, data };
 }

@@ -97,6 +97,7 @@ import {
   encryptBackupPayload,
   encryptSecretValue,
   hashOtp,
+  getTurnstileSiteKeyEnv,
   hashPassword,
   hashResetToken,
   inspectUploadedFileOnDisk,
@@ -704,7 +705,7 @@ async function startServer() {
         ),
         smtpConfigured: isSmtpConfigured(),
         turnstileEnabled: isTurnstileConfigured(),
-        turnstileSiteKey: (process.env.VITE_TURNSTILE_SITE_KEY || '').trim(),
+        turnstileSiteKey: getTurnstileSiteKeyEnv(),
         passkeysSupported: true,
       };
     };
@@ -1262,7 +1263,7 @@ async function startServer() {
         : 'SMTP email delivery requires valid credentials in Secrets. You can sign in using Owner Google Sign-In.',
       smtpCategory: smtpReady ? 'none' : (smtpIssueDetail?.category ?? 'unconfigured'),
       turnstileEnabled: isTurnstileConfigured(),
-      turnstileSiteKey: (process.env.VITE_TURNSTILE_SITE_KEY || '').trim(),
+      turnstileSiteKey: getTurnstileSiteKeyEnv(),
       passkeysSupported: true,
       totpSupported: true,
     });

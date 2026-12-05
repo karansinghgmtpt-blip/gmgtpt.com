@@ -4,6 +4,7 @@ import { useSite } from '../context/SiteContext';
 import { fetchJsonWithRetry } from '../lib/http';
 import { UAEHubsMap } from '../components/UAEHubsMap';
 import { TurnstileWidget } from '../components/TurnstileWidget';
+import { SilkRibbon } from '../components/SilkRibbon';
 
 export function ContactPage() {
   const { content, getWhatsAppUrl } = useSite();
@@ -46,25 +47,34 @@ export function ContactPage() {
 
   return (
     <div className="bg-white">
-      <section className="bg-[#10243A] text-white py-14">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-2">
-          <p className="text-xs font-semibold uppercase tracking-wider text-[#D6A83E]">
+      <section className="relative overflow-hidden bg-[#0B1726] text-white py-16 sm:py-20">
+        <SilkRibbon variant="hero" className="absolute inset-0 z-0" />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-[1] bg-gradient-to-r from-[#0B1726]/95 via-[#0B1726]/75 to-[#0B1726]/30"
+        />
+        <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-3">
+          <p className="text-xs font-semibold uppercase tracking-wider text-[#F3D48B]">
             Contact Us
           </p>
-          <h1 className="font-display font-bold text-3xl sm:text-4xl">
+          <h1 className="font-display font-bold text-3xl sm:text-4xl lg:text-5xl tracking-tight">
             Speak With Our UAE Logistics Desk
           </h1>
-          <p className="text-slate-300 text-sm sm:text-base max-w-2xl">
+          <p className="text-slate-200 text-sm sm:text-base max-w-2xl leading-relaxed">
             Direct dispatch support for container haulage, port pickups, and commercial cargo across
             all seven Emirates.
           </p>
         </div>
       </section>
 
-      <section className="py-12">
+      <div className="relative bg-gradient-to-r from-[#0B1726] via-[#10243A] to-[#0B1726] border-y border-[#D6A83E]/25 overflow-hidden">
+        <SilkRibbon variant="divider" className="w-full h-14 sm:h-16" />
+      </div>
+
+      <section className="py-12 sm:py-14">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 lg:grid-cols-12 gap-10">
           <div className="lg:col-span-5 space-y-6">
-            <div className="p-6 bg-[#F2F5F8] border border-slate-200 rounded-lg space-y-4">
+            <div className="p-6 bg-[#F2F5F8] border border-slate-200 border-t-2 border-t-[#D6A83E] rounded-lg space-y-4">
               <h2 className="font-display font-bold text-xl text-[#10243A]">GMG TRANSPORT LLC</h2>
               <div className="space-y-3 text-sm text-slate-700">
                 <div className="flex items-start gap-3">

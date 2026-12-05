@@ -6,7 +6,7 @@ import { useSite } from '../context/SiteContext';
 import { safeParseJson } from '../lib/http';
 import { MapsRoutePicker, type RouteSelection } from '../components/MapsRoutePicker';
 import { TrackMyBooking } from '../components/TrackMyBooking';
-import { TurnstileWidget } from '../components/TurnstileWidget';
+import { TurnstileWidget, resetTurnstileWidgets } from '../components/TurnstileWidget';
 import {
   BOOKING_TIMING,
   EASE_OUT,
@@ -261,6 +261,7 @@ export function BookTruckPage() {
         setJustSubmitted(false);
       }, 280);
     } catch (err: any) {
+      if (cfTurnstileToken) resetTurnstileWidgets();
       setError(err.message);
     } finally {
       setSubmitting(false);
