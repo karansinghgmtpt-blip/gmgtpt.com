@@ -297,7 +297,9 @@ function ForgotPasswordBox({
                 </p>
               </div>
 
-              <SmtpDiagnosticPanel diagnostic={diagnostic} title="Reset Email SMTP Status" />
+              {portalRole === 'admin' && (
+                <SmtpDiagnosticPanel diagnostic={diagnostic} title="Reset Email SMTP Status" />
+              )}
 
               {portalRole === 'admin' && onGoogleSignIn && (
                 <button
@@ -319,7 +321,9 @@ function ForgotPasswordBox({
                 <p>{sentMessage}</p>
               </div>
 
-              <SmtpDiagnosticPanel diagnostic={diagnostic} title="Reset Email SMTP Status" />
+              {portalRole === 'admin' && (
+                <SmtpDiagnosticPanel diagnostic={diagnostic} title="Reset Email SMTP Status" />
+              )}
             </>
           )}
 
@@ -595,12 +599,7 @@ export function CustomerAuthPage({
                 </p>
               </div>
 
-              <SmtpDiagnosticPanel
-                diagnostic={signupConfirmation.diagnostic}
-                title="Welcome Email SMTP Diagnostic"
-              />
-
-              {signupConfirmation.confirmationToken && (
+              {signupConfirmation.confirmationToken && signupConfirmation.diagnostic?.sent && (
                 <button
                   type="button"
                   disabled={resendingWelcome || signupCooldown > 0}
@@ -1074,13 +1073,19 @@ export function DriverAuthPage({
                 </div>
               </div>
 
-              <SmtpDiagnosticPanel
-                diagnostic={driverDiagnostic}
-                title="Application Email SMTP Diagnostic"
-              />
+              {driverDiagnostic?.sent ? (
+                <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs rounded-md flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                  <span>Application confirmation email sent to your registered address.</span>
+                </div>
+              ) : (
+                <div className="p-3 bg-slate-50 border border-slate-200 text-slate-700 text-xs rounded-md leading-relaxed">
+                  Your application is saved in GMG Fleet Dispatch and queued for administrator verification. Once approved, sign in on the Driver Portal with your registered email and password.
+                </div>
+              )}
 
               <div className="flex flex-col sm:flex-row gap-2.5">
-                {confirmationToken && (
+                {confirmationToken && driverDiagnostic?.sent && (
                   <button
                     type="button"
                     disabled={resendingDriver || driverCooldown > 0}

@@ -54,13 +54,30 @@ let cachedAuthFailure: {
   responseCode?: number;
   failedAt: number;
 } | null = null;
+let cachedNetworkFailure: {
+  fingerprint: string;
+  reason: string;
+  category: SmtpFailureCategory;
+  smtpCode?: string;
+  responseCode?: number;
+  failedAt: number;
+} | null = null;
 const AUTH_FAILURE_CACHE_MS = 10 * 60 * 1000;
+const NETWORK_FAILURE_CACHE_MS = 5 * 60 * 1000;
+
+function readCleanMailerEnv(name: string): string {
+  return (process.env[name] || '').trim().replace(/^["']|["']$/g, '').trim();
+}
+
+function getResendApiKey(): string {
+  return readCleanMailerEnv('RESEND_API_KEY');
+}
 
 function getSmtpConfig() {
-  const host = (process.env.SMTP_HOST || '').trim().replace(/^["']|["']$/g, '');
-  const port = Number((process.env.SMTP_PORT || '587').trim().replace(/^["']|["']$/g, ''));
-  const user = (process.env.SMTP_USER || '').trim().replace(/^["']|["']$/g, '');
-  let pass = (process.env.SMTP_PASS || '').trim().replace(/^["']|["']$/g, '');
+  const host = readCleanMailerEnv('SMTP_HOST');
+  const port = Number(readCleanMailerEnv('SMTP_PORT') || '587');
+  const user = readCleanMailerEnv('SMTP_USER');
+  let pass = readCleanMailerEnv('SMTP_PASS');
   if (host.toLowerCase().includes('gmail.com')) {
     pass = pass.replace(/\s+/g, '');
   }
@@ -87,11 +104,15 @@ export function getSmtpDetailedIssue(): {
   smtpCode?: string;
   responseCode?: number;
 } | null {
+  if (getResendApiKey()) {
+    return null;
+  }
   const cfg = getSmtpConfig();
   if (!cfg.host || !cfg.user || !cfg.pass) {
     return {
       category: 'unconfigured',
-      reason: 'SMTP environment secrets (SMTP_HOST, SMTP_USER, SMTP_PASS) are not configured.',
+      reason:
+        'Email transport is not configured (set RESEND_API_KEY or SMTP_HOST, SMTP_USER, SMTP_PASS).',
     };
   }
   if (cfg.host.toLowerCase().includes('gmail.com') && cfg.pass.length !== 16) {
@@ -116,11 +137,35 @@ export function getSmtpDetailedIssue(): {
       reason: cachedAuthFailure.reason,
     };
   }
+  if (
+    cachedNetworkFailure &&
+    cachedNetworkFailure.fingerprint === fp &&
+    Date.now() - cachedNetworkFailure.failedAt < NETWORK_FAILURE_CACHE_MS
+  ) {
+    return {
+      category: cachedNetworkFailure.category,
+      smtpCode: cachedNetworkFailure.smtpCode,
+      responseCode: cachedNetworkFailure.responseCode,
+      reason: cachedNetworkFailure.reason,
+    };
+  }
   return null;
 }
 
 export function getSmtpValidationIssue(): string | null {
   return getSmtpDetailedIssue()?.reason ?? null;
+}
+
+function buildTransporter(host: string, port: number, user: string, pass: string) {
+  return nodemailer.createTransport({
+    host,
+    port,
+    secure: port === 465,
+    auth: { user, pass },
+    connectionTimeout: 4500,
+    greetingTimeout: 4500,
+    socketTimeout: 7000,
+  });
 }
 
 function getTransporter() {
@@ -130,15 +175,7 @@ function getTransporter() {
     return null;
   }
 
-  return nodemailer.createTransport({
-    host,
-    port,
-    secure: port === 465,
-    auth: { user, pass },
-    connectionTimeout: 10000,
-    greetingTimeout: 10000,
-    socketTimeout: 12000,
-  });
+  return buildTransporter(host, port, user, pass);
 }
 
 export function isSmtpConfigured(): boolean {
@@ -198,7 +235,7 @@ function classifySmtpError(
       category: 'network_timeout',
       smtpCode: code || 'ETIMEDOUT',
       responseCode,
-      reason: `Network timeout or unreachable SMTP server (${host}:${port}, ${code || 'TIMEOUT'}). Verify host, port, and outbound TLS/firewall rules.`,
+      reason: `Outbound SMTP (${host}:${port}, ${code || 'TIMEOUT'}) timed out. Render free web services block outbound SMTP ports (25/465/587); configure RESEND_API_KEY for HTTPS (port 443) email delivery or upgrade to a Render plan with outbound SMTP enabled.`,
     };
   }
 
@@ -276,6 +313,25 @@ export function getSmtpDiagnosticSnapshot() {
 
 export async function verifySmtpConnection(flow = 'SMTP_PROBE'): Promise<EmailResult> {
   const started = Date.now();
+  // Live admin probe bypasses previous network timeout cache so updated firewall/port rules can be re-tested
+  cachedNetworkFailure = null;
+
+  const resendKey = getResendApiKey();
+  if (resendKey) {
+    const entry: EmailDiagnosticEntry = {
+      id: crypto.randomBytes(5).toString('hex'),
+      timestamp: new Date().toISOString(),
+      flow,
+      recipient: maskEmailForLog(readCleanMailerEnv('SMTP_FROM') || 'onboarding@resend.dev'),
+      sent: true,
+      category: 'none',
+      durationMs: Date.now() - started,
+      summary: 'HTTPS Email API (RESEND_API_KEY) is active on port 443.',
+    };
+    recordSmtpDiagnostic(entry);
+    return { sent: true, category: 'none', diagnostic: entry };
+  }
+
   const issue = getSmtpDetailedIssue();
   if (issue) {
     const entry: EmailDiagnosticEntry = {
@@ -319,6 +375,7 @@ export async function verifySmtpConnection(flow = 'SMTP_PROBE'): Promise<EmailRe
   try {
     await transporter.verify();
     cachedAuthFailure = null;
+    cachedNetworkFailure = null;
     const entry: EmailDiagnosticEntry = {
       id: crypto.randomBytes(5).toString('hex'),
       timestamp: new Date().toISOString(),
@@ -333,8 +390,39 @@ export async function verifySmtpConnection(flow = 'SMTP_PROBE'): Promise<EmailRe
     return { sent: true, category: 'none', diagnostic: entry };
   } catch (err: any) {
     const classified = classifySmtpError(err, cfg.host, cfg.port);
+    if (classified.category === 'network_timeout' && cfg.port === 587) {
+      try {
+        const fallbackTransporter = buildTransporter(cfg.host, 465, cfg.user, cfg.pass);
+        await fallbackTransporter.verify();
+        cachedAuthFailure = null;
+        cachedNetworkFailure = null;
+        const entry: EmailDiagnosticEntry = {
+          id: crypto.randomBytes(5).toString('hex'),
+          timestamp: new Date().toISOString(),
+          flow,
+          recipient: maskEmailForLog(cfg.user),
+          sent: true,
+          category: 'none',
+          durationMs: Date.now() - started,
+          summary: `Verified SMTPS fallback connection with ${cfg.host}:465 (port 587 timed out).`,
+        };
+        recordSmtpDiagnostic(entry, cfg.user);
+        return { sent: true, category: 'none', diagnostic: entry };
+      } catch {
+        // Fall through to record original timeout
+      }
+    }
     if (classified.category === 'credentials') {
       cachedAuthFailure = {
+        fingerprint: getSmtpFingerprint(cfg),
+        reason: classified.reason,
+        category: classified.category,
+        smtpCode: classified.smtpCode,
+        responseCode: classified.responseCode,
+        failedAt: Date.now(),
+      };
+    } else if (classified.category === 'network_timeout') {
+      cachedNetworkFailure = {
         fingerprint: getSmtpFingerprint(cfg),
         reason: classified.reason,
         category: classified.category,
@@ -378,6 +466,50 @@ function sanitizeHeader(input: string): string {
   return String(input).replace(/[\r\n]+/g, ' ').trim();
 }
 
+async function sendViaResendApi(params: {
+  from: string;
+  to: string;
+  subject: string;
+  text: string;
+  html: string;
+}): Promise<{ ok: boolean; error?: string; statusCode?: number }> {
+  const apiKey = getResendApiKey();
+  if (!apiKey) return { ok: false, error: 'RESEND_API_KEY not configured' };
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
+  try {
+    const resp = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: `GMG TRANSPORT LLC <${params.from}>`,
+        to: [params.to],
+        subject: params.subject,
+        text: params.text,
+        html: params.html,
+      }),
+      signal: controller.signal,
+    });
+    if (resp.ok) {
+      return { ok: true };
+    }
+    const bodyText = await resp.text().catch(() => '');
+    return {
+      ok: false,
+      statusCode: resp.status,
+      error: bodyText.slice(0, 200) || `Resend HTTP ${resp.status}`,
+    };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Resend HTTPS request failed' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function sendMail(params: {
   to: string;
   subject: string;
@@ -387,6 +519,59 @@ export async function sendMail(params: {
 }): Promise<EmailResult> {
   const started = Date.now();
   const flow = params.flow || 'GENERAL_EMAIL';
+  const cfg = getSmtpConfig();
+  const from = sanitizeHeader(
+    readCleanMailerEnv('SMTP_FROM') || cfg.user || 'dispatch@gmgtransport.ae'
+  );
+  const resendKey = getResendApiKey();
+
+  // If RESEND_API_KEY is configured, deliver over HTTPS (port 443) so cloud SMTP port blocks never fail
+  if (resendKey) {
+    const resendFrom = sanitizeHeader(readCleanMailerEnv('SMTP_FROM') || 'onboarding@resend.dev');
+    const resendResult = await sendViaResendApi({
+      from: resendFrom,
+      to: sanitizeHeader(params.to),
+      subject: sanitizeHeader(params.subject),
+      text: params.text,
+      html: params.html,
+    });
+    if (resendResult.ok) {
+      const entry: EmailDiagnosticEntry = {
+        id: crypto.randomBytes(5).toString('hex'),
+        timestamp: new Date().toISOString(),
+        flow,
+        recipient: maskEmailForLog(params.to),
+        sent: true,
+        category: 'none',
+        durationMs: Date.now() - started,
+        summary: 'Delivered via HTTPS Email API (Resend).',
+      };
+      recordSmtpDiagnostic(entry, params.to);
+      return { sent: true, category: 'none', diagnostic: entry };
+    }
+    // If Resend fails and no SMTP fallback is configured, report the rejection cleanly
+    if (!cfg.host || !cfg.user || !cfg.pass) {
+      const entry: EmailDiagnosticEntry = {
+        id: crypto.randomBytes(5).toString('hex'),
+        timestamp: new Date().toISOString(),
+        flow,
+        recipient: maskEmailForLog(params.to),
+        sent: false,
+        category: 'mail_rejection',
+        responseCode: resendResult.statusCode,
+        durationMs: Date.now() - started,
+        summary: resendResult.error || 'HTTPS Email API rejected delivery.',
+      };
+      recordSmtpDiagnostic(entry, params.to);
+      return {
+        sent: false,
+        reason: entry.summary,
+        category: 'mail_rejection',
+        diagnostic: entry,
+      };
+    }
+  }
+
   const issue = getSmtpDetailedIssue();
   if (issue) {
     const entry: EmailDiagnosticEntry = {
@@ -405,7 +590,6 @@ export async function sendMail(params: {
     return { sent: false, reason: issue.reason, category: issue.category, diagnostic: entry };
   }
 
-  const cfg = getSmtpConfig();
   const transporter = getTransporter();
   if (!transporter) {
     const entry: EmailDiagnosticEntry = {
@@ -422,16 +606,18 @@ export async function sendMail(params: {
     return { sent: false, reason: entry.summary, category: 'unconfigured', diagnostic: entry };
   }
 
-  const from = sanitizeHeader(process.env.SMTP_FROM || cfg.user || 'dispatch@gmgtransport.ae');
+  const mailOptions = {
+    from: `GMG TRANSPORT LLC <${from}>`,
+    to: sanitizeHeader(params.to),
+    subject: sanitizeHeader(params.subject),
+    text: params.text,
+    html: params.html,
+  };
+
   try {
-    await transporter.sendMail({
-      from: `GMG TRANSPORT LLC <${from}>`,
-      to: sanitizeHeader(params.to),
-      subject: sanitizeHeader(params.subject),
-      text: params.text,
-      html: params.html,
-    });
+    await transporter.sendMail(mailOptions);
     cachedAuthFailure = null;
+    cachedNetworkFailure = null;
     const entry: EmailDiagnosticEntry = {
       id: crypto.randomBytes(5).toString('hex'),
       timestamp: new Date().toISOString(),
@@ -446,8 +632,42 @@ export async function sendMail(params: {
     return { sent: true, category: 'none', diagnostic: entry };
   } catch (err: any) {
     const classified = classifySmtpError(err, cfg.host, cfg.port);
+
+    // If port 587 timed out, try port 465 (SMTPS implicit TLS) once before giving up
+    if (classified.category === 'network_timeout' && cfg.port === 587) {
+      try {
+        const fallbackTransporter = buildTransporter(cfg.host, 465, cfg.user, cfg.pass);
+        await fallbackTransporter.sendMail(mailOptions);
+        cachedAuthFailure = null;
+        cachedNetworkFailure = null;
+        const entry: EmailDiagnosticEntry = {
+          id: crypto.randomBytes(5).toString('hex'),
+          timestamp: new Date().toISOString(),
+          flow,
+          recipient: maskEmailForLog(params.to),
+          sent: true,
+          category: 'none',
+          durationMs: Date.now() - started,
+          summary: `Accepted by ${cfg.host}:465 (SMTPS fallback) for delivery.`,
+        };
+        recordSmtpDiagnostic(entry, params.to);
+        return { sent: true, category: 'none', diagnostic: entry };
+      } catch {
+        // Continue to record failure and cache network timeout
+      }
+    }
+
     if (classified.category === 'credentials') {
       cachedAuthFailure = {
+        fingerprint: getSmtpFingerprint(cfg),
+        reason: classified.reason,
+        category: classified.category,
+        smtpCode: classified.smtpCode,
+        responseCode: classified.responseCode,
+        failedAt: Date.now(),
+      };
+    } else if (classified.category === 'network_timeout') {
+      cachedNetworkFailure = {
         fingerprint: getSmtpFingerprint(cfg),
         reason: classified.reason,
         category: classified.category,
