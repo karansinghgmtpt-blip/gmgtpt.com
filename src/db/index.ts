@@ -62,32 +62,62 @@ export function describeDbConnectionError(error: unknown): string {
   return 'Database connection failed on this backend server. Verify DATABASE_URL and backend logs.';
 }
 
+function resolveSslConfig(databaseUrl?: string) {
+  const caCert = cleanEnvVal(process.env.SQL_CA_CERT);
+  if (caCert) {
+    return { ca: caCert, rejectUnauthorized: true };
+  }
+  if (!databaseUrl) {
+    return process.env.SQL_SSL === 'true' ? { rejectUnauthorized: true } : undefined;
+  }
+  if (process.env.SQL_SSL === 'false') {
+    return undefined;
+  }
+  try {
+    const parsed = new URL(databaseUrl);
+    const host = parsed.hostname.toLowerCase();
+    const sslMode = parsed.searchParams.get('sslmode')?.toLowerCase();
+    if (
+      sslMode === 'disable' ||
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      (!host.includes('.') && sslMode !== 'require' && process.env.SQL_SSL !== 'true')
+    ) {
+      return undefined;
+    }
+  } catch {
+    if (
+      databaseUrl.includes('localhost') ||
+      databaseUrl.includes('127.0.0.1') ||
+      databaseUrl.includes('sslmode=disable')
+    ) {
+      return undefined;
+    }
+  }
+  return { rejectUnauthorized: true };
+}
+
 function buildPoolConfig() {
   const sqlHost = cleanEnvVal(process.env.SQL_HOST);
   const databaseUrl = getDatabaseUrlFromEnv();
 
   if (sqlHost) {
-    const useSsl = process.env.SQL_SSL === 'true';
     return {
       host: sqlHost,
       port: process.env.SQL_PORT ? Number(process.env.SQL_PORT) : 5432,
       user: cleanEnvVal(process.env.SQL_USER),
       password: cleanEnvVal(process.env.SQL_PASSWORD),
       database: cleanEnvVal(process.env.SQL_DB_NAME),
-      ssl: useSsl ? { rejectUnauthorized: false } : undefined,
+      ssl: resolveSslConfig(),
       max: 10,
       connectionTimeoutMillis: 8000,
     };
   }
 
   if (databaseUrl) {
-    const isLocalUrl =
-      databaseUrl.includes('localhost') ||
-      databaseUrl.includes('127.0.0.1') ||
-      databaseUrl.includes('sslmode=disable');
     return {
       connectionString: databaseUrl,
-      ssl: isLocalUrl || process.env.SQL_SSL === 'false' ? undefined : { rejectUnauthorized: false },
+      ssl: resolveSslConfig(databaseUrl),
       max: 10,
       connectionTimeoutMillis: 8000,
     };
