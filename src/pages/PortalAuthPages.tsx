@@ -661,6 +661,18 @@ export function CustomerAuthPage({
                       Open Standalone Browser Tab to Use Passkey →
                     </a>
                   )}
+                  {typeof window !== 'undefined' &&
+                    window.top !== window.self &&
+                    error.toLowerCase().includes('popup was blocked') && (
+                      <a
+                        href={window.location.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-block font-semibold underline text-[#10243A]"
+                      >
+                        Open Standalone Browser Tab for Google Sign-In →
+                      </a>
+                    )}
                 </div>
               )}
 
@@ -1373,30 +1385,70 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
     'checking'
   );
   const [apiConnectionError, setApiConnectionError] = useState<string | null>(null);
+  const [isProxyRoutingError, setIsProxyRoutingError] = useState(false);
   const passkeyEnv = getPasskeyEnvironmentStatus('publickey-credentials-get');
   const [passkeyIframeBlocked, setPasskeyIframeBlocked] = useState(passkeyEnv.blockedByIframePolicy);
   const webAuthnAvailable = passkeyEnv.supported;
 
+  const isProxyOrNetworkMessage = React.useCallback((message: string) => {
+    const lower = message.toLowerCase();
+    return (
+      lower.includes('http 404') ||
+      lower.includes('web page instead of') ||
+      lower.includes('failed to fetch') ||
+      lower.includes('network request failed') ||
+      lower.includes('temporarily unavailable') ||
+      lower.includes('preview session expired')
+    );
+  }, []);
+
   const loadSetupStatus = React.useCallback(async () => {
     setSetupStatusState('checking');
     setApiConnectionError(null);
+    setIsProxyRoutingError(false);
     try {
       const { res, data } = await fetchJsonWithRetry('/api/auth/setup-status');
       if (!res.ok) {
-        throw new Error(data?.error || `Unable to reach authentication service (HTTP ${res.status}).`);
+        const msg = data?.error || `Unable to reach authentication service (HTTP ${res.status}).`;
+        // Probe /api/health to see if /api/* proxy works even when /api/auth/setup-status errored
+        let healthOk = false;
+        try {
+          const healthCheck = await fetchJsonWithRetry('/api/health', undefined, 0);
+          healthOk = healthCheck.res.ok && healthCheck.data?.status === 'ok';
+        } catch {
+          healthOk = false;
+        }
+        setSetupStatusState('error');
+        setIsProxyRoutingError(!healthOk && isProxyOrNetworkMessage(msg));
+        setApiConnectionError(
+          healthOk && msg.toLowerCase().includes('setup state')
+            ? 'Backend database is not connected on this server. Configure DATABASE_URL or SQL_HOST/SQL_USER/SQL_PASSWORD/SQL_DB_NAME on the backend, or sign in via Owner Google Sign-In.'
+            : msg
+        );
+        return;
       }
       setNeedsAdminClaim(Boolean(data.needsAdminClaim));
       setSmtpConfigured(Boolean(data.smtpConfigured));
       setSmtpIssue(data.smtpIssue || null);
       setSmtpCategory(data.smtpCategory || (data.smtpConfigured ? 'none' : 'unconfigured'));
-      setSetupStatusState('ready');
+      if (data.dbConnected === false) {
+        setSetupStatusState('error');
+        setIsProxyRoutingError(false);
+        setApiConnectionError(
+          data.dbIssue ||
+            'Backend database is not connected on this server. Configure DATABASE_URL or SQL_HOST/SQL_USER/SQL_PASSWORD/SQL_DB_NAME on the backend.'
+        );
+      } else {
+        setSetupStatusState('ready');
+      }
     } catch (err: any) {
+      const msg =
+        err?.message || 'Unable to reach the backend server. Please refresh the page and try again.';
       setSetupStatusState('error');
-      setApiConnectionError(
-        err?.message || 'Unable to reach the backend server. Please refresh the page and try again.'
-      );
+      setIsProxyRoutingError(isProxyOrNetworkMessage(msg));
+      setApiConnectionError(msg);
     }
-  }, []);
+  }, [isProxyOrNetworkMessage]);
 
   useEffect(() => {
     void loadSetupStatus();
@@ -1408,22 +1460,19 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
     }
   }, [user, onNavigate]);
 
-  const syncConnectionFailure = React.useCallback((message: string): boolean => {
-    const lower = message.toLowerCase();
-    const isApiFailure =
-      lower.includes('http 404') ||
-      lower.includes('web page instead of') ||
-      lower.includes('failed to fetch') ||
-      lower.includes('unable to reach') ||
-      lower.includes('network request failed') ||
-      lower.includes('temporarily unavailable') ||
-      lower.includes('preview session expired');
-    if (isApiFailure) {
-      setSetupStatusState('error');
-      setApiConnectionError(message);
-    }
-    return isApiFailure;
-  }, []);
+  const syncConnectionFailure = React.useCallback(
+    (message: string): boolean => {
+      const isApiFailure =
+        isProxyOrNetworkMessage(message) || message.toLowerCase().includes('unable to reach');
+      if (isApiFailure) {
+        setSetupStatusState('error');
+        setIsProxyRoutingError(isProxyOrNetworkMessage(message));
+        setApiConnectionError(message);
+      }
+      return isApiFailure;
+    },
+    [isProxyOrNetworkMessage]
+  );
 
   const handleGoogleAdmin = async () => {
     setError(null);
@@ -1651,7 +1700,8 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
                     <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
                     <span>{apiConnectionError}</span>
                   </p>
-                  {typeof window !== 'undefined' &&
+                  {isProxyRoutingError &&
+                    typeof window !== 'undefined' &&
                     window.location.hostname.toLowerCase().endsWith('.netlify.app') && (
                       <p className="text-[11px] text-amber-900">
                         Netlify deployment note: push the latest code containing{' '}
@@ -1684,6 +1734,18 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
                       Open Standalone Browser Tab to Use Passkey →
                     </a>
                   )}
+                  {typeof window !== 'undefined' &&
+                    window.top !== window.self &&
+                    error.toLowerCase().includes('popup was blocked') && (
+                      <a
+                        href={window.location.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-block font-semibold underline text-[#10243A]"
+                      >
+                        Open Standalone Browser Tab for Google Sign-In →
+                      </a>
+                    )}
                   {passwordNotSet && (
                     <button
                       type="button"

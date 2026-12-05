@@ -1,5 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import {
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+} from 'firebase/auth';
 import { auth, googleAuthProvider } from '../lib/firebase';
 import {
   fetchJsonWithRetry,
@@ -153,6 +159,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let active = true;
+    void getRedirectResult(auth).catch((err) => {
+      console.warn('Google redirect sign-in check:', err);
+    });
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       try {
         // If returning to an existing session after >= 15 minutes of inactivity, terminate it immediately
@@ -238,9 +247,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         cred = await signInWithPopup(auth, googleAuthProvider);
       } catch (fbErr: any) {
         const code = fbErr?.code || '';
-        if (code === 'auth/popup-blocked') {
+        if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+          const isInIframe = typeof window !== 'undefined' && window.top !== window.self;
+          if (!isInIframe) {
+            await signInWithRedirect(auth, googleAuthProvider);
+            return new Promise<AuthUser>(() => {});
+          }
           throw new Error(
-            'Google Sign-In popup was blocked by your browser. Please allow popups for this site and try again.'
+            'Google Sign-In popup was blocked in this embedded preview. Please allow popups or open this page in a new browser tab.'
           );
         }
         if (code === 'auth/popup-closed-by-user') {

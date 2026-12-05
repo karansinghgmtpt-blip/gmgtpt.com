@@ -586,8 +586,14 @@ async function startServer() {
         res.setHeader('Access-Control-Allow-Origin', 'https://gmgtransport.ae');
       } else if (originHost === 'www.gmgtransport.ae') {
         res.setHeader('Access-Control-Allow-Origin', 'https://www.gmgtransport.ae');
+      } else if (originHost === 'gmgtpt.com') {
+        res.setHeader('Access-Control-Allow-Origin', 'https://gmgtpt.com');
+      } else if (originHost === 'www.gmgtpt.com') {
+        res.setHeader('Access-Control-Allow-Origin', 'https://www.gmgtpt.com');
       } else if (originHost === 'gmgtransport.netlify.app') {
         res.setHeader('Access-Control-Allow-Origin', 'https://gmgtransport.netlify.app');
+      } else if (originHost === 'gmgtpt-com.onrender.com') {
+        res.setHeader('Access-Control-Allow-Origin', 'https://gmgtpt-com.onrender.com');
       } else if (originHost === 'localhost:3000') {
         res.setHeader('Access-Control-Allow-Origin', 'http://localhost:3000');
       } else if (originHost === '127.0.0.1:3000') {
@@ -1213,30 +1219,40 @@ async function startServer() {
 
   // Auth setup status (first-run admin claim check)
   app.get('/api/auth/setup-status', async (_req, res) => {
+    const envPasscodeConfigured = Boolean(
+      process.env.ADMIN_PASSCODE || process.env.ADMIN_PASSWORD
+    );
+    const smtpReady = isSmtpConfigured();
+    const smtpIssueDetail = getSmtpDetailedIssue();
+
+    let dbConnected = true;
+    let dbIssue: string | null = null;
+    let claimed = false;
+
     try {
       await ensureInitialSeed();
-      const envPasscodeConfigured = Boolean(
-        process.env.ADMIN_PASSCODE || process.env.ADMIN_PASSWORD
-      );
-      const claimed = await hasAnyClaimedAdmin();
-      const smtpReady = isSmtpConfigured();
-      const smtpIssueDetail = getSmtpDetailedIssue();
-      res.json({
-        needsAdminClaim: !envPasscodeConfigured && !claimed,
-        smtpConfigured: smtpReady,
-        smtpIssue: smtpReady
-          ? null
-          : 'SMTP email delivery requires valid credentials in Secrets. You can sign in using Owner Google Sign-In.',
-        smtpCategory: smtpReady ? 'none' : (smtpIssueDetail?.category ?? 'unconfigured'),
-        turnstileEnabled: isTurnstileConfigured(),
-        turnstileSiteKey: (process.env.VITE_TURNSTILE_SITE_KEY || '').trim(),
-        passkeysSupported: true,
-        totpSupported: true,
-      });
-    } catch (error) {
-      console.error('Setup status check failed:', error);
-      res.status(500).json({ error: 'Unable to verify setup state.' });
+      claimed = await hasAnyClaimedAdmin();
+    } catch (error: any) {
+      dbConnected = false;
+      dbIssue =
+        'Database connection unavailable on this backend server. Configure DATABASE_URL or SQL_HOST/SQL_USER/SQL_PASSWORD/SQL_DB_NAME.';
+      console.error('Setup status database check failed:', error?.message || error);
     }
+
+    res.json({
+      needsAdminClaim: dbConnected ? !envPasscodeConfigured && !claimed : false,
+      dbConnected,
+      dbIssue,
+      smtpConfigured: smtpReady,
+      smtpIssue: smtpReady
+        ? null
+        : 'SMTP email delivery requires valid credentials in Secrets. You can sign in using Owner Google Sign-In.',
+      smtpCategory: smtpReady ? 'none' : (smtpIssueDetail?.category ?? 'unconfigured'),
+      turnstileEnabled: isTurnstileConfigured(),
+      turnstileSiteKey: (process.env.VITE_TURNSTILE_SITE_KEY || '').trim(),
+      passkeysSupported: true,
+      totpSupported: true,
+    });
   });
 
   // Email OTP / 2FA status endpoint
