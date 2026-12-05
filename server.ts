@@ -34,6 +34,7 @@ import {
   expenses,
   fleet,
   getAdminOverviewStats,
+  getDefaultPublicSiteData,
   getLatestActiveOtp,
   getPublicSiteData,
   getSettingValue,
@@ -55,6 +56,7 @@ import {
   users,
   webauthnCredentials,
 } from './src/db/repository.ts';
+import { describeDbConnectionError, hasDatabaseConfig } from './src/db/index.ts';
 import {
   deleteCustomerDocumentFromSupabase,
   deleteDriverFromSupabase,
@@ -674,25 +676,29 @@ async function startServer() {
 
   // Health
   app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok', service: 'GMG TRANSPORT LLC' });
+    res.json({
+      status: 'ok',
+      service: 'GMG TRANSPORT LLC',
+      dbConfigured: hasDatabaseConfig(),
+    });
   });
 
   // Public site payload (fleet, editable copy, public settings, maps key availability)
   app.get('/api/site', async (_req, res) => {
-    try {
-      const data = await getPublicSiteData();
+    const buildPayload = (data: Record<string, any>, dbConnected: boolean) => {
       const envWhatsapp = (process.env.WHATSAPP_NUMBER || '').replace(/\D/g, '');
       const resolvedWhatsapp =
         envWhatsapp ||
         (data.settings?.whatsapp_number || '').replace(/\D/g, '') ||
         '971500000000';
-      res.json({
+      return {
         ...data,
         settings: {
           ...(data.settings || {}),
           whatsapp_number: resolvedWhatsapp,
         },
         whatsappNumber: resolvedWhatsapp,
+        dbConnected,
         mapsApiKeyConfigured: Boolean(
           process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY
         ),
@@ -700,9 +706,15 @@ async function startServer() {
         turnstileEnabled: isTurnstileConfigured(),
         turnstileSiteKey: (process.env.VITE_TURNSTILE_SITE_KEY || '').trim(),
         passkeysSupported: true,
-      });
+      };
+    };
+
+    try {
+      const data = await getPublicSiteData();
+      return res.json(buildPayload(data, true));
     } catch (error: any) {
-      res.status(500).json({ error: error.message || 'Failed to load site data' });
+      console.warn('Serving fallback public site payload because DB is unavailable:', error?.message || error);
+      return res.json(buildPayload(getDefaultPublicSiteData(), false));
     }
   });
 
@@ -1224,6 +1236,7 @@ async function startServer() {
     );
     const smtpReady = isSmtpConfigured();
     const smtpIssueDetail = getSmtpDetailedIssue();
+    const dbConfigured = hasDatabaseConfig();
 
     let dbConnected = true;
     let dbIssue: string | null = null;
@@ -1234,13 +1247,13 @@ async function startServer() {
       claimed = await hasAnyClaimedAdmin();
     } catch (error: any) {
       dbConnected = false;
-      dbIssue =
-        'Database connection unavailable on this backend server. Configure DATABASE_URL or SQL_HOST/SQL_USER/SQL_PASSWORD/SQL_DB_NAME.';
+      dbIssue = describeDbConnectionError(error);
       console.error('Setup status database check failed:', error?.message || error);
     }
 
     res.json({
       needsAdminClaim: dbConnected ? !envPasscodeConfigured && !claimed : false,
+      dbConfigured,
       dbConnected,
       dbIssue,
       smtpConfigured: smtpReady,
@@ -6257,7 +6270,11 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`GMG TRANSPORT LLC server running on port ${PORT}`);
-    void ensureInitialSeed().then(() => void syncAllPortalDataToSupabase());
+    void ensureInitialSeed()
+      .then(() => void syncAllPortalDataToSupabase())
+      .catch((err) => {
+        console.warn('Initial DB seed deferred (database not ready yet):', err?.message || err);
+      });
   });
 }
 

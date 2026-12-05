@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, gt, lt, ne, sql } from 'drizzle-orm';
 import crypto from 'crypto';
-import { db } from './index.ts';
+import { db, hasDatabaseConfig, pool } from './index.ts';
 import { hashPassword } from '../lib/security.ts';
 import { syncAuditLogToSupabase, syncUserToSupabase } from '../lib/supabaseSync.ts';
 import {
@@ -32,11 +32,405 @@ import {
 } from './schema.ts';
 
 let seedPromise: Promise<void> | null = null;
+let schemaBootstrapDone = false;
+
+const SCHEMA_BOOTSTRAP_SQL = `
+CREATE TABLE IF NOT EXISTS users (
+  id SERIAL PRIMARY KEY,
+  uid TEXT NOT NULL UNIQUE,
+  email TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  company_name TEXT,
+  phone TEXT,
+  role TEXT NOT NULL DEFAULT 'customer',
+  status TEXT NOT NULL DEFAULT 'active',
+  password_hash TEXT,
+  email_verified BOOLEAN NOT NULL DEFAULT FALSE,
+  otp_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  totp_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  totp_secret_encrypted TEXT,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret_encrypted TEXT;
+
+CREATE TABLE IF NOT EXISTS webauthn_credentials (
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  credential_id TEXT NOT NULL UNIQUE,
+  public_key TEXT NOT NULL,
+  counter INTEGER NOT NULL DEFAULT 0,
+  transports TEXT,
+  device_type TEXT,
+  backed_up BOOLEAN NOT NULL DEFAULT FALSE,
+  label TEXT NOT NULL DEFAULT 'Passkey',
+  created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+  last_used_at TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS drivers_profile (
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+  license_number TEXT NOT NULL UNIQUE,
+  vehicle_type TEXT NOT NULL,
+  vehicle_number TEXT NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS password_resets (
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  email TEXT NOT NULL,
+  role TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  expires_at TIMESTAMP NOT NULL,
+  used BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS admin_otps (
+  id SERIAL PRIMARY KEY,
+  email TEXT NOT NULL,
+  otp_hash TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  expires_at TIMESTAMP NOT NULL,
+  used BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS auth_lockouts (
+  id SERIAL PRIMARY KEY,
+  key TEXT NOT NULL UNIQUE,
+  failures INTEGER NOT NULL DEFAULT 0,
+  window_reset_at TIMESTAMP NOT NULL,
+  locked_until TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS fleet (
+  id SERIAL PRIMARY KEY,
+  unit_code TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  truck_type TEXT NOT NULL,
+  container_capacity TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'Available',
+  image_url TEXT NOT NULL,
+  notes TEXT,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS drivers (
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER REFERENCES users(id),
+  full_name TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  email TEXT NOT NULL UNIQUE,
+  assigned_truck_id INTEGER REFERENCES fleet(id),
+  status TEXT NOT NULL DEFAULT 'Available',
+  notes TEXT,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS bookings (
+  id SERIAL PRIMARY KEY,
+  booking_ref TEXT NOT NULL UNIQUE,
+  customer_user_id INTEGER REFERENCES users(id),
+  customer_name TEXT NOT NULL,
+  company_name TEXT NOT NULL,
+  email TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  pickup_location TEXT NOT NULL,
+  pickup_lat DOUBLE PRECISION,
+  pickup_lng DOUBLE PRECISION,
+  delivery_location TEXT NOT NULL,
+  delivery_lat DOUBLE PRECISION,
+  delivery_lng DOUBLE PRECISION,
+  estimated_distance_km DOUBLE PRECISION,
+  estimated_duration_min INTEGER,
+  container_size TEXT NOT NULL,
+  truck_type TEXT NOT NULL,
+  loading_date TEXT NOT NULL,
+  additional_instructions TEXT,
+  document_name TEXT,
+  document_path TEXT,
+  status TEXT NOT NULL DEFAULT 'Pending Review',
+  created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS trips (
+  id SERIAL PRIMARY KEY,
+  trip_ref TEXT NOT NULL UNIQUE,
+  booking_id INTEGER REFERENCES bookings(id),
+  driver_id INTEGER NOT NULL REFERENCES drivers(id),
+  fleet_id INTEGER REFERENCES fleet(id),
+  customer_name TEXT NOT NULL,
+  pickup_location TEXT NOT NULL,
+  pickup_lat DOUBLE PRECISION,
+  pickup_lng DOUBLE PRECISION,
+  delivery_location TEXT NOT NULL,
+  delivery_lat DOUBLE PRECISION,
+  delivery_lng DOUBLE PRECISION,
+  container_size TEXT NOT NULL,
+  container_number TEXT,
+  scheduled_date TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'Assigned',
+  pod_photo_path TEXT,
+  pod_notes TEXT,
+  delivered_at TIMESTAMP,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS quotations (
+  id SERIAL PRIMARY KEY,
+  quote_number TEXT NOT NULL UNIQUE,
+  booking_id INTEGER REFERENCES bookings(id),
+  customer_name TEXT NOT NULL,
+  company_name TEXT NOT NULL,
+  customer_email TEXT NOT NULL,
+  customer_phone TEXT,
+  pickup_location TEXT NOT NULL,
+  delivery_location TEXT NOT NULL,
+  service_description TEXT NOT NULL,
+  base_charge_aed DOUBLE PRECISION NOT NULL,
+  additional_charges_aed DOUBLE PRECISION NOT NULL DEFAULT 0,
+  vat_applicable BOOLEAN NOT NULL DEFAULT TRUE,
+  vat_rate_percent DOUBLE PRECISION NOT NULL DEFAULT 5,
+  vat_amount_aed DOUBLE PRECISION NOT NULL,
+  total_amount_aed DOUBLE PRECISION NOT NULL,
+  valid_until TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'Draft',
+  notes TEXT,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS invoices (
+  id SERIAL PRIMARY KEY,
+  invoice_number TEXT NOT NULL UNIQUE,
+  quotation_id INTEGER REFERENCES quotations(id),
+  booking_id INTEGER REFERENCES bookings(id),
+  customer_name TEXT NOT NULL,
+  company_name TEXT NOT NULL,
+  customer_email TEXT NOT NULL,
+  pickup_location TEXT NOT NULL,
+  delivery_location TEXT NOT NULL,
+  service_description TEXT NOT NULL,
+  subtotal_aed DOUBLE PRECISION NOT NULL,
+  vat_amount_aed DOUBLE PRECISION NOT NULL,
+  total_amount_aed DOUBLE PRECISION NOT NULL,
+  paid_amount_aed DOUBLE PRECISION NOT NULL DEFAULT 0,
+  due_date TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'Unpaid',
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS payments (
+  id SERIAL PRIMARY KEY,
+  invoice_id INTEGER NOT NULL REFERENCES invoices(id),
+  amount_aed DOUBLE PRECISION NOT NULL,
+  payment_method TEXT NOT NULL,
+  reference_no TEXT,
+  payment_date TEXT NOT NULL,
+  notes TEXT,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS expenses (
+  id SERIAL PRIMARY KEY,
+  category TEXT NOT NULL,
+  description TEXT NOT NULL,
+  amount_aed DOUBLE PRECISION NOT NULL,
+  expense_date TEXT NOT NULL,
+  fleet_id INTEGER REFERENCES fleet(id),
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS enquiries (
+  id SERIAL PRIMARY KEY,
+  enquiry_type TEXT NOT NULL,
+  name TEXT NOT NULL,
+  company_name TEXT,
+  email TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  service_type TEXT,
+  pickup_location TEXT,
+  delivery_location TEXT,
+  container_size TEXT,
+  message TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'New',
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS site_content (
+  id SERIAL PRIMARY KEY,
+  key TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  value TEXT NOT NULL,
+  updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+  id SERIAL PRIMARY KEY,
+  key TEXT NOT NULL UNIQUE,
+  value TEXT NOT NULL,
+  updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id SERIAL PRIMARY KEY,
+  actor_email TEXT NOT NULL,
+  actor_role TEXT NOT NULL,
+  action TEXT NOT NULL,
+  entity_type TEXT NOT NULL,
+  entity_id TEXT,
+  details TEXT,
+  ip_address TEXT,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS booking_alerts (
+  id SERIAL PRIMARY KEY,
+  booking_id INTEGER NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+  booking_ref TEXT NOT NULL,
+  email TEXT NOT NULL,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  unsubscribe_token TEXT NOT NULL UNIQUE,
+  last_notified_status TEXT,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS customer_documents (
+  id SERIAL PRIMARY KEY,
+  doc_uid TEXT NOT NULL UNIQUE,
+  customer_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  booking_id INTEGER REFERENCES bookings(id) ON DELETE SET NULL,
+  trip_id INTEGER REFERENCES trips(id) ON DELETE SET NULL,
+  title TEXT NOT NULL,
+  category TEXT NOT NULL,
+  folder TEXT NOT NULL DEFAULT 'General',
+  original_filename TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  file_size_bytes INTEGER NOT NULL,
+  storage_provider TEXT NOT NULL DEFAULT 'vault',
+  storage_path TEXT NOT NULL,
+  firebase_download_url TEXT,
+  notes TEXT,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS passenger_fleet (
+  id SERIAL PRIMARY KEY,
+  slug TEXT NOT NULL UNIQUE,
+  image_url TEXT NOT NULL,
+  name_en TEXT NOT NULL,
+  name_ar TEXT NOT NULL,
+  capacity_en TEXT NOT NULL,
+  capacity_ar TEXT NOT NULL,
+  desc_en TEXT NOT NULL,
+  desc_ar TEXT NOT NULL,
+  alt_text TEXT NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public_drivers (
+  id SERIAL PRIMARY KEY,
+  driver_code TEXT NOT NULL UNIQUE,
+  name_en TEXT NOT NULL,
+  name_ar TEXT NOT NULL,
+  exp_years INTEGER NOT NULL,
+  languages_en TEXT NOT NULL,
+  languages_ar TEXT NOT NULL,
+  bio_en TEXT NOT NULL,
+  bio_ar TEXT NOT NULL,
+  accent_hue TEXT NOT NULL DEFAULT '#16355B',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS customer_reviews (
+  id SERIAL PRIMARY KEY,
+  review_slug TEXT NOT NULL UNIQUE,
+  reviewer_name TEXT NOT NULL,
+  role_en TEXT NOT NULL,
+  role_ar TEXT NOT NULL,
+  quote_en TEXT NOT NULL,
+  quote_ar TEXT NOT NULL,
+  rating INTEGER NOT NULL DEFAULT 5,
+  is_featured BOOLEAN NOT NULL DEFAULT TRUE,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS faq_items (
+  id SERIAL PRIMARY KEY,
+  faq_key TEXT NOT NULL UNIQUE,
+  question_en TEXT NOT NULL,
+  answer_en TEXT NOT NULL,
+  question_ar TEXT,
+  answer_ar TEXT,
+  category TEXT NOT NULL DEFAULT 'General',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  is_published BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS company_licenses (
+  id SERIAL PRIMARY KEY,
+  code TEXT NOT NULL UNIQUE,
+  title_en TEXT NOT NULL,
+  title_ar TEXT NOT NULL,
+  detail_en TEXT NOT NULL,
+  detail_ar TEXT NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+`;
+
+async function ensureSchemaBootstrap(): Promise<void> {
+  if (!hasDatabaseConfig()) {
+    throw new Error('DATABASE_NOT_CONFIGURED');
+  }
+  if (schemaBootstrapDone) return;
+
+  const check = await pool.query<{
+    u: string | null;
+    l: string | null;
+    c: string | null;
+  }>(
+    `SELECT
+       to_regclass('public.users') AS u,
+       to_regclass('public.auth_lockouts') AS l,
+       to_regclass('public.company_licenses') AS c`
+  );
+  const row = check.rows[0];
+  if (row?.u && row?.l && row?.c) {
+    schemaBootstrapDone = true;
+    return;
+  }
+
+  await pool.query(SCHEMA_BOOTSTRAP_SQL);
+  schemaBootstrapDone = true;
+}
 
 export async function ensureInitialSeed(): Promise<void> {
+  if (!hasDatabaseConfig()) {
+    throw new Error('DATABASE_NOT_CONFIGURED');
+  }
   if (!seedPromise) {
     seedPromise = (async () => {
       try {
+        await ensureSchemaBootstrap();
         const existingFleet = await db.select({ id: fleet.id }).from(fleet).limit(1);
         if (existingFleet.length === 0) {
           await db.insert(fleet).values([
@@ -587,6 +981,7 @@ export async function ensureInitialSeed(): Promise<void> {
       } catch (err) {
         console.error('Seed check error:', err);
         seedPromise = null;
+        throw err;
       }
     })();
   }
@@ -724,6 +1119,223 @@ export async function logAudit(params: {
   } catch (error) {
     console.error('Audit log error:', error);
   }
+}
+
+export function getDefaultPublicSiteData() {
+  return {
+    fleet: [
+      {
+        id: 1,
+        unitCode: 'GMG-UNIT-01',
+        title: '40ft Container Prime Mover & Skeletal Chassis',
+        truckType: '40ft Container Truck',
+        containerCapacity: '40ft / 20ft',
+        status: 'Available',
+        imageUrl: '/src/assets/images/fleet_container_chassis_1795545268962.jpg',
+        notes: 'Port-to-warehouse intermodal haulage unit',
+      },
+      {
+        id: 2,
+        unitCode: 'GMG-UNIT-04',
+        title: '20ft Container Transport Truck',
+        truckType: '20ft Container Truck',
+        containerCapacity: '20ft',
+        status: 'Available',
+        imageUrl: '/src/assets/images/service_port_jebel_ali_1795545267662.jpg',
+        notes: 'High-turnaround 20ft port & empty shifting unit',
+      },
+      {
+        id: 3,
+        unitCode: 'GMG-UNIT-07',
+        title: '40ft Flatbed Semi-Trailer Truck',
+        truckType: 'Flatbed Trailer',
+        containerCapacity: '20ft / 40ft / Open Cargo',
+        status: 'Available',
+        imageUrl: '/src/assets/images/service_flatbed_industrial_1795545269312.jpg',
+        notes: 'Steel, machinery & oversized commercial cargo',
+      },
+    ],
+    content: {
+      hero_headline: 'MOVING DUBAI. CONNECTING BUSINESSES.',
+      hero_subtitle: 'Your Reliable Transportation Partner Across the UAE.',
+      secondary_tagline: 'YOUR TRUSTED LOGISTICS PARTNER.',
+      about_intro:
+        'Established in 2022 in the United Arab Emirates, GMG TRANSPORT LLC provides dependable container haulage, port-to-warehouse freight movement, and flatbed cargo transport across all seven Emirates.',
+      contact_phone: '+971 50 000 0000',
+      contact_email: 'operations@gmgtransport.ae',
+      office_address: 'Dubai, United Arab Emirates (Operations across Jebel Ali, KIZAD & Mussafah)',
+      sharjah_hub_address: 'Sharjah Industrial Area 12, UAE (Serving Dubai & All 7 Emirates)',
+      sharjah_hub_address_ar: 'المنطقة الصناعية 12، الشارقة، الإمارات العربية المتحدة',
+      working_hours_en: 'Trip Dispatch: Open 24/7 · Office Desk: Mon–Sun 08:00 AM – 08:00 PM GST',
+      working_hours_ar: 'عمليات النقل والتنسيق: يومياً 24 ساعة · المكتب: 08:00 ص – 08:00 م',
+    },
+    settings: {
+      company_name: 'GMG TRANSPORT LLC',
+      established_year: '2022',
+      vat_enabled: 'true',
+      vat_rate_percent: '5',
+      currency: 'AED',
+      whatsapp_number: process.env.WHATSAPP_NUMBER || '971500000000',
+      office_location: 'Dubai, United Arab Emirates',
+    },
+    passengerFleet: [
+      {
+        id: 1,
+        slug: 'suv',
+        imageUrl: '/src/assets/images/fleet_executive_suv_1796136050614.jpg',
+        nameEn: 'Executive Luxury SUV',
+        nameAr: 'سيارة دفع رباعي تنفيذية',
+        capacityEn: 'Up to 6 Passengers · 5 Bags',
+        capacityAr: 'حتى 6 ركاب · 5 حقائب',
+        descEn: 'Ideal for airport arrivals, executive meetings, and private UAE family transfers.',
+        descAr: 'مثالية لاستقبال المطار واجتماعات الأعمال والنقل العائلي الخاص.',
+        altText: 'GMG Transport LLC dark navy executive passenger SUV at a UAE hotel entrance',
+        sortOrder: 1,
+        isActive: true,
+      },
+      {
+        id: 2,
+        slug: 'van',
+        imageUrl: '/src/assets/images/fleet_passenger_van_1796136051249.jpg',
+        nameEn: '14-Seater Sprinter Van',
+        nameAr: 'فان سبرنتر 14 راكباً',
+        capacityEn: 'Up to 14 Passengers · High Roof',
+        capacityAr: 'حتى 14 راكباً · سقف مرتفع',
+        descEn: 'Spacious reclining seats and dual A/C for corporate teams and airport groups.',
+        descAr: 'مقاعد مريحة وتكييف مزدوج لفرق العمل والمجموعات من المطارات.',
+        altText: 'GMG Transport LLC 14-seater metallic navy passenger van at Sharjah airport terminal',
+        sortOrder: 2,
+        isActive: true,
+      },
+      {
+        id: 3,
+        slug: 'minibus',
+        imageUrl: '/src/assets/images/fleet_coaster_minibus_1796136051737.jpg',
+        nameEn: '30-Seater Coaster Minibus',
+        nameAr: 'حافلة كوستر 30 راكباً',
+        capacityEn: 'Up to 30 Passengers · Staff & Events',
+        capacityAr: 'حتى 30 راكباً · موظفين وفعاليات',
+        descEn: 'Reliable daily staff transport, exhibition shuttles, and inter-Emirate group rides.',
+        descAr: 'مناسبة لنقل الموظفين اليومي والمعارض والرحلات بين الإمارات.',
+        altText: 'GMG Transport LLC 30-seater navy and white Coaster minibus at a UAE corporate campus',
+        sortOrder: 3,
+        isActive: true,
+      },
+      {
+        id: 4,
+        slug: 'coach',
+        imageUrl: '/src/assets/images/fleet_luxury_coach_1796136052592.jpg',
+        nameEn: '50-Seater Luxury Coach',
+        nameAr: 'حافلة سياحية فاخرة 50 راكباً',
+        capacityEn: 'Up to 50 Passengers · Touring Class',
+        capacityAr: 'حتى 50 راكباً · فئة سياحية',
+        descEn: 'Full-size air-conditioned touring coach for delegations, conferences, and UAE tours.',
+        descAr: 'حافلة مكيفة كاملة الحجم للوفود والمؤتمرات والجولات السياحية في الإمارات.',
+        altText: 'GMG Transport LLC 50-seater luxury navy and gold touring coach on a UAE boulevard',
+        sortOrder: 4,
+        isActive: true,
+      },
+    ],
+    publicDrivers: [],
+    reviews: [
+      {
+        id: 1,
+        reviewSlug: 'tariq-al-mansoori',
+        reviewerName: 'Tariq Al-Mansoori',
+        roleEn: 'Operations Coordinator · Hospitality Group, Sharjah',
+        roleAr: 'منسق عمليات · مجموعة ضيافة، الشارقة',
+        quoteEn:
+          'GMG Transport LLC has handled our airport and hotel guest transfers since 2023. Every van arrives 15 minutes early, spotless, and with courteous drivers.',
+        quoteAr:
+          'تتولى شركة GMG للنقليات توصيل ضيوفنا من المطار والفنادق منذ عام 2023. تصل كل مركبة قبل الموعد بربع ساعة وبسائقين محترفين.',
+        rating: 5,
+        isFeatured: true,
+        sortOrder: 1,
+      },
+      {
+        id: 2,
+        reviewSlug: 'nadia-haddad',
+        reviewerName: 'Nadia Haddad',
+        roleEn: 'HR & Admin Manager · Corporate Services, Dubai',
+        roleAr: 'مديرة الموارد البشرية والشؤون الإدارية · دبي',
+        quoteEn:
+          'Transparent monthly pricing and zero missed staff pickups. Having a dedicated dispatch contact on WhatsApp makes scheduling effortless for our team.',
+        quoteAr:
+          'أسعار شهرية واضحة والتزام تام بمواعيد نقل الموظفين. وجود تواصل مباشر عبر واتساب يسهل تنسيق الرحلات اليومية.',
+        rating: 5,
+        isFeatured: true,
+        sortOrder: 2,
+      },
+      {
+        id: 3,
+        reviewSlug: 'rajesh-nair',
+        reviewerName: 'Rajesh Nair',
+        roleEn: 'Event Logistics Lead · Trade Exhibitions, UAE',
+        roleAr: 'مسؤول لوجستيات الفعاليات · معارض تجارية، الإمارات',
+        quoteEn:
+          'We booked three 30-seater minibuses and an executive SUV for a five-day delegation. Smooth coordination from pickup to final drop-off.',
+        quoteAr:
+          'حجزنا ثلاث حافلات 30 راكباً وسيارة دفع رباعي تنفيذية لوفد لمدة خمسة أيام، وكان التنسيق سلساً من الاستقبال حتى المغادرة.',
+        rating: 5,
+        isFeatured: true,
+        sortOrder: 3,
+      },
+    ],
+    faqs: [
+      {
+        id: 1,
+        faqKey: 'advance-booking',
+        questionEn: 'How far in advance should I book an airport or city transfer in the UAE?',
+        answerEn:
+          'We recommend booking at least 4–6 hours ahead for standard Dubai and Sharjah pickups, or 24 hours in advance for early-morning airport arrivals, VIP coaches, and multi-vehicle corporate events. For urgent same-day dispatch, message our WhatsApp desk directly.',
+        category: 'Booking',
+        sortOrder: 1,
+        isPublished: true,
+      },
+      {
+        id: 2,
+        faqKey: 'airports-emirates-coverage',
+        questionEn: 'Which UAE airports and emirates does GMG Transport LLC cover?',
+        answerEn:
+          'Our licensed chauffeurs serve Dubai International (DXB), Al Maktoum International (DWC), Zayed International Abu Dhabi (AUH), and Sharjah International (SHJ), as well as inter-emirate transfers across Dubai, Sharjah, Abu Dhabi, Ajman, UAQ, Ras Al Khaimah, and Fujairah.',
+        category: 'Coverage',
+        sortOrder: 2,
+        isPublished: true,
+      },
+    ],
+    licenses: [
+      {
+        id: 1,
+        code: 'UAE-DED-2022',
+        titleEn: 'UAE Commercial Trade License',
+        titleAr: 'الرخصة التجارية الإماراتية',
+        detailEn: 'GMG TRANSPORT LLC · Established 2022 · Passenger Transport by Rented Vehicles & Buses',
+        detailAr: 'شركة GMG للنقليات ذ.م.م · تأسست 2022 · نشاط نقل الركاب بالمركبات والحافلات',
+        sortOrder: 1,
+        isActive: true,
+      },
+      {
+        id: 2,
+        code: 'RTA / SRTA',
+        titleEn: 'UAE Road & Transport Authority Permits',
+        titleAr: 'تصاريح هيئات الطرق والمواصلات',
+        detailEn: 'Active vehicle operating permits for inter-Emirate passenger transfers and tourism charters.',
+        detailAr: 'تصاريح تشغيل سارية لنقل الركاب بين الإمارات والرحلات السياحية.',
+        sortOrder: 2,
+        isActive: true,
+      },
+      {
+        id: 3,
+        code: 'COMPREHENSIVE',
+        titleEn: 'Passenger & Third-Party Fleet Insurance',
+        titleAr: 'تأمين شامل للأسطول والركاب',
+        detailEn: 'Every SUV, van, minibus, and luxury coach carries full passenger liability coverage.',
+        detailAr: 'تغطية تأمينية شاملة لكل مركبة ولكافة الركاب طوال مسار الرحلة.',
+        sortOrder: 3,
+        isActive: true,
+      },
+    ],
+  };
 }
 
 export async function getPublicSiteData() {

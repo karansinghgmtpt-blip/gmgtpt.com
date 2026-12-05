@@ -1385,6 +1385,7 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
     'checking'
   );
   const [apiConnectionError, setApiConnectionError] = useState<string | null>(null);
+  const [dbConfigured, setDbConfigured] = useState<boolean | null>(null);
   const [isProxyRoutingError, setIsProxyRoutingError] = useState(false);
   const passkeyEnv = getPasskeyEnvironmentStatus('publickey-credentials-get');
   const [passkeyIframeBlocked, setPasskeyIframeBlocked] = useState(passkeyEnv.blockedByIframePolicy);
@@ -1431,6 +1432,7 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
       setSmtpConfigured(Boolean(data.smtpConfigured));
       setSmtpIssue(data.smtpIssue || null);
       setSmtpCategory(data.smtpCategory || (data.smtpConfigured ? 'none' : 'unconfigured'));
+      setDbConfigured(typeof data.dbConfigured === 'boolean' ? data.dbConfigured : null);
       if (data.dbConnected === false) {
         setSetupStatusState('error');
         setIsProxyRoutingError(false);
@@ -1696,10 +1698,23 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
 
               {apiConnectionError && (
                 <div className="p-3 bg-amber-50 border border-amber-200 text-amber-950 text-xs rounded-md space-y-2">
-                  <p className="flex items-start gap-2">
+                  <p className="flex items-start gap-2 font-medium">
                     <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
                     <span>{apiConnectionError}</span>
                   </p>
+                  {dbConfigured === false && (
+                    <ol className="list-decimal list-inside space-y-1 text-[11px] text-amber-900 pl-1">
+                      <li>Create a free PostgreSQL database (Render PostgreSQL, Neon, or Supabase).</li>
+                      <li>
+                        Open your Render backend service → <strong>Environment</strong> and add{' '}
+                        <code>DATABASE_URL</code>, then save to redeploy.
+                      </li>
+                      <li>
+                        Tables and initial fleet/admin setup initialize automatically—click{' '}
+                        <strong>Reconnect Server</strong> below once Render finishes deploying.
+                      </li>
+                    </ol>
+                  )}
                   {isProxyRoutingError &&
                     typeof window !== 'undefined' &&
                     window.location.hostname.toLowerCase().endsWith('.netlify.app') && (

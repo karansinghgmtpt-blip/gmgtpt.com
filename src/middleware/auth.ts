@@ -9,6 +9,7 @@ import {
   verifySessionTokenDetailed,
 } from '../lib/security.ts';
 import { recordSecurityEvent } from '../lib/securityMonitor.ts';
+import { describeDbConnectionError, hasDatabaseConfig } from '../db/index.ts';
 import { upsertFirebaseUser, getUserById } from '../db/repository.ts';
 
 export interface AuthUser {
@@ -131,8 +132,20 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
     }
     req.user = user;
     next();
-  } catch (error) {
+  } catch (error: any) {
     console.error('Authentication verification failed:', error);
+    const msg = String(error?.message || '').toLowerCase();
+    const isDbError =
+      !hasDatabaseConfig() ||
+      msg.includes('database_not_configured') ||
+      msg.includes('failed to retrieve user profile') ||
+      msg.includes('failed to synchronize user account');
+    if (isDbError) {
+      return res.status(503).json({
+        error: describeDbConnectionError(error),
+        dbUnavailable: true,
+      });
+    }
     return res.status(401).json({ error: 'Unauthorized: Invalid token' });
   }
 };
