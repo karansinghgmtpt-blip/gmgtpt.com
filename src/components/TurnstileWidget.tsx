@@ -95,9 +95,10 @@ export function TurnstileWidget({
   onTokenRef.current = onToken;
 
   const [widgetError, setWidgetError] = useState(false);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
 
   const renderWidget = useCallback(() => {
-    if (!containerRef.current || !window.turnstile || !effectiveKey) return false;
+    if (isPreviewHost || !containerRef.current || !window.turnstile || !effectiveKey) return false;
     if (widgetIdRef.current) {
       try {
         window.turnstile.remove(widgetIdRef.current);
@@ -107,19 +108,22 @@ export function TurnstileWidget({
       widgetIdRef.current = null;
     }
     setWidgetError(false);
+    setErrorCode(null);
     try {
       widgetIdRef.current = window.turnstile.render(containerRef.current, {
         sitekey: effectiveKey,
         theme,
         callback: (token) => {
           setWidgetError(false);
+          setErrorCode(null);
           onTokenRef.current(token);
         },
         'expired-callback': () => {
           onTokenRef.current('');
         },
-        'error-callback': () => {
+        'error-callback': (code) => {
           onTokenRef.current('');
+          setErrorCode(code !== undefined && code !== null ? String(code) : null);
           setWidgetError(true);
         },
       });
@@ -129,10 +133,10 @@ export function TurnstileWidget({
       setWidgetError(true);
       return false;
     }
-  }, [effectiveKey, theme]);
+  }, [effectiveKey, isPreviewHost, theme]);
 
   useEffect(() => {
-    if (!effectiveKey || !containerRef.current) return;
+    if (isPreviewHost || !effectiveKey || !containerRef.current) return;
 
     let cancelled = false;
     let pollTimer: number | undefined;
@@ -184,7 +188,11 @@ export function TurnstileWidget({
         widgetIdRef.current = null;
       }
     };
-  }, [effectiveKey, renderWidget]);
+  }, [effectiveKey, isPreviewHost, renderWidget]);
+
+  if (isPreviewHost) {
+    return null;
+  }
 
   if (!effectiveKey) {
     if (resolvingKey || siteCtx?.loading) {
@@ -203,31 +211,28 @@ export function TurnstileWidget({
     return null;
   }
 
+  const currentHostname =
+    typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+
   return (
     <div className="my-2 space-y-1.5">
       <div
         ref={containerRef}
-        className={widgetError && isPreviewHost ? 'hidden' : 'min-h-[65px]'}
+        className={widgetError ? 'hidden' : 'min-h-[65px]'}
       />
-      {widgetError && isPreviewHost && (
-        <p
-          className={`text-[11px] ${
-            theme === 'dark' ? 'text-slate-400' : 'text-slate-500'
-          }`}
-        >
-          Turnstile challenge skipped on preview hostname; active on production domains.
-        </p>
-      )}
-      {widgetError && !isPreviewHost && (
+      {widgetError && (
         <div
-          className={`text-xs flex items-center justify-between gap-2 px-3 py-2 rounded border ${
+          className={`text-xs flex items-start justify-between gap-2 px-3 py-2.5 rounded border ${
             theme === 'dark'
               ? 'bg-amber-950/50 border-amber-500/40 text-amber-200'
               : 'bg-amber-50 border-amber-200 text-amber-900'
           }`}
         >
-          <span>
-            Human verification widget could not load on this domain. Allow this hostname in Cloudflare Turnstile or disable adblockers, then retry.
+          <span className="leading-relaxed">
+            Cloudflare Turnstile could not connect for <strong>{currentHostname}</strong>
+            {errorCode ? ` (code ${errorCode})` : ''}. Add <code>{currentHostname}</code> to
+            Allowed Hostnames in Cloudflare Turnstile Dashboard, or temporarily remove{' '}
+            <code>TURNSTILE_SECRET_KEY</code> / <code>VITE_TURNSTILE_SITE_KEY</code> on Render.
           </span>
           <button
             type="button"
