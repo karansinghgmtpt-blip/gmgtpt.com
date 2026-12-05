@@ -955,7 +955,7 @@ export function isTurnstileConfigured(): boolean {
 
 export async function verifyTurnstile(req: Request, res: Response, next: NextFunction) {
   const secret = (process.env.TURNSTILE_SECRET_KEY || '').trim();
-  if (!secret) {
+  if (!secret || !isTurnstileConfigured()) {
     return next();
   }
 

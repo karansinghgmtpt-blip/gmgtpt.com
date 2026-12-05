@@ -1929,6 +1929,9 @@ async function startServer() {
       });
     } catch (error) {
       console.error('Driver signup error:', error);
+      if (!hasDatabaseConfig()) {
+        return res.status(503).json({ error: describeDbConnectionError(error) });
+      }
       res.status(500).json({ error: 'Unable to submit driver registration.' });
     }
   });
@@ -2147,6 +2150,9 @@ async function startServer() {
       });
     } catch (error) {
       console.error('Customer registration failed:', error);
+      if (!hasDatabaseConfig()) {
+        return res.status(503).json({ error: describeDbConnectionError(error) });
+      }
       res.status(500).json({ error: 'Unable to create customer account.' });
     }
   };

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useOptionalSite } from '../context/SiteContext';
+import { fetchJsonWithRetry } from '../lib/http';
 
 declare global {
   interface Window {
@@ -20,6 +21,31 @@ declare global {
   }
 }
 
+let cachedFallbackSiteKey: string | null = null;
+let fallbackSiteKeyPromise: Promise<string> | null = null;
+
+async function fetchFallbackTurnstileKey(): Promise<string> {
+  if (cachedFallbackSiteKey !== null) return cachedFallbackSiteKey;
+  if (!fallbackSiteKeyPromise) {
+    fallbackSiteKeyPromise = (async (): Promise<string> => {
+      try {
+        const { res, data } = await fetchJsonWithRetry('/api/auth/setup-status', undefined, 1);
+        if (res.ok && typeof data?.turnstileSiteKey === 'string') {
+          const trimmed = data.turnstileSiteKey.trim();
+          cachedFallbackSiteKey = trimmed;
+          return trimmed;
+        }
+      } catch {
+        // Ignore network errors; SiteContext or retry will handle
+      }
+      return '';
+    })();
+  }
+  const key = await fallbackSiteKeyPromise;
+  if (!key) fallbackSiteKeyPromise = null;
+  return key;
+}
+
 function isPreviewOrLocalBrowser(): boolean {
   if (typeof window === 'undefined') return false;
   const host = window.location.hostname.toLowerCase();
@@ -36,13 +62,32 @@ export function TurnstileWidget({
   onToken: (token: string) => void;
 }) {
   const siteCtx = useOptionalSite();
-  const effectiveKey = (
+  const [fallbackKey, setFallbackKey] = useState<string>(cachedFallbackSiteKey || '');
+  const [resolvingKey, setResolvingKey] = useState<boolean>(false);
+
+  const directKey = (
     siteKey ||
     import.meta.env.VITE_TURNSTILE_SITE_KEY ||
     siteCtx?.turnstileSiteKey ||
     ''
   ).trim();
+  const effectiveKey = directKey || fallbackKey;
   const isPreviewHost = isPreviewOrLocalBrowser();
+
+  useEffect(() => {
+    if (directKey) return;
+    let active = true;
+    setResolvingKey(true);
+    void fetchFallbackTurnstileKey().then((resolved) => {
+      if (active) {
+        if (resolved) setFallbackKey(resolved);
+        setResolvingKey(false);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [directKey]);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const widgetIdRef = useRef<string | null>(null);
@@ -141,7 +186,22 @@ export function TurnstileWidget({
     };
   }, [effectiveKey, renderWidget]);
 
-  if (!effectiveKey) return null;
+  if (!effectiveKey) {
+    if (resolvingKey || siteCtx?.loading) {
+      return (
+        <div
+          className={`my-2 px-3 py-2 rounded border text-xs ${
+            theme === 'dark'
+              ? 'border-slate-700 bg-slate-900/50 text-slate-300'
+              : 'border-slate-200 bg-slate-50 text-slate-500'
+          }`}
+        >
+          Loading security verification...
+        </div>
+      );
+    }
+    return null;
+  }
 
   return (
     <div className="my-2 space-y-1.5">
@@ -166,7 +226,9 @@ export function TurnstileWidget({
               : 'bg-amber-50 border-amber-200 text-amber-900'
           }`}
         >
-          <span>Verification widget could not load on this domain.</span>
+          <span>
+            Human verification widget could not load on this domain. Allow this hostname in Cloudflare Turnstile or disable adblockers, then retry.
+          </span>
           <button
             type="button"
             onClick={() => void renderWidget()}

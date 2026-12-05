@@ -1,8 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { getSettingValue, logAudit } from '../db/repository.ts';
-import { sendSecurityAlertEmail } from './mailer.ts';
+import { logAudit } from '../db/repository.ts';
 import {
   getActiveLockedAccountCount,
   isClamAvEnabled,
@@ -174,23 +173,6 @@ export async function recordSecurityEvent(params: {
     const lastSent = alertEmailCooldown.get(cooldownKey) || 0;
     if (Date.now() - lastSent > 10 * 60 * 1000) {
       alertEmailCooldown.set(cooldownKey, Date.now());
-      try {
-        const adminEmail = await getSettingValue(
-          'admin_notification_email',
-          process.env.ADMIN_EMAIL || process.env.OWNER_EMAIL || 'karansinghgmtpt@gmail.com'
-        );
-        await sendSecurityAlertEmail({
-          adminEmail,
-          severity: params.severity,
-          action: params.action,
-          actorEmail: safeActor,
-          details: safeDetails || 'Triggered security monitoring threshold.',
-          ipAddress: params.ipAddress,
-        });
-      } catch {
-        // Non-fatal alert dispatch failure
-      }
-
       const webhookUrl = (process.env.SECURITY_WEBHOOK_URL || '').trim();
       if (webhookUrl && isSafeExternalWebhookUrl(webhookUrl)) {
         try {

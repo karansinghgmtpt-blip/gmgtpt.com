@@ -725,26 +725,3 @@ export async function sendDriverStatusEmail(params: {
     flow: 'DRIVER_STATUS_UPDATE',
   });
 }
-
-export async function sendSecurityAlertEmail(params: {
-  adminEmail: string;
-  severity: string;
-  action: string;
-  actorEmail: string;
-  details: string;
-  ipAddress?: string;
-}): Promise<EmailResult> {
-  const safeSev = escapeHtml(params.severity.toUpperCase());
-  const safeAction = escapeHtml(params.action);
-  const safeActor = escapeHtml(params.actorEmail);
-  const safeDetails = escapeHtml(params.details);
-  const safeIp = escapeHtml(params.ipAddress || 'unknown');
-
-  return sendMail({
-    to: params.adminEmail,
-    subject: `[GMG Security Alert · ${params.severity.toUpperCase()}] ${params.action}`,
-    text: `Security Event Alert (${params.severity.toUpperCase()})\nAction: ${params.action}\nActor: ${params.actorEmail}\nIP: ${params.ipAddress || 'unknown'}\nDetails: ${params.details}`,
-    html: `<div style="font-family:sans-serif;color:#10243A;max-width:600px"><h2>Security Monitoring Alert (${safeSev})</h2><p><strong>Event:</strong> ${safeAction}</p><p><strong>Actor:</strong> ${safeActor}<br/><strong>Source IP:</strong> ${safeIp}</p><p><strong>Details:</strong> ${safeDetails}</p></div>`,
-    flow: 'SECURITY_ALERT',
-  });
-}
