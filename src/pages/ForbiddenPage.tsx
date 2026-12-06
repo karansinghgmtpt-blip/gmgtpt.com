@@ -66,7 +66,7 @@ export function ForbiddenPage({
             type="button"
             onClick={async () => {
               await logout();
-              onNavigate(requiredRole === 'admin' ? '/login' : `/${requiredRole}/login`);
+              onNavigate(requiredRole === 'admin' ? '/admin/login' : `/${requiredRole}/login`);
             }}
             className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 border border-slate-300 text-xs font-semibold text-[#10243A] rounded-md hover:bg-slate-50 cursor-pointer"
           >

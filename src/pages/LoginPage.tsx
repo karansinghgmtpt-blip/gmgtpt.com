@@ -24,16 +24,12 @@ export function LoginPage({ onNavigate }: { onNavigate: (path: string) => void }
             Select Your Operations Portal
           </h1>
           <p className="text-sm text-slate-600">
-            Customers and Fleet Drivers sign in through dedicated portals with server-enforced
-            role access.
+            Customers, Fleet Drivers, and Administrators sign in through dedicated portals with
+            server-enforced role access.
           </p>
         </div>
 
-        <div
-          className={`grid grid-cols-1 ${
-            user?.isOwner ? 'md:grid-cols-3' : 'md:grid-cols-2 max-w-3xl mx-auto'
-          } gap-6`}
-        >
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           {/* Customer Portal Card */}
           <div className="bg-white border border-slate-200 rounded-lg p-6 flex flex-col justify-between space-y-6">
             <div className="space-y-3">
@@ -100,36 +96,36 @@ export function LoginPage({ onNavigate }: { onNavigate: (path: string) => void }
             </div>
           </div>
 
-          {/* Admin Portal Card — visible strictly to verified account owner */}
-          {user?.isOwner && (
-            <div className="bg-[#0B1726] text-white border border-slate-800 rounded-lg p-6 flex flex-col justify-between space-y-6">
-              <div className="space-y-3">
-                <div className="w-11 h-11 rounded-md bg-white/10 text-[#D6A83E] flex items-center justify-center">
-                  <ShieldCheck className="w-5 h-5" />
-                </div>
-                <div>
-                  <h2 className="font-display font-bold text-lg">Admin Portal</h2>
-                  <p className="text-xs text-slate-300 mt-1 leading-relaxed">
-                    Operations dispatch, customer & driver approvals, fleet scheduling, VAT invoicing,
-                    and full user access governance.
-                  </p>
-                </div>
+          {/* Admin Portal Card */}
+          <div className="bg-[#0B1726] text-white border border-slate-800 rounded-lg p-6 flex flex-col justify-between space-y-6">
+            <div className="space-y-3">
+              <div className="w-11 h-11 rounded-md bg-white/10 text-[#D6A83E] flex items-center justify-center">
+                <ShieldCheck className="w-5 h-5" />
               </div>
-              <div className="space-y-2.5 pt-2">
-                <button
-                  type="button"
-                  onClick={() => onNavigate('/admin/dashboard')}
-                  className="w-full py-2.5 px-4 bg-white text-[#10243A] text-xs font-bold rounded-md hover:bg-slate-100 inline-flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  Open Owner Console
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-                <p className="text-[11px] text-slate-400 text-center pt-1">
-                  Account owner access verified
+              <div>
+                <h2 className="font-display font-bold text-lg">Admin Portal</h2>
+                <p className="text-xs text-slate-300 mt-1 leading-relaxed">
+                  Operations dispatch, customer &amp; driver approvals, fleet scheduling, VAT
+                  invoicing, and full business management.
                 </p>
               </div>
             </div>
-          )}
+            <div className="space-y-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => onNavigate(user?.isOwner ? '/admin/dashboard' : '/admin/login')}
+                className="w-full py-2.5 px-4 bg-white text-[#10243A] text-xs font-bold rounded-md hover:bg-slate-100 inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                {user?.isOwner ? 'Open Owner Console' : 'Admin Sign In'}
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+              <p className="text-[11px] text-slate-400 text-center pt-1">
+                {user?.isOwner
+                  ? 'Account owner access verified'
+                  : 'Authorized owner sign-in required'}
+              </p>
+            </div>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center justify-center gap-6 pt-2">

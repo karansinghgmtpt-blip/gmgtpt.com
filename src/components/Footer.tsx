@@ -117,13 +117,15 @@ export function Footer({ onNavigate }: { onNavigate: (path: string) => void }) {
                   Driver Portal
                 </button>
               </li>
-              {user?.isOwner && (
-                <li>
-                  <button type="button" onClick={() => onNavigate('/admin/dashboard')} className="hover:text-white cursor-pointer">
-                    Admin Portal
-                  </button>
-                </li>
-              )}
+              <li>
+                <button
+                  type="button"
+                  onClick={() => onNavigate(user?.isOwner ? '/admin/dashboard' : '/admin/login')}
+                  className="hover:text-white cursor-pointer"
+                >
+                  Admin Portal
+                </button>
+              </li>
               <li>
                 <button type="button" onClick={() => onNavigate('/gmail')} className="hover:text-white cursor-pointer">
                   Dispatch Gmail

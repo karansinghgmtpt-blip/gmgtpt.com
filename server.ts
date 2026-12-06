@@ -6963,7 +6963,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
   // Server-side guard for Admin Portal SPA routes (/admin and /admin/dashboard)
   app.get(['/admin', '/admin/dashboard'], optionalAuth, async (req: AuthRequest, res, next) => {
     if (!req.user) {
-      return res.redirect(302, '/login');
+      return res.redirect(302, '/admin/login');
     }
     if (!isOwnerUser(req.user)) {
       await recordSecurityEvent({

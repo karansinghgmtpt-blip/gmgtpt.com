@@ -398,7 +398,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
   useEffect(() => {
     if (authLoading) return;
     if (!user) {
-      onNavigate('/login');
+      onNavigate('/admin/login');
       return;
     }
     if (!user.isOwner) return;
