@@ -76,9 +76,10 @@ const SITE_MAP_GROUPS: SiteMapGroup[] = [
         description: 'Verified passenger and corporate client ratings',
       },
       {
-        label: 'Licenses & Certifications',
-        href: '/about#licenses',
-        description: 'UAE trade license, RTA permits & insurance compliance',
+        label: 'Official Documents & Licenses',
+        href: '/documents',
+        description: 'DED Trade License (1090842), UAE VAT (TRN 104022334700003) & Orient COI',
+        subLinks: [{ label: 'About Compliance Section', href: '/about#licenses' }],
       },
     ],
   },

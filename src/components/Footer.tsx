@@ -58,6 +58,11 @@ export function Footer({ onNavigate }: { onNavigate: (path: string) => void }) {
                 </button>
               </li>
               <li>
+                <button type="button" onClick={() => onNavigate('/documents')} className="hover:text-white cursor-pointer">
+                  Official Documents
+                </button>
+              </li>
+              <li>
                 <button type="button" onClick={() => onNavigate('/faq')} className="hover:text-white cursor-pointer">
                   FAQ
                 </button>
@@ -149,7 +154,9 @@ export function Footer({ onNavigate }: { onNavigate: (path: string) => void }) {
         </div>
 
         <div className="mt-12 pt-6 border-t border-slate-800 flex flex-col md:flex-row items-center justify-between gap-4 text-xs text-slate-400">
-          <p>© {new Date().getFullYear()} GMG TRANSPORT LLC · United Arab Emirates · Est. 2022</p>
+          <p>
+            © {new Date().getFullYear()} G M G TRANSPORT L.L.C · DED License 1090842 · TRN 104022334700003
+          </p>
           <div className="flex flex-wrap items-center justify-center gap-4">
             <button type="button" onClick={() => onNavigate('/privacy-policy')} className="hover:text-white cursor-pointer">
               Privacy Policy

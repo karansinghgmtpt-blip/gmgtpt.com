@@ -38,6 +38,7 @@ import { FlyerPage } from './pages/FlyerPage';
 import { LogoRevealPage } from './pages/LogoRevealPage';
 import { SiteMapPage } from './pages/SiteMapPage';
 import { LegalAndFaqPage } from './pages/LegalAndFaqPage';
+import { DocumentsPage } from './pages/DocumentsPage';
 
 function normalizePath(raw: string): string {
   const onlyPath = (raw || '/').split('?')[0].split('#')[0].trim();
@@ -180,6 +181,8 @@ function AppRouter() {
         return <DocsPage />;
       case '/flyer':
         return <FlyerPage onNavigate={navigate} />;
+      case '/documents':
+        return <DocumentsPage onNavigate={navigate} />;
       case '/logo-reveal':
         return <LogoRevealPage onNavigate={navigate} />;
       case '/sitemap':

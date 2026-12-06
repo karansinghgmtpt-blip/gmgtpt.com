@@ -524,7 +524,7 @@ export async function ensureInitialSeed(): Promise<void> {
           { key: 'vat_enabled', value: 'true' },
           { key: 'vat_rate_percent', value: '5' },
           { key: 'currency', value: 'AED' },
-          { key: 'trn_number', value: 'Configure TRN in Settings' },
+          { key: 'trn_number', value: '104022334700003' },
           { key: 'invoice_prefix', value: 'GMG-INV' },
           { key: 'quote_prefix', value: 'GMG-QT' },
           { key: 'admin_notification_email', value: process.env.OWNER_EMAIL || 'karansinghgmtpt@gmail.com' },
@@ -917,27 +917,33 @@ export async function ensureInitialSeed(): Promise<void> {
 
         const defaultLicenses = [
           {
-            code: 'UAE-DED-2022',
-            titleEn: 'UAE Commercial Trade License',
-            titleAr: 'الرخصة التجارية الإماراتية',
-            detailEn: 'GMG TRANSPORT LLC · Established 2022 · Passenger Transport by Rented Vehicles & Buses',
-            detailAr: 'شركة GMG للنقليات ذ.م.م · تأسست 2022 · نشاط نقل الركاب بالمركبات والحافلات',
+            code: 'DED #1090842',
+            titleEn: 'Dubai Commercial Trade License',
+            titleAr: 'الرخصة التجارية لدبي (1090842)',
+            detailEn:
+              'G M G TRANSPORT L.L.C · Dubai DED · Cargo Transport by Heavy & Light Trucks, Refrigerator Trucks & Raw Materials Transport (Valid until 06/09/2027).',
+            detailAr:
+              'جي ام جي للنقليات ش.ذ.م.م · دائرة الاقتصاد بدبي · نقل البضائع بالشاحنات الثقيلة والخفيفة والمبردة والمواد الأولية (صالحة حتى 06/09/2027).',
             sortOrder: 1,
           },
           {
-            code: 'RTA / SRTA',
-            titleEn: 'UAE Road & Transport Authority Permits',
-            titleAr: 'تصاريح هيئات الطرق والمواصلات',
-            detailEn: 'Active vehicle operating permits for inter-Emirate passenger transfers and tourism charters.',
-            detailAr: 'تصاريح تشغيل سارية لنقل الركاب بين الإمارات والرحلات السياحية.',
+            code: 'TRN 104022334700003',
+            titleEn: 'UAE VAT Registration Certificate',
+            titleAr: 'شهادة التسجيل في ضريبة القيمة المضافة',
+            detailEn:
+              'Federal Tax Authority (UAE) · TRN 104022334700003 · Effective 01/02/2023 · Linked to DED License No. 1090842.',
+            detailAr:
+              'الهيئة الاتحادية للضرائب · الرقم الضريبي 104022334700003 · التسجيل الفعلي 01/02/2023 · مرتبط بالرخصة رقم 1090842.',
             sortOrder: 2,
           },
           {
-            code: 'COMPREHENSIVE',
-            titleEn: 'Passenger & Third-Party Fleet Insurance',
-            titleAr: 'تأمين شامل للأسطول والركاب',
-            detailEn: 'Every SUV, van, minibus, and luxury coach carries full passenger liability coverage.',
-            detailAr: 'تغطية تأمينية شاملة لكل مركبة ولكافة الركاب طوال مسار الرحلة.',
+            code: 'P/01/2037/2026/140',
+            titleEn: 'Haulier Liability Certificate of Insurance',
+            titleAr: 'تأمين مسؤولية الناقل البري',
+            detailEn:
+              'Orient Insurance PJSC · Valid 21.09.2026 – 20.09.2027 · UAE Coverage up to AED 300,000 per occurrence / AED 1,000,000 aggregate.',
+            detailAr:
+              'أورينت للتأمين ش.م.ع · ساري 21.09.2026 – 20.09.2027 · تغطية داخل الإمارات بحد 300,000 درهم للحادث و1,000,000 درهم سنوياً.',
             sortOrder: 3,
           },
         ];
@@ -1306,31 +1312,37 @@ export function getDefaultPublicSiteData() {
     licenses: [
       {
         id: 1,
-        code: 'UAE-DED-2022',
-        titleEn: 'UAE Commercial Trade License',
-        titleAr: 'الرخصة التجارية الإماراتية',
-        detailEn: 'GMG TRANSPORT LLC · Established 2022 · Passenger Transport by Rented Vehicles & Buses',
-        detailAr: 'شركة GMG للنقليات ذ.م.م · تأسست 2022 · نشاط نقل الركاب بالمركبات والحافلات',
+        code: 'DED #1090842',
+        titleEn: 'Dubai Commercial Trade License',
+        titleAr: 'الرخصة التجارية لدبي (1090842)',
+        detailEn:
+          'G M G TRANSPORT L.L.C · Dubai DED · Cargo Transport by Heavy & Light Trucks, Refrigerator Trucks & Raw Materials Transport (Valid until 06/09/2027).',
+        detailAr:
+          'جي ام جي للنقليات ش.ذ.م.م · دائرة الاقتصاد بدبي · نقل البضائع بالشاحنات الثقيلة والخفيفة والمبردة والمواد الأولية (صالحة حتى 06/09/2027).',
         sortOrder: 1,
         isActive: true,
       },
       {
         id: 2,
-        code: 'RTA / SRTA',
-        titleEn: 'UAE Road & Transport Authority Permits',
-        titleAr: 'تصاريح هيئات الطرق والمواصلات',
-        detailEn: 'Active vehicle operating permits for inter-Emirate passenger transfers and tourism charters.',
-        detailAr: 'تصاريح تشغيل سارية لنقل الركاب بين الإمارات والرحلات السياحية.',
+        code: 'TRN 104022334700003',
+        titleEn: 'UAE VAT Registration Certificate',
+        titleAr: 'شهادة التسجيل في ضريبة القيمة المضافة',
+        detailEn:
+          'Federal Tax Authority (UAE) · TRN 104022334700003 · Effective 01/02/2023 · Linked to DED License No. 1090842.',
+        detailAr:
+          'الهيئة الاتحادية للضرائب · الرقم الضريبي 104022334700003 · التسجيل الفعلي 01/02/2023 · مرتبط بالرخصة رقم 1090842.',
         sortOrder: 2,
         isActive: true,
       },
       {
         id: 3,
-        code: 'COMPREHENSIVE',
-        titleEn: 'Passenger & Third-Party Fleet Insurance',
-        titleAr: 'تأمين شامل للأسطول والركاب',
-        detailEn: 'Every SUV, van, minibus, and luxury coach carries full passenger liability coverage.',
-        detailAr: 'تغطية تأمينية شاملة لكل مركبة ولكافة الركاب طوال مسار الرحلة.',
+        code: 'P/01/2037/2026/140',
+        titleEn: 'Haulier Liability Certificate of Insurance',
+        titleAr: 'تأمين مسؤولية الناقل البري',
+        detailEn:
+          'Orient Insurance PJSC · Valid 21.09.2026 – 20.09.2027 · UAE Coverage up to AED 300,000 per occurrence / AED 1,000,000 aggregate.',
+        detailAr:
+          'أورينت للتأمين ش.م.ع · ساري 21.09.2026 – 20.09.2027 · تغطية داخل الإمارات بحد 300,000 درهم للحادث و1,000,000 درهم سنوياً.',
         sortOrder: 3,
         isActive: true,
       },

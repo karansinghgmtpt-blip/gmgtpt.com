@@ -134,6 +134,15 @@ export const ROUTE_SEO_MAP: Record<string, RouteSeoEntry> = {
     imageAlt: 'GMG Transport LLC official bilingual A4 flyer',
     robots: 'index, follow',
   },
+  '/documents': {
+    path: '/documents',
+    title: 'Official Trade License, VAT & Haulier COI | GMG Transport LLC',
+    description:
+      'View and download GMG Transport LLC Dubai DED Trade License (1090842), UAE FTA VAT Registration Certificate (TRN 104022334700003), and Haulier Liability COI (P/01/2037/2026/140).',
+    imageFile: 'og-about.jpg',
+    imageAlt: 'GMG Transport LLC official UAE compliance documents, Trade License, VAT and Insurance',
+    robots: 'index, follow',
+  },
   '/sitemap': {
     path: '/sitemap',
     title: 'Site Map | GMG Transport LLC',
@@ -626,6 +635,7 @@ export const XML_SITEMAP_ENTRIES: XmlSitemapEntry[] = [
   { path: '/contact', changefreq: 'monthly', priority: '0.8' },
   { path: '/faq', changefreq: 'monthly', priority: '0.7' },
   { path: '/flyer', changefreq: 'monthly', priority: '0.6' },
+  { path: '/documents', changefreq: 'monthly', priority: '0.7' },
   { path: '/privacy-policy', changefreq: 'yearly', priority: '0.4' },
   { path: '/cookie-policy', changefreq: 'yearly', priority: '0.4' },
   { path: '/terms', changefreq: 'yearly', priority: '0.4' },

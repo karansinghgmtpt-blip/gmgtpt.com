@@ -432,7 +432,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
   };
 
   const trnSetting =
-    settingsRows.find((s) => s.key === 'trn_number')?.value || 'Configure TRN in Settings';
+    settingsRows.find((s) => s.key === 'trn_number')?.value || '104022334700003';
   const vatRateSetting = Number(
     settingsRows.find((s) => s.key === 'vat_rate_percent')?.value || '5'
   );

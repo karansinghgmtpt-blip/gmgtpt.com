@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import type { InvoiceRecord, QuotationRecord } from '../types';
 
-export function downloadQuotationPdf(q: QuotationRecord, trn = 'Configure TRN in Settings') {
+export function downloadQuotationPdf(q: QuotationRecord, trn = '104022334700003') {
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
   const navy = '#10243A';
   const gold = '#D6A83E';
@@ -115,7 +115,7 @@ export function downloadQuotationPdf(q: QuotationRecord, trn = 'Configure TRN in
   doc.save(`${q.quoteNumber}.pdf`);
 }
 
-export function downloadInvoicePdf(inv: InvoiceRecord, trn = 'Configure TRN in Settings') {
+export function downloadInvoicePdf(inv: InvoiceRecord, trn = '104022334700003') {
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
   const navy = '#10243A';
   const gold = '#D6A83E';

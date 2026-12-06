@@ -604,8 +604,45 @@ body.gmg-cursor-active .gmg-cursor-ring {
   }
 }
 
+/* Coverage Blurred Grain Ambient Drift */
+.gmg-blurred-grain-orb {
+  animation: gmgBlurredOrbDrift 18s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+.gmg-blurred-grain-orb-alt {
+  animation: gmgBlurredOrbDriftAlt 22s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+@keyframes gmgBlurredOrbDrift {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(24px, -16px, 0) scale(1.06);
+  }
+  100% {
+    transform: translate3d(-14px, 18px, 0) scale(0.96);
+  }
+}
+
+@keyframes gmgBlurredOrbDriftAlt {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(-22px, 14px, 0) scale(1.08);
+  }
+  100% {
+    transform: translate3d(16px, -18px, 0) scale(0.95);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .gmg-mesh-blob,
+  .gmg-blurred-grain-orb,
+  .gmg-blurred-grain-orb-alt,
   .gmg-marquee-track,
   .gmg-liquid-blob,
   .gmg-skeleton-line,

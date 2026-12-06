@@ -23,6 +23,7 @@ import {
 import { useSite } from '../context/SiteContext';
 import { SafeImage } from '../components/SafeImage';
 import { UAEHubsMap } from '../components/UAEHubsMap';
+import { OfficialDocumentsSection } from '../components/OfficialDocumentsSection';
 
 type AboutLang = 'en' | 'ar';
 
@@ -488,25 +489,31 @@ export function AboutPage({ onNavigate }: { onNavigate: (path: string) => void }
 
   const licensesList = [
     {
-      code: 'UAE-DED-2022',
-      titleEn: 'UAE Commercial Trade License',
-      titleAr: 'الرخصة التجارية الإماراتية',
-      detailEn: 'GMG TRANSPORT LLC · Established 2022 · Passenger Transport by Rented Vehicles & Buses',
-      detailAr: 'شركة GMG للنقليات ذ.م.م · تأسست 2022 · نشاط نقل الركاب بالمركبات والحافلات',
+      code: 'DED #1090842',
+      titleEn: 'Dubai Commercial Trade License',
+      titleAr: 'الرخصة التجارية لدبي (1090842)',
+      detailEn:
+        'G M G TRANSPORT L.L.C · Dubai DED · Cargo Transport by Heavy & Light Trucks, Refrigerator Trucks & Raw Materials Transport (Valid until 06/09/2027).',
+      detailAr:
+        'جي ام جي للنقليات ش.ذ.م.م · دائرة الاقتصاد بدبي · نقل البضائع بالشاحنات الثقيلة والخفيفة والمبردة والمواد الأولية (صالحة حتى 06/09/2027).',
     },
     {
-      code: 'RTA / SRTA',
-      titleEn: 'UAE Road & Transport Authority Permits',
-      titleAr: 'تصاريح هيئات الطرق والمواصلات',
-      detailEn: 'Active vehicle operating permits for inter-Emirate passenger transfers and tourism charters.',
-      detailAr: 'تصاريح تشغيل سارية لنقل الركاب بين الإمارات والرحلات السياحية.',
+      code: 'TRN 104022334700003',
+      titleEn: 'UAE VAT Registration Certificate',
+      titleAr: 'شهادة التسجيل في ضريبة القيمة المضافة',
+      detailEn:
+        'Federal Tax Authority (UAE) · TRN 104022334700003 · Effective 01/02/2023 · Linked to DED License No. 1090842.',
+      detailAr:
+        'الهيئة الاتحادية للضرائب · الرقم الضريبي 104022334700003 · التسجيل الفعلي 01/02/2023 · مرتبط بالرخصة رقم 1090842.',
     },
     {
-      code: 'COMPREHENSIVE',
-      titleEn: 'Passenger & Third-Party Fleet Insurance',
-      titleAr: 'تأمين شامل للأسطول والركاب',
-      detailEn: 'Every SUV, van, minibus, and luxury coach carries full passenger liability coverage.',
-      detailAr: 'تغطية تأمينية شاملة لكل مركبة ولكافة الركاب طوال مسار الرحلة.',
+      code: 'P/01/2037/2026/140',
+      titleEn: 'Haulier Liability Certificate of Insurance',
+      titleAr: 'تأمين مسؤولية الناقل البري',
+      detailEn:
+        'Orient Insurance PJSC · Valid 21.09.2026 – 20.09.2027 · UAE Coverage up to AED 300,000 per occurrence / AED 1,000,000 aggregate.',
+      detailAr:
+        'أورينت للتأمين ش.م.ع · ساري 21.09.2026 – 20.09.2027 · تغطية داخل الإمارات بحد 300,000 درهم للحادث و1,000,000 درهم سنوياً.',
     },
   ];
 
@@ -939,41 +946,31 @@ export function AboutPage({ onNavigate }: { onNavigate: (path: string) => void }
         </div>
       </section>
 
-      {/* 10. LICENSES & PERMITS */}
+      {/* 10. LICENSES & OFFICIAL DOCUMENTS */}
       <section id="licenses" className="scroll-mt-20 py-14 sm:py-16 border-b border-slate-200">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
-          <div className="max-w-2xl space-y-2">
-            <p className="text-xs font-semibold uppercase tracking-wider text-[#B68924]">
-              {isAr ? 'التراخيص والاعتمادات' : 'Licenses & Compliance'}
-            </p>
-            <h2 className="font-display font-bold text-2xl sm:text-3xl text-[#10243A]">
-              {isAr
-                ? 'تراخيص رسمية وتصاريح تشغيل معتمدة في الإمارات'
-                : 'Licensed, Insured & Authority-Permitted Operations'}
-            </h2>
+          <div className="flex flex-wrap items-end justify-between gap-4">
+            <div className="max-w-2xl space-y-2">
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#B68924]">
+                {isAr ? 'التراخيص والوثائق الرسمية' : 'Licenses, VAT & Insurance Documents'}
+              </p>
+              <h2 className="font-display font-bold text-2xl sm:text-3xl text-[#10243A]">
+                {isAr
+                  ? 'وثائق رسمية وتأمين معتمد في الإمارات'
+                  : 'Licensed, VAT-Registered & Insured UAE Operator'}
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('/documents')}
+              className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-md border border-slate-300 hover:border-[#D6A83E] bg-white text-xs font-semibold text-[#10243A] cursor-pointer transition-colors"
+            >
+              <FileCheck2 className="w-4 h-4 text-[#B68924]" />
+              <span>{isAr ? 'صفحة وثائق الاعتماد' : 'Open Full Compliance Page'}</span>
+            </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-            {(dbLicenses.length > 0 ? dbLicenses : licensesList).map((lic) => (
-              <div
-                key={lic.code}
-                className="rounded-xl border border-slate-200 bg-[#F2F5F8] p-6 space-y-3"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="w-10 h-10 rounded-lg bg-[#10243A] text-[#F3D48B] flex items-center justify-center">
-                    <FileCheck2 className="w-5 h-5" />
-                  </div>
-                  <span className="font-mono text-xs font-bold text-[#10243A]">{lic.code}</span>
-                </div>
-                <h3 className="font-display font-bold text-base text-[#10243A]">
-                  {isAr ? lic.titleAr : lic.titleEn}
-                </h3>
-                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                  {isAr ? lic.detailAr : lic.detailEn}
-                </p>
-              </div>
-            ))}
-          </div>
+          <OfficialDocumentsSection lang={lang} />
         </div>
       </section>
 

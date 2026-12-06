@@ -28,6 +28,7 @@ import {
   makeCoverageStagger,
 } from '../config/coverageAnimations';
 import { UAEHubsMap } from '../components/UAEHubsMap';
+import { BlurredGrainBackdrop } from '../components/BlurredGrainBackdrop';
 
 function CoverageStatCard({
   value,
@@ -114,16 +115,8 @@ export function CoveragePage({ onNavigate }: { onNavigate: (path: string) => voi
       {/* =====================================================================
           HERO SECTION (Staggered word reveal, Count-up stats, Looping truck)
          ===================================================================== */}
-      <section className="relative bg-[#10243A] text-white overflow-hidden">
-        {/* Subtle desktop gradient ambience (disabled on mobile & reduced motion) */}
-        {!reducedMotion && !isCompact && (
-          <motion.div
-            aria-hidden="true"
-            animate={{ opacity: [0.32, 0.5, 0.32] }}
-            transition={{ duration: 10, repeat: Infinity, ease: 'easeInOut' }}
-            className="pointer-events-none absolute -top-24 right-0 w-[520px] h-[520px] rounded-full bg-radial from-[#D6A83E]/20 via-[#193555]/25 to-transparent blur-3xl"
-          />
-        )}
+      <section className="relative bg-[#0B1726] text-white overflow-hidden">
+        <BlurredGrainBackdrop tone="dark" intensity="hero" />
 
         <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-12 pb-10 space-y-8">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -203,7 +196,7 @@ export function CoveragePage({ onNavigate }: { onNavigate: (path: string) => voi
           </div>
 
           {/* Stats Strip */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 border border-white/15 rounded-xl bg-[#0B192B]/80 divide-y lg:divide-y-0 lg:divide-x divide-white/10">
+          <div className="grid grid-cols-2 lg:grid-cols-4 border border-white/15 rounded-xl bg-[#0B192B]/65 backdrop-blur-md divide-y lg:divide-y-0 lg:divide-x divide-white/10">
             <CoverageStatCard value="7" label={isRtl ? 'إمارات مغطاة' : 'Emirates'} />
             <CoverageStatCard value="14" label={isRtl ? 'موانئ مخدومة' : 'Ports Served'} />
             <CoverageStatCard value="24+" label={isRtl ? 'تريلات حاويات' : 'Container Trailers'} />
@@ -256,8 +249,9 @@ export function CoveragePage({ onNavigate }: { onNavigate: (path: string) => voi
       {/* =====================================================================
           SECTION 1: UAE COVERAGE (All 7 Emirates)
          ===================================================================== */}
-      <section className="py-12 bg-[#F2F5F8] border-y border-slate-200">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
+      <section className="relative py-12 bg-[#F2F5F8] border-y border-slate-200 overflow-hidden">
+        <BlurredGrainBackdrop tone="light" intensity="subtle" />
+        <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
           <motion.div
             variants={sectionReveal}
             initial="hidden"
@@ -371,8 +365,9 @@ export function CoveragePage({ onNavigate }: { onNavigate: (path: string) => voi
       {/* =====================================================================
           SECTION 2: OMAN COVERAGE (Crossings, Customs Checklist)
          ===================================================================== */}
-      <section className="py-14 bg-[#10243A] text-white">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
+      <section className="relative py-14 bg-[#0B1726] text-white overflow-hidden">
+        <BlurredGrainBackdrop tone="dark" intensity="section" />
+        <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
           <motion.div
             variants={sectionReveal}
             initial="hidden"
@@ -398,7 +393,7 @@ export function CoveragePage({ onNavigate }: { onNavigate: (path: string) => voi
           {/* Destinations + Border Crossings + Cross-Border Documents */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             {/* Destinations with Estimated Transit Times */}
-            <div className="lg:col-span-7 rounded-xl border border-white/15 bg-[#0B192B] p-6 space-y-4">
+            <div className="lg:col-span-7 rounded-xl border border-white/15 bg-[#0B192B]/70 backdrop-blur-md p-6 space-y-4">
               <h3 className="font-display font-bold text-lg text-white">
                 {isRtl ? 'الوجهات والموانئ العُمانية' : 'Destinations & Estimated Transit Times'}
               </h3>
@@ -406,7 +401,7 @@ export function CoveragePage({ onNavigate }: { onNavigate: (path: string) => voi
                 {OMAN_DESTINATIONS.map((dest) => (
                   <div
                     key={dest.id}
-                    className="rounded-lg border border-white/10 bg-[#10243A] p-3.5 flex flex-col justify-between gap-1"
+                    className="rounded-lg border border-white/10 bg-[#10243A]/85 p-3.5 flex flex-col justify-between gap-1"
                   >
                     <div className="flex items-center gap-2">
                       <MapPin className="w-3.5 h-3.5 text-sky-400 shrink-0" />
@@ -424,7 +419,7 @@ export function CoveragePage({ onNavigate }: { onNavigate: (path: string) => voi
 
             {/* Border Crossings + Cross-Border Documentation Notes */}
             <div className="lg:col-span-5 space-y-6">
-              <div className="rounded-xl border border-white/15 bg-[#0B192B] p-6 space-y-3">
+              <div className="rounded-xl border border-white/15 bg-[#0B192B]/70 backdrop-blur-md p-6 space-y-3">
                 <h3 className="font-display font-bold text-lg text-white">
                   {isRtl ? 'المنافذ الحدودية المعتمدة' : 'Border Crossings We Use'}
                 </h3>
@@ -438,7 +433,7 @@ export function CoveragePage({ onNavigate }: { onNavigate: (path: string) => voi
                 </ul>
               </div>
 
-              <div className="rounded-xl border border-white/15 bg-[#0B192B] p-6 space-y-3">
+              <div className="rounded-xl border border-white/15 bg-[#0B192B]/70 backdrop-blur-md p-6 space-y-3">
                 <div className="flex items-center gap-2">
                   <FileCheck2 className="w-4 h-4 text-[#D6A83E]" />
                   <h3 className="font-display font-bold text-lg text-white">
@@ -698,8 +693,9 @@ export function CoveragePage({ onNavigate }: { onNavigate: (path: string) => voi
       {/* =====================================================================
           FINAL CTA BAND (WhatsApp button with soft periodic pulse)
          ===================================================================== */}
-      <section className="py-12 bg-[#10243A] text-white border-t border-white/10">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
+      <section className="relative py-12 bg-[#0B1726] text-white border-t border-white/10 overflow-hidden">
+        <BlurredGrainBackdrop tone="dark" intensity="section" />
+        <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
           <div className="space-y-1.5 max-w-2xl">
             <h2 className="font-display font-bold text-2xl sm:text-3xl text-white text-balance">
               {isRtl
