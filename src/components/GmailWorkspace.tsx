@@ -2,9 +2,12 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
+  Calculator,
   CheckCircle2,
   FileEdit,
   Inbox,
+  Languages,
+  Loader2,
   LogOut,
   Mail,
   MailOpen,
@@ -19,6 +22,13 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import {
+  RATE_CARD_2026,
+  RATE_CARD_TERMS_2026,
+  analyzeRateInquiryEmail,
+  formatToolChargesNote,
+} from '../config/rateCard2026';
+import { fetchJsonWithRetry } from '../lib/http';
 import {
   clearGmailAccessToken,
   createGmailDraft,
@@ -151,6 +161,10 @@ export function GmailWorkspace({ embedded = false }: { embedded?: boolean }) {
   const [mutating, setMutating] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [rateDrawerOpen, setRateDrawerOpen] = useState(false);
+  const [rateSearch, setRateSearch] = useState('');
+  const [aiDrafting, setAiDrafting] = useState(false);
+  const [aiDraftError, setAiDraftError] = useState<string | null>(null);
 
   const flashNotice = (msg: string) => {
     setNotice(msg);
@@ -276,6 +290,81 @@ export function GmailWorkspace({ embedded = false }: { embedded?: boolean }) {
       setError(err?.message || 'Gmail action could not be completed.');
     } finally {
       setMutating(false);
+    }
+  };
+
+  const selectedRateAnalysis = useMemo(() => {
+    if (!selectedMessage) return null;
+    return analyzeRateInquiryEmail({
+      from: selectedMessage.from,
+      subject: selectedMessage.subject,
+      bodyText: selectedMessage.bodyText,
+    });
+  }, [selectedMessage]);
+
+  const filteredRateCard = useMemo(() => {
+    const q = rateSearch.trim().toLowerCase();
+    if (!q) return RATE_CARD_2026;
+    return RATE_CARD_2026.filter(
+      (entry) =>
+        entry.destination.toLowerCase().includes(q) ||
+        entry.region.toLowerCase().includes(q) ||
+        entry.aliases.some((a) => a.toLowerCase().includes(q))
+    );
+  }, [rateSearch]);
+
+  useEffect(() => {
+    setAiDraftError(null);
+  }, [selectedId]);
+
+  const openRateReplyInComposer = (
+    msg: GmailMessageItem,
+    draft: { draftSubject: string; draftBody: string }
+  ) => {
+    setComposeTo(msg.from);
+    setComposeSubject(draft.draftSubject);
+    setComposeBody(draft.draftBody);
+    setReplyThreadId(msg.threadId);
+    setReplyInReplyTo(msg.messageIdHeader);
+    setComposeOpen(true);
+  };
+
+  const handleGenerateAiRateDraft = async (msg: GmailMessageItem) => {
+    if (!token) {
+      setNeedsAuth(true);
+      return;
+    }
+    setAiDrafting(true);
+    setAiDraftError(null);
+    try {
+      const { res, data } = await fetchJsonWithRetry('/api/rate-inquiry/ai-draft', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-gmail-access-token': token,
+        },
+        body: JSON.stringify({
+          from: msg.from,
+          subject: msg.subject,
+          bodyText: msg.bodyText,
+        }),
+      });
+      if (!res.ok) {
+        throw new Error(data.error || 'AI draft generation failed.');
+      }
+      openRateReplyInComposer(msg, {
+        draftSubject: data.draftSubject,
+        draftBody: data.draftBody,
+      });
+      flashNotice(
+        data.status === 'flagged_for_human_review'
+          ? 'Flagged for human review — review hold reply loaded into composer.'
+          : `Rate Card 2026 AI draft prepared (${data.detectedLanguage || 'matched language'}).`
+      );
+    } catch (err: any) {
+      setAiDraftError(err?.message || 'Unable to generate multilingual AI draft.');
+    } finally {
+      setAiDrafting(false);
     }
   };
 
@@ -521,6 +610,18 @@ export function GmailWorkspace({ embedded = false }: { embedded?: boolean }) {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() => setRateDrawerOpen((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 border text-xs font-semibold rounded-md cursor-pointer transition-colors ${
+              rateDrawerOpen
+                ? 'border-[#10243A] bg-[#10243A] text-white'
+                : 'border-slate-300 text-[#10243A] hover:border-[#D6A83E]'
+            }`}
+          >
+            <Calculator className="w-3.5 h-3.5 text-[#D6A83E]" />
+            2026 Rate Card
+          </button>
+          <button
+            type="button"
             onClick={openBlankCompose}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#D6A83E] text-[#10243A] text-xs font-bold rounded-md hover:bg-[#e3b74d] cursor-pointer"
           >
@@ -546,6 +647,76 @@ export function GmailWorkspace({ embedded = false }: { embedded?: boolean }) {
           </button>
         </div>
       </div>
+
+      {rateDrawerOpen && (
+        <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 shadow-sm space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#B68924]">
+                GMG Transport Services · Verified Reference
+              </p>
+              <h3 className="font-display font-bold text-base text-[#10243A]">
+                Rate Card 2026 (From Jebel Ali, AED)
+              </h3>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={rateSearch}
+                onChange={(e) => setRateSearch(e.target.value)}
+                placeholder="Filter area (e.g. KIZAD, Sharjah, RAK)..."
+                className="px-3 py-1.5 border border-slate-300 rounded-md text-xs w-56 focus:outline-none focus:border-[#10243A]"
+              />
+              <button
+                type="button"
+                onClick={() => setRateDrawerOpen(false)}
+                aria-label="Close rate card panel"
+                className="p-1.5 rounded-md text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs bg-[#F2F5F8] border border-slate-200 rounded-lg p-3">
+            {RATE_CARD_TERMS_2026.map((term) => (
+              <div key={term.label}>
+                <span className="font-semibold text-[#10243A]">{term.label}:</span>{' '}
+                <span className="text-slate-700">{term.value}</span>
+              </div>
+            ))}
+          </div>
+
+          <div className="max-h-60 overflow-y-auto border border-slate-200 rounded-lg">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead className="bg-slate-50 sticky top-0 border-b border-slate-200 text-[#10243A]">
+                <tr>
+                  <th className="py-2 px-3 font-semibold">Destination (From Jebel Ali)</th>
+                  <th className="py-2 px-3 font-semibold">Rate (AED)</th>
+                  <th className="py-2 px-3 font-semibold">Tool Charges Note</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {filteredRateCard.map((row) => (
+                  <tr key={row.id} className="hover:bg-slate-50">
+                    <td className="py-2 px-3 font-medium text-[#10243A]">{row.destination}</td>
+                    <td className="py-2 px-3 font-mono font-bold text-[#10243A] tabular-nums">
+                      AED {row.rateAed.toLocaleString()}
+                    </td>
+                    <td className="py-2 px-3 text-slate-600">
+                      {row.toolChargeRule === 'fixed' && row.toolChargeAed
+                        ? `+ Tool Charges AED ${row.toolChargeAed}`
+                        : row.toolChargeRule === 'team_confirm'
+                        ? '+ Tool Charges (confirm via team)'
+                        : '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {error && (
         <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-2">
@@ -824,6 +995,113 @@ export function GmailWorkspace({ embedded = false }: { embedded?: boolean }) {
                         {att.filename} ({Math.max(1, Math.round(att.size / 1024))} KB)
                       </span>
                     ))}
+                  </div>
+                </div>
+              )}
+
+              {selectedRateAnalysis && (
+                <div
+                  className={`rounded-lg border p-3.5 space-y-2.5 text-xs ${
+                    selectedRateAnalysis.status === 'flagged_for_human_review'
+                      ? 'bg-rose-50/70 border-rose-200'
+                      : selectedRateAnalysis.status === 'clarify_missing_destination'
+                      ? 'bg-amber-50/70 border-amber-200'
+                      : 'bg-emerald-50/70 border-emerald-200'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-semibold text-[#10243A]">
+                      <Calculator className="w-3.5 h-3.5 text-[#10243A]" />
+                      <span>
+                        Rate Inquiry Assistant ·{' '}
+                        {selectedRateAnalysis.status === 'flagged_for_human_review'
+                          ? 'Flagged for Human Review'
+                          : selectedRateAnalysis.status === 'clarify_missing_destination'
+                          ? 'Destination Clarification Needed'
+                          : 'Rate Card 2026 Match'}
+                      </span>
+                    </div>
+                    {selectedRateAnalysis.matchedRoute && (
+                      <span className="font-mono font-bold text-[#10243A] tabular-nums">
+                        AED {selectedRateAnalysis.matchedRoute.rateAed.toLocaleString()}
+                      </span>
+                    )}
+                  </div>
+
+                  {selectedRateAnalysis.status === 'flagged_for_human_review' ? (
+                    <div className="space-y-1 text-rose-900">
+                      <p className="font-medium">
+                        Do not auto-quote. Team review is required before issuing a rate:
+                      </p>
+                      <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                        {selectedRateAnalysis.flagReasons.map((reason) => (
+                          <li key={reason}>{reason}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : selectedRateAnalysis.status === 'clarify_missing_destination' ? (
+                    <p className="text-[11px] text-amber-900">
+                      No listed Jebel Ali rate destination detected. Ask customer for delivery
+                      destination and container size (20ft or 40ft) before quoting.
+                    </p>
+                  ) : (
+                    selectedRateAnalysis.matchedRoute && (
+                      <div className="text-[11px] text-emerald-950 space-y-1">
+                        <p>
+                          <strong>Route:</strong> Jebel Ali →{' '}
+                          {selectedRateAnalysis.matchedRoute.destination}{' '}
+                          {selectedRateAnalysis.matchType === 'alias_or_nearby' &&
+                          selectedRateAnalysis.matchedKeyword
+                            ? `(matched via "${selectedRateAnalysis.matchedKeyword}" — ask customer to confirm)`
+                            : ''}
+                        </p>
+                        {formatToolChargesNote(selectedRateAnalysis.matchedRoute, 'en') && (
+                          <p>
+                            <strong>Note:</strong>{' '}
+                            {formatToolChargesNote(selectedRateAnalysis.matchedRoute, 'en')}
+                          </p>
+                        )}
+                        <p className="text-slate-600">
+                          Includes 30d credit, 4–6h free time, AED 500/day waiting, AED 100 inspection.
+                        </p>
+                      </div>
+                    )
+                  )}
+
+                  {aiDraftError && (
+                    <p className="text-[11px] text-rose-700 font-medium">{aiDraftError}</p>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openRateReplyInComposer(selectedMessage, selectedRateAnalysis)
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-[#10243A] hover:bg-[#193555] text-white text-[11px] font-semibold cursor-pointer"
+                    >
+                      <Reply className="w-3 h-3" />
+                      <span>
+                        {selectedRateAnalysis.status === 'flagged_for_human_review'
+                          ? 'Load Review-Hold Reply'
+                          : 'Draft Rate Card Reply'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={aiDrafting}
+                      onClick={() => void handleGenerateAiRateDraft(selectedMessage)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-slate-300 bg-white hover:border-[#D6A83E] text-[#10243A] text-[11px] font-semibold cursor-pointer disabled:opacity-60"
+                    >
+                      {aiDrafting ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Languages className="w-3 h-3 text-[#B68924]" />
+                      )}
+                      <span>
+                        {aiDrafting ? 'Generating Draft...' : 'AI Multilingual Draft (Gemini)'}
+                      </span>
+                    </button>
                   </div>
                 </div>
               )}

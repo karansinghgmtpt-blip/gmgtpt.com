@@ -18,6 +18,7 @@ export interface AuthUser {
   email: string;
   name: string;
   role: 'admin' | 'driver' | 'customer';
+  isOwner: boolean;
   status: 'active' | 'pending' | 'blocked';
   otpVerified?: boolean;
 }
@@ -26,16 +27,55 @@ export interface AuthRequest extends Request {
   user?: AuthUser;
 }
 
-const INITIAL_OWNER_EMAIL = (
-  process.env.ADMIN_EMAIL ||
-  process.env.OWNER_EMAIL ||
-  'karansinghgmtpt@gmail.com'
-).toLowerCase();
+export function getOwnerEmail(): string {
+  return (
+    process.env.OWNER_EMAIL ||
+    process.env.ADMIN_EMAIL ||
+    'karansinghgmtpt@gmail.com'
+  )
+    .trim()
+    .toLowerCase();
+}
+
+export function getOwnerUserId(): string {
+  return (process.env.OWNER_USER_ID || '').trim();
+}
+
+export function isOwnerEmailAddress(email?: string | null): boolean {
+  if (!email) return false;
+  return email.trim().toLowerCase() === getOwnerEmail();
+}
+
+export function isOwnerUser(
+  user?: {
+    id?: number | string | null;
+    uid?: string | null;
+    email?: string | null;
+    role?: string | null;
+    isOwner?: boolean;
+  } | null
+): boolean {
+  if (!user) return false;
+  const role = (user.role || '').toLowerCase();
+  if (role !== 'admin' && role !== 'owner') return false;
+  if (!isOwnerEmailAddress(user.email)) return false;
+
+  const configuredOwnerId = getOwnerUserId();
+  if (configuredOwnerId) {
+    const idMatches =
+      user.id !== undefined &&
+      user.id !== null &&
+      String(user.id) === configuredOwnerId;
+    const uidMatches = Boolean(user.uid && user.uid === configuredOwnerId);
+    if (!idMatches && !uidMatches) return false;
+  }
+  return true;
+}
 
 async function resolveUserFromToken(
   token: string
 ): Promise<{ user: AuthUser | null; idleExpired?: boolean }> {
-  // 1. Check server-signed session token (drivers, customers, or admins)
+  // 1. Check server-signed session token (drivers, customers, or owner admin)
   if (token.startsWith('gmg.')) {
     const { payload, idleExpired } = verifySessionTokenDetailed(token);
     if (!payload) return { user: null, idleExpired };
@@ -51,6 +91,7 @@ async function resolveUserFromToken(
         email: dbUser.email,
         name: dbUser.name,
         role: dbUser.role as AuthUser['role'],
+        isOwner: isOwnerUser(dbUser),
         status: dbUser.status as AuthUser['status'],
         otpVerified: payload.otpVerified,
       },
@@ -59,15 +100,19 @@ async function resolveUserFromToken(
 
   // 2. Otherwise verify Firebase ID token
   const decoded = await adminAuth.verifyIdToken(token);
-  const email = (decoded.email || '').toLowerCase();
+  const email = (decoded.email || '').trim().toLowerCase();
   if (!email) return { user: null };
 
-  const isOwnerEmail = email === INITIAL_OWNER_EMAIL;
+  const configuredOwnerId = getOwnerUserId();
+  const matchesOwnerEmail = isOwnerEmailAddress(email) && Boolean(decoded.email_verified);
+  const matchesOwnerId = !configuredOwnerId || decoded.uid === configuredOwnerId;
+  const isOwnerToken = matchesOwnerEmail && matchesOwnerId;
+
   const dbUser = await upsertFirebaseUser({
     uid: decoded.uid,
     email,
     name: decoded.name || email.split('@')[0] || 'User',
-    defaultRole: isOwnerEmail ? 'admin' : 'customer',
+    defaultRole: isOwnerToken ? 'admin' : 'customer',
     emailVerified: Boolean(decoded.email_verified),
   });
 
@@ -80,6 +125,7 @@ async function resolveUserFromToken(
       email: dbUser.email,
       name: dbUser.name,
       role: dbUser.role as AuthUser['role'],
+      isOwner: isOwnerUser(dbUser),
       status: dbUser.status as AuthUser['status'],
       otpVerified: true,
     },
@@ -163,12 +209,35 @@ export const optionalAuth = async (req: AuthRequest, _res: Response, next: NextF
   next();
 };
 
+export const requireOwner = (req: AuthRequest, res: Response, next: NextFunction) => {
+  if (!req.user) {
+    return res.status(401).json({ error: 'Unauthorized: Missing authentication session' });
+  }
+  if (!isOwnerUser(req.user)) {
+    void recordSecurityEvent({
+      severity: 'high',
+      category: 'UNAUTHORIZED_ACCESS',
+      action: 'NON_OWNER_ADMIN_PORTAL_BLOCKED',
+      actorEmail: req.user.email,
+      actorRole: req.user.role,
+      entityType: 'route',
+      entityId: req.originalUrl,
+      details: `Non-owner account (${req.user.email}, role=${req.user.role}) attempted ${req.method} on owner-only Admin Portal endpoint`,
+      ipAddress: req.ip,
+    });
+    return res.status(403).json({
+      error: 'Forbidden: Only the account owner can access the Admin Portal.',
+    });
+  }
+  next();
+};
+
 export const requireRole = (...roles: Array<'admin' | 'driver' | 'customer'>) => {
   return (req: AuthRequest, res: Response, next: NextFunction) => {
     if (!req.user) {
       return res.status(401).json({ error: 'Unauthorized' });
     }
-    if (!roles.includes(req.user.role)) {
+    if (!roles.includes(req.user.role) || (req.user.role === 'admin' && roles.includes('admin') && !isOwnerUser(req.user))) {
       void recordSecurityEvent({
         severity: roles.includes('admin') ? 'high' : 'medium',
         category: 'UNAUTHORIZED_ACCESS',
@@ -177,7 +246,7 @@ export const requireRole = (...roles: Array<'admin' | 'driver' | 'customer'>) =>
         actorRole: req.user.role,
         entityType: 'route',
         entityId: req.originalUrl,
-        details: `Role ${req.user.role} attempted ${req.method} requiring [${roles.join(', ')}]`,
+        details: `Role ${req.user.role} (isOwner=${req.user.isOwner}) attempted ${req.method} requiring [${roles.join(', ')}]`,
         ipAddress: req.ip,
       });
       return res.status(403).json({ error: 'Forbidden: Insufficient permissions for this portal' });

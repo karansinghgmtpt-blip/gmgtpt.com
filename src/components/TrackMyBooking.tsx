@@ -33,18 +33,22 @@ const TRIP_STEPS = [
 ] as const;
 
 function getBookingStatusNote(status: string): string {
-  switch (status) {
-    case 'Pending Review':
+  switch ((status || '').toLowerCase()) {
+    case 'pending':
+    case 'pending review':
       return 'Request received by GMG TRANSPORT LLC dispatch. Awaiting fleet allocation and booking confirmation.';
-    case 'Quoted':
+    case 'quoted':
       return 'Rate quotation issued for this transport request. Awaiting customer approval and confirmation.';
-    case 'Confirmed':
-      return 'Booking confirmed by dispatch. Truck and driver assignment will appear below once scheduled.';
-    case 'Dispatched':
+    case 'accepted':
+    case 'confirmed':
+      return 'Booking accepted and confirmed by dispatch. Truck and driver assignment will appear below once scheduled.';
+    case 'dispatched':
       return 'Truck and driver have been dispatched. Live trip milestones are shown below.';
-    case 'Completed':
+    case 'completed':
       return 'Transport completed and delivery confirmed.';
-    case 'Cancelled':
+    case 'rejected':
+      return 'This booking request was declined by dispatch.';
+    case 'cancelled':
       return 'This booking request has been cancelled.';
     default:
       return 'Booking status is currently updated by GMG TRANSPORT LLC operations.';

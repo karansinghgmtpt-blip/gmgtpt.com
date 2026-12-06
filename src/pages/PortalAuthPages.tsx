@@ -23,6 +23,7 @@ import {
   formatWebAuthnError,
   getPasskeyEnvironmentStatus,
 } from '../lib/webauthnClient';
+import { ForbiddenPage } from './ForbiddenPage';
 import type { UserRole } from '../types';
 
 type SmtpFailureCategory =
@@ -146,9 +147,9 @@ function SmtpDiagnosticPanel({
   );
 }
 
-function dashboardForRole(role: UserRole): string {
-  if (role === 'admin') return '/admin/dashboard';
-  if (role === 'driver') return '/driver/dashboard';
+function dashboardForUser(u: { role: UserRole; isOwner?: boolean }): string {
+  if (u.isOwner) return '/admin/dashboard';
+  if (u.role === 'driver') return '/driver/dashboard';
   return '/customer/dashboard';
 }
 
@@ -418,7 +419,7 @@ export function CustomerAuthPage({
 
   useEffect(() => {
     if (user && !signupConfirmation) {
-      onNavigate(dashboardForRole(user.role));
+      onNavigate(dashboardForUser(user));
     }
   }, [user, signupConfirmation, onNavigate]);
 
@@ -427,7 +428,7 @@ export function CustomerAuthPage({
     setLoading(true);
     try {
       const logged = await signInWithGoogle();
-      onNavigate(dashboardForRole(logged.role));
+      onNavigate(dashboardForUser(logged));
     } catch (err: any) {
       setError(err.message || 'Google Sign-In failed.');
     } finally {
@@ -902,7 +903,7 @@ export function DriverAuthPage({
 
   useEffect(() => {
     if (user) {
-      onNavigate(dashboardForRole(user.role));
+      onNavigate(dashboardForUser(user));
     }
   }, [user, onNavigate]);
 
@@ -1360,7 +1361,7 @@ export function DriverAuthPage({
 
 /* ---------------- ADMIN PORTAL LOGIN (NO PUBLIC SIGNUP) ---------------- */
 export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => void }) {
-  const { user, signInWithGoogle, setSession, logoutReason, timedOutRole, clearLogoutNotice } =
+  const { user, signInWithGoogle, setSession, logout, logoutReason, timedOutRole, clearLogoutNotice } =
     useAuth();
   const [forgotMode, setForgotMode] = useState(false);
   const showIdleNotice =
@@ -1462,8 +1463,8 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
   }, [loadSetupStatus]);
 
   useEffect(() => {
-    if (user) {
-      onNavigate(dashboardForRole(user.role));
+    if (user?.isOwner) {
+      onNavigate('/admin/dashboard');
     }
   }, [user, onNavigate]);
 
@@ -1486,7 +1487,12 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
     setLoading(true);
     try {
       const logged = await signInWithGoogle();
-      onNavigate(dashboardForRole(logged.role));
+      if (!logged.isOwner) {
+        await logout();
+        setError('Access denied: Only the account owner can access the Admin Portal.');
+        return;
+      }
+      onNavigate('/admin/dashboard');
     } catch (err: any) {
       const msg = err?.message || 'Owner Google Sign-In failed.';
       if (!syncConnectionFailure(msg)) {
@@ -1502,6 +1508,10 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
     setLoading(true);
     try {
       const result = await authenticateWithPasskey('admin', email);
+      if (!result.user?.isOwner) {
+        setError('Access denied: Only the account owner can access the Admin Portal.');
+        return;
+      }
       setPasskeyIframeBlocked(false);
       setSession(result.token, result.user);
       onNavigate('/admin/dashboard');
@@ -1652,6 +1662,10 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
         }}
       />
     );
+  }
+
+  if (user && !user.isOwner) {
+    return <ForbiddenPage requiredRole="admin" onNavigate={onNavigate} />;
   }
 
   return (

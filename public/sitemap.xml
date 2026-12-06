@@ -25,6 +25,12 @@
     <priority>0.8</priority>
   </url>
   <url>
+    <loc>https://ais-pre-tsnnx7pdycb7dqnucpipbp-440085888753.europe-west2.run.app/clients</loc>
+    <lastmod>2026-12-06</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
     <loc>https://ais-pre-tsnnx7pdycb7dqnucpipbp-440085888753.europe-west2.run.app/coverage</loc>
     <lastmod>2026-12-01</lastmod>
     <changefreq>monthly</changefreq>
@@ -67,7 +73,19 @@
     <priority>0.6</priority>
   </url>
   <url>
+    <loc>https://ais-pre-tsnnx7pdycb7dqnucpipbp-440085888753.europe-west2.run.app/documents</loc>
+    <lastmod>2026-12-06</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.7</priority>
+  </url>
+  <url>
     <loc>https://ais-pre-tsnnx7pdycb7dqnucpipbp-440085888753.europe-west2.run.app/privacy-policy</loc>
+    <lastmod>2026-12-01</lastmod>
+    <changefreq>yearly</changefreq>
+    <priority>0.4</priority>
+  </url>
+  <url>
+    <loc>https://ais-pre-tsnnx7pdycb7dqnucpipbp-440085888753.europe-west2.run.app/cookie-policy</loc>
     <lastmod>2026-12-01</lastmod>
     <changefreq>yearly</changefreq>
     <priority>0.4</priority>

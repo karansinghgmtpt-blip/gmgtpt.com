@@ -177,6 +177,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
   const [detailLoading, setDetailLoading] = useState(false);
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<number | null>(null);
   const [actionLoadingId, setActionLoadingId] = useState<number | null>(null);
+  const [bookingActionId, setBookingActionId] = useState<number | null>(null);
 
   // Admin password change
   const [pwForm, setPwForm] = useState({
@@ -248,8 +249,59 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
   });
 
   const flash = (msg: string) => {
+    setError(null);
     setNotice(msg);
     setTimeout(() => setNotice(null), 4000);
+  };
+
+  const handleAcceptBooking = async (b: BookingRecord) => {
+    if (bookingActionId === b.id) return;
+    setError(null);
+    setBookingActionId(b.id);
+    try {
+      const res = await apiFetch(`/api/admin/bookings/${b.id}/accept`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ providerName: 'GMG TRANSPORT LLC' }),
+      });
+      const data = await safeParseJson(res);
+      if (!res.ok) {
+        setError(data?.error || 'Unable to accept booking.');
+        await loadAll();
+        return;
+      }
+      flash(`Booking ${b.bookingRef} accepted. Customer notification dispatched.`);
+      await loadAll();
+    } catch (err: any) {
+      setError(err?.message || 'Unable to accept booking.');
+    } finally {
+      setBookingActionId(null);
+    }
+  };
+
+  const handleRejectBooking = async (b: BookingRecord) => {
+    if (bookingActionId === b.id) return;
+    setError(null);
+    setBookingActionId(b.id);
+    try {
+      const res = await apiFetch(`/api/admin/bookings/${b.id}/reject`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const data = await safeParseJson(res);
+      if (!res.ok) {
+        setError(data?.error || 'Unable to reject booking.');
+        await loadAll();
+        return;
+      }
+      flash(`Booking ${b.bookingRef} declined and customer notified.`);
+      await loadAll();
+    } catch (err: any) {
+      setError(err?.message || 'Unable to reject booking.');
+    } finally {
+      setBookingActionId(null);
+    }
   };
 
   const loadAll = useCallback(async () => {
@@ -346,10 +398,10 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
   useEffect(() => {
     if (authLoading) return;
     if (!user) {
-      onNavigate('/admin/login');
+      onNavigate('/login');
       return;
     }
-    if (user.role !== 'admin') return;
+    if (!user.isOwner) return;
     void loadAll();
   }, [authLoading, user, loadAll, onNavigate]);
 
@@ -557,7 +609,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
 
   if (!user) return null;
 
-  if (user.role !== 'admin') {
+  if (!user.isOwner) {
     return <ForbiddenPage requiredRole="admin" onNavigate={onNavigate} />;
   }
 
@@ -1025,27 +1077,42 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                             <p>{b.containerSize}</p>
                             <p className="text-slate-500">{b.truckType}</p>
                             <p className="font-mono mt-1">{b.loadingDate}</p>
+                            {b.loadingTime && (
+                              <p className="text-[11px] text-slate-500 font-mono">{b.loadingTime}</p>
+                            )}
                           </td>
-                          <td className="py-3 px-4">
+                          <td className="py-3 px-4 space-y-2">
                             <select
                               value={b.status}
+                              disabled={bookingActionId === b.id}
                               onChange={async (e) => {
-                                await apiFetch(`/api/admin/bookings/${b.id}`, {
+                                setError(null);
+                                const res = await apiFetch(`/api/admin/bookings/${b.id}`, {
                                   method: 'PATCH',
                                   headers: { 'Content-Type': 'application/json' },
                                   body: JSON.stringify({ status: e.target.value }),
                                 });
+                                const data = await safeParseJson(res);
+                                if (!res.ok) {
+                                  setError(data?.error || 'Failed to update booking status.');
+                                  await loadAll();
+                                  return;
+                                }
                                 flash(`Booking ${b.bookingRef} updated.`);
                                 await loadAll();
                               }}
                               className="px-2 py-1 border border-slate-300 rounded bg-white text-xs font-semibold"
                             >
                               {[
+                                'pending',
                                 'Pending Review',
+                                'accepted',
+                                'rejected',
                                 'Quoted',
                                 'Confirmed',
                                 'Dispatched',
                                 'Completed',
+                                'cancelled',
                                 'Cancelled',
                               ].map((st) => (
                                 <option key={st} value={st}>
@@ -1053,8 +1120,34 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                                 </option>
                               ))}
                             </select>
+                            {b.status.toLowerCase() === 'accepted' && (
+                              <p className="text-[11px] font-semibold text-emerald-700">
+                                Accepted{b.acceptedAt ? ` · ${new Date(b.acceptedAt).toLocaleDateString()}` : ''}
+                              </p>
+                            )}
                           </td>
                           <td className="py-3 px-4 space-y-1.5">
+                            {['pending', 'pending review'].includes((b.status || '').toLowerCase()) && (
+                              <div className="flex gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={bookingActionId === b.id}
+                                  onClick={() => void handleAcceptBooking(b)}
+                                  className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 bg-emerald-700 text-white rounded text-[11px] font-semibold hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
+                                >
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  {bookingActionId === b.id ? 'Saving...' : 'Accept'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={bookingActionId === b.id}
+                                  onClick={() => void handleRejectBooking(b)}
+                                  className="px-2.5 py-1.5 bg-white border border-rose-300 text-rose-700 rounded text-[11px] font-semibold hover:bg-rose-50 disabled:opacity-50 cursor-pointer"
+                                >
+                                  Reject
+                                </button>
+                              </div>
+                            )}
                             <button
                               type="button"
                               onClick={() => {
@@ -2609,28 +2702,37 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                               )}
                             </td>
                             <td className="py-3 px-4">
-                              <select
-                                value={u.role}
-                                disabled={u.id === user.id}
-                                onChange={async (e) => {
-                                  await apiFetch(`/api/admin/users/${u.id}`, {
-                                    method: 'PATCH',
-                                    headers: { 'Content-Type': 'application/json' },
-                                    body: JSON.stringify({
-                                      role: e.target.value,
-                                      isActive: u.isActive,
-                                      otpEnabled: u.otpEnabled,
-                                    }),
-                                  });
-                                  flash(`Updated role for ${u.email}.`);
-                                  await loadAll();
-                                }}
-                                className="px-2 py-1 border border-slate-300 rounded bg-white text-xs capitalize disabled:opacity-60"
-                              >
-                                <option value="customer">customer</option>
-                                <option value="driver">driver</option>
-                                <option value="admin">admin</option>
-                              </select>
+                              {u.role === 'admin' || u.id === user.id ? (
+                                <span className="inline-block px-2 py-0.5 rounded bg-[#10243A] text-white text-[11px] font-semibold capitalize">
+                                  {u.email.toLowerCase() === user.email.toLowerCase() ? 'Owner' : u.role}
+                                </span>
+                              ) : (
+                                <select
+                                  value={u.role}
+                                  onChange={async (e) => {
+                                    const res = await apiFetch(`/api/admin/users/${u.id}`, {
+                                      method: 'PATCH',
+                                      headers: { 'Content-Type': 'application/json' },
+                                      body: JSON.stringify({
+                                        role: e.target.value,
+                                        isActive: u.isActive,
+                                        otpEnabled: u.otpEnabled,
+                                      }),
+                                    });
+                                    if (!res.ok) {
+                                      const data = await safeParseJson(res);
+                                      setError(data.error || 'Failed to update user role.');
+                                      return;
+                                    }
+                                    flash(`Updated role for ${u.email}.`);
+                                    await loadAll();
+                                  }}
+                                  className="px-2 py-1 border border-slate-300 rounded bg-white text-xs capitalize disabled:opacity-60"
+                                >
+                                  <option value="customer">customer</option>
+                                  <option value="driver">driver</option>
+                                </select>
+                              )}
                             </td>
                             <td className="py-3 px-4">
                               {u.role === 'driver' ? (

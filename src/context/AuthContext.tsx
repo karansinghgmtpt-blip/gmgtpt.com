@@ -14,6 +14,10 @@ import {
   resolveApiUrl,
   safeParseJson,
 } from '../lib/http';
+import {
+  registerCustomerPushToken,
+  unregisterDevicePushToken,
+} from '../lib/pushNotifications';
 import type { AuthUser, UserRole } from '../types';
 
 export const PORTAL_INACTIVITY_TIMEOUT_MS = 15 * 60 * 1000; // 15 minutes
@@ -129,6 +133,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (currentToken) {
         headers.Authorization = `Bearer ${currentToken}`;
       }
+      await unregisterDevicePushToken((input, init = {}) =>
+        fetch(resolveApiUrl(input), {
+          ...init,
+          credentials: 'include',
+          headers: { ...headers, ...(init.headers as Record<string, string> | undefined) },
+        })
+      );
       await fetch(resolveApiUrl('/api/auth/logout'), {
         method: 'POST',
         credentials: 'include',
@@ -462,6 +473,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       window.clearInterval(intervalId);
     };
   }, [user, logout, markActivity]);
+
+  // Automatically sync/refresh customer push device token on login & session restore (when permission already granted)
+  useEffect(() => {
+    if (!user || user.role !== 'customer') return;
+    void registerCustomerPushToken(apiFetch, { requestPermission: false });
+  }, [user, apiFetch]);
 
   return (
     <AuthContext.Provider

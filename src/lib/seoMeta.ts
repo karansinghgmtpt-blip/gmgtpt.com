@@ -75,6 +75,15 @@ export const ROUTE_SEO_MAP: Record<string, RouteSeoEntry> = {
       'GMG Transport LLC 20ft and 40ft container trucks and trailers operating in UAE and Oman',
     robots: 'index, follow',
   },
+  '/clients': {
+    path: '/clients',
+    title: 'Our Clients | GMG Transport LLC',
+    description:
+      'Trusted by leading logistics companies, shipping lines, and freight forwarders across Jebel Ali, Dubai, and all seven UAE Emirates.',
+    imageFile: 'og-about.jpg',
+    imageAlt: 'Leading UAE logistics, shipping, and corporate clients served by GMG Transport LLC',
+    robots: 'index, follow',
+  },
   '/coverage': {
     path: '/coverage',
     title: '20ft & 40ft Container Trucking UAE & Oman | GMG Transport LLC',
@@ -628,6 +637,7 @@ export const XML_SITEMAP_ENTRIES: XmlSitemapEntry[] = [
   { path: '/about', changefreq: 'monthly', priority: '0.9' },
   { path: '/services', changefreq: 'weekly', priority: '0.9' },
   { path: '/fleet', changefreq: 'weekly', priority: '0.8' },
+  { path: '/clients', changefreq: 'monthly', priority: '0.8' },
   { path: '/coverage', changefreq: 'monthly', priority: '0.8' },
   { path: '/book', changefreq: 'weekly', priority: '0.9' },
   { path: '/quote', changefreq: 'monthly', priority: '0.9' },

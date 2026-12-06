@@ -27,6 +27,7 @@ import {
   createAdminOtp,
   customerDocuments,
   db,
+  deviceTokens,
   drivers,
   driversProfile,
   enquiries,
@@ -46,6 +47,7 @@ import {
   invoices,
   logAudit,
   markOtpUsed,
+  notifications,
   passwordResets,
   payments,
   quotations,
@@ -84,6 +86,7 @@ import {
 } from './src/lib/supabaseSync.ts';
 import {
   INACTIVITY_TIMEOUT_SECONDS,
+  SESSION_COOKIE_NAME,
   apiRateLimiter,
   checkAccountLockout,
   checkResendCooldown,
@@ -107,6 +110,7 @@ import {
   isValidEmail,
   loginRateLimiter,
   markResendCooldown,
+  parseCookies,
   passwordVersionTag,
   publicWriteRateLimiter,
   recordFailedLoginAttempt,
@@ -155,8 +159,12 @@ import {
 import {
   type AuthRequest,
   extractToken,
+  getOwnerEmail,
+  isOwnerEmailAddress,
+  isOwnerUser,
   optionalAuth,
   requireAuth,
+  requireOwner,
   requireRole,
 } from './src/middleware/auth.ts';
 import {
@@ -169,6 +177,19 @@ import {
   validateAddressField,
   validateContainerDimensions,
 } from './src/lib/quoteValidation.ts';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import {
+  RATE_CARD_2026,
+  RATE_CARD_TERMS_2026,
+  analyzeRateInquiryEmail,
+} from './src/config/rateCard2026.ts';
+import {
+  acceptBookingAtomic,
+  createAndDispatchCustomerNotification,
+  listUserNotifications,
+  registerNotificationSseClient,
+  rejectBookingAtomic,
+} from './src/lib/notifications.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const UPLOAD_ROOT = path.resolve(process.cwd(), 'uploads');
@@ -526,6 +547,7 @@ async function startServer() {
         "font-src 'self' data: https://fonts.gstatic.com",
         "img-src 'self' data: blob: https://maps.gstatic.com https://maps.googleapis.com https://lh3.googleusercontent.com https://firebasestorage.googleapis.com https://*.firebasestorage.app",
         `connect-src ${connectSrc}`,
+        "worker-src 'self' blob:",
         "frame-src 'self' blob: https://accounts.google.com https://*.firebaseapp.com https://challenges.cloudflare.com",
         "object-src 'none'",
         "base-uri 'self'",
@@ -785,6 +807,7 @@ async function startServer() {
         const containerSize = cleanString(req.body.containerSize, 40);
         const truckType = cleanString(req.body.truckType, 80);
         const loadingDate = cleanString(req.body.loadingDate, 40);
+        const loadingTime = cleanString(req.body.loadingTime || req.body.timeSlot, 60);
         const additionalInstructions = cleanString(req.body.additionalInstructions, 1200);
 
         if (
@@ -839,10 +862,12 @@ async function startServer() {
             containerSize,
             truckType,
             loadingDate,
+            loadingTime: loadingTime || null,
+            providerName: 'GMG TRANSPORT LLC',
             additionalInstructions: additionalInstructions || null,
             documentName: req.file ? req.file.originalname : null,
             documentPath: req.file ? req.file.filename : null,
-            status: 'Pending Review',
+            status: 'pending',
           })
           .returning();
 
@@ -1230,6 +1255,203 @@ async function startServer() {
     }
   });
 
+  // Server-side Rate Inquiry Assistant (Rate Card 2026 + optional Gemini multilingual synthesis)
+  app.post(
+    '/api/rate-inquiry/ai-draft',
+    publicWriteRateLimiter,
+    optionalAuth,
+    async (req: AuthRequest, res) => {
+      try {
+        const isAdminSession = isOwnerUser(req.user);
+        const gmailToken =
+          typeof req.headers['x-gmail-access-token'] === 'string'
+            ? req.headers['x-gmail-access-token'].trim()
+            : '';
+
+        if (!isAdminSession) {
+          if (!gmailToken || gmailToken.length < 20) {
+            return res.status(401).json({
+              error: 'Sign in with Gmail or Admin Portal to generate AI rate drafts.',
+            });
+          }
+          const verifyGmail = await fetch(
+            'https://gmail.googleapis.com/gmail/v1/users/me/profile',
+            {
+              headers: { Authorization: `Bearer ${gmailToken}` },
+            }
+          ).catch(() => null);
+          if (!verifyGmail || !verifyGmail.ok) {
+            return res.status(401).json({
+              error: 'Gmail access token is invalid or expired. Please reconnect Gmail.',
+            });
+          }
+        }
+
+        const from = cleanString(req.body?.from, 250);
+        const subject = cleanString(req.body?.subject, 300);
+        const bodyText = cleanString(req.body?.bodyText, 4000);
+        if (!subject && !bodyText) {
+          return res.status(400).json({
+            error: 'Email subject or message body is required to draft a reply.',
+          });
+        }
+
+        const deterministic = analyzeRateInquiryEmail({ from, subject, bodyText });
+        const geminiApiKey = (process.env.GEMINI_API_KEY || '').trim();
+        if (!geminiApiKey) {
+          return res.status(503).json({
+            error:
+              'GEMINI_API_KEY is not configured in Settings > Secrets. Use the built-in Rate Card 2026 draft instead or add GEMINI_API_KEY.',
+          });
+        }
+
+        const ai = new GoogleGenAI({
+          apiKey: geminiApiKey,
+          httpOptions: {
+            headers: {
+              'User-Agent': 'aistudio-build',
+            },
+          },
+        });
+
+        const rateCardTable = RATE_CARD_2026.map((r) => {
+          const toll =
+            r.toolChargeRule === 'fixed' && r.toolChargeAed
+              ? ` + Tool Charges AED ${r.toolChargeAed}`
+              : r.toolChargeRule === 'team_confirm'
+              ? ' + Tool Charges (confirm amount via team, NEVER state a numeric toll amount)'
+              : '';
+          return `- ${r.destination}: AED ${r.rateAed}${toll}`;
+        }).join('\n');
+
+        const termsBlock = RATE_CARD_TERMS_2026.map((t) => `- ${t.label}: ${t.value}`).join('\n');
+
+        const systemInstruction = `You are the customer service assistant for GMG Transport Services, a UAE container transportation company operating from Jebel Ali.
+
+RULES:
+1. Quote rates ONLY from the Rate Card 2026 below. Never guess, invent, or estimate any price.
+2. All rates are in AED and start from Jebel Ali.
+3. Match the customer's destination to the closest listed destination in the rate card and confirm it with them if they used a different spelling or nearby area name.
+4. If the destination is not on the list, or the request is unusual (multiple containers, special cargo such as reefer/hazmat/oversize/flatbed, urgent delivery, discount/negotiation requests, or other non-Jebel-Ali pickup origins), do NOT quote a price. Set status="flagged_for_human_review", draft a short polite reply stating our team will review the request and get back to them shortly, and explain the flag reasons in flagReasons.
+5. If the customer does not specify where the cargo goes, set status="clarify_missing_destination" and ask for the destination and container size (20ft or 40ft) before quoting.
+6. Reply in the EXACT language the customer wrote in, with a short, polite, professional email.
+7. Never offer discounts, negotiate, or promise specific delivery dates.
+8. Include ALL 4 Terms and Conditions on every quoted reply, plus confirmable next step (container size, pickup date, DO readiness) and sign-off:
+GMG Transport Services
+Phone: +971 55 780 6988 | Email: info@gmgtransport.ae | Website: https://gmgtransport.ae
+
+RATE CARD 2026 (From Jebel Ali, AED):
+${rateCardTable}
+
+TERMS AND CONDITIONS (always include on quoted replies):
+${termsBlock}
+
+DETERMINISTIC PRE-CHECK REFERENCE:
+- Pre-check status: ${deterministic.status}
+- Pre-check matched destination: ${deterministic.matchedRoute?.destination || 'None'}
+- Pre-check flags: ${deterministic.flagReasons.join('; ') || 'None'}`;
+
+        const response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: `Analyze and draft a reply to this customer email:\n\nFrom: ${from}\nSubject: ${subject}\nBody:\n${bodyText}`,
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                status: {
+                  type: Type.STRING,
+                  description:
+                    'One of: quoted, clarify_missing_destination, flagged_for_human_review',
+                },
+                matchedDestination: {
+                  type: Type.STRING,
+                  description: 'Exact destination name from Rate Card 2026, or empty string.',
+                },
+                detectedLanguage: {
+                  type: Type.STRING,
+                  description: 'Language name or ISO code of customer email.',
+                },
+                flagReasons: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description: 'Reasons why human review is required, if any.',
+                },
+                draftSubject: {
+                  type: Type.STRING,
+                  description:
+                    'Re: [customer subject] - GMG Transport Rate Quote (or Re: [subject] - GMG Transport Services if flagged)',
+                },
+                draftBody: {
+                  type: Type.STRING,
+                  description: 'Complete reply email body in the customer language.',
+                },
+              },
+              required: [
+                'status',
+                'matchedDestination',
+                'detectedLanguage',
+                'flagReasons',
+                'draftSubject',
+                'draftBody',
+              ],
+            },
+          },
+        });
+
+        const rawJson = (response.text || '{}').trim();
+        const parsed = JSON.parse(rawJson) as {
+          status?: string;
+          matchedDestination?: string;
+          detectedLanguage?: string;
+          flagReasons?: string[];
+          draftSubject?: string;
+          draftBody?: string;
+        };
+
+        // Server-side integrity guard: never let quoted destination deviate from RATE_CARD_2026
+        const verifiedRoute = RATE_CARD_2026.find(
+          (r) =>
+            r.destination.toLowerCase() ===
+            String(parsed.matchedDestination || '').trim().toLowerCase()
+        );
+        const safeStatus =
+          deterministic.flagReasons.length > 0
+            ? 'flagged_for_human_review'
+            : parsed.status === 'quoted' && verifiedRoute
+            ? 'quoted'
+            : parsed.status === 'flagged_for_human_review'
+            ? 'flagged_for_human_review'
+            : parsed.status === 'clarify_missing_destination'
+            ? 'clarify_missing_destination'
+            : deterministic.status;
+
+        res.json({
+          aiPowered: true,
+          status: safeStatus,
+          matchedRoute: verifiedRoute || deterministic.matchedRoute,
+          detectedLanguage: parsed.detectedLanguage || deterministic.detectedLanguage,
+          flagReasons:
+            deterministic.flagReasons.length > 0
+              ? Array.from(new Set([...deterministic.flagReasons, ...(parsed.flagReasons || [])]))
+              : parsed.flagReasons || [],
+          draftSubject: parsed.draftSubject || deterministic.draftSubject,
+          draftBody:
+            safeStatus === 'flagged_for_human_review' && deterministic.flagReasons.length > 0
+              ? deterministic.draftBody
+              : parsed.draftBody || deterministic.draftBody,
+        });
+      } catch (error: any) {
+        console.error('Rate inquiry AI draft error:', error);
+        res.status(502).json({
+          error: error?.message || 'Unable to generate multilingual AI rate draft.',
+        });
+      }
+    }
+  );
+
   // Auth setup status (first-run admin claim check)
   app.get('/api/auth/setup-status', async (_req, res) => {
     const envPasscodeConfigured = Boolean(
@@ -1289,7 +1511,7 @@ async function startServer() {
     }
   });
 
-  // First-run atomic owner/admin claim (locked once claimed or if ADMIN_PASSCODE/ADMIN_PASSWORD is set)
+  // First-run atomic owner claim (locked once claimed, if ADMIN_PASSCODE/ADMIN_PASSWORD is set, or for any non-owner email)
   app.post('/api/auth/admin/claim', loginRateLimiter, async (req, res) => {
     try {
       await ensureInitialSeed();
@@ -1313,6 +1535,20 @@ async function startServer() {
         return res.status(400).json({
           error:
             'Provide a valid owner email and a strong password (min 8 chars with uppercase, lowercase, and a number).',
+        });
+      }
+
+      if (!isOwnerEmailAddress(email)) {
+        await recordSecurityEvent({
+          severity: 'high',
+          category: 'UNAUTHORIZED_ACCESS',
+          action: 'NON_OWNER_ADMIN_CLAIM_BLOCKED',
+          actorEmail: email,
+          actorRole: 'anonymous',
+          ipAddress: req.ip,
+        });
+        return res.status(403).json({
+          error: 'Forbidden: Only the designated account owner email can claim the Admin Portal.',
         });
       }
 
@@ -1374,6 +1610,7 @@ async function startServer() {
           email: adminUser.email,
           name: adminUser.name,
           role: adminUser.role,
+          isOwner: isOwnerUser(adminUser),
           status: adminUser.status,
         },
       });
@@ -1405,6 +1642,20 @@ async function startServer() {
       }
 
       const existingUser = await getUserByEmail(email);
+      if (!isOwnerEmailAddress(email)) {
+        await recordSecurityEvent({
+          severity: 'high',
+          category: 'UNAUTHORIZED_ACCESS',
+          action: 'NON_OWNER_ADMIN_LOGIN_BLOCKED',
+          actorEmail: email,
+          actorRole: existingUser?.role || 'anonymous',
+          ipAddress: req.ip,
+        });
+        return res.status(403).json({
+          error: 'Forbidden: Only the account owner can access the Admin Portal.',
+        });
+      }
+
       if (existingUser && existingUser.role !== 'admin') {
         await recordSecurityEvent({
           severity: 'medium',
@@ -1414,8 +1665,8 @@ async function startServer() {
           actorRole: existingUser.role,
           ipAddress: req.ip,
         });
-        return res.status(401).json({
-          error: 'Access denied: Only administrator accounts can sign in through the Admin Portal.',
+        return res.status(403).json({
+          error: 'Forbidden: Only the account owner can sign in through the Admin Portal.',
         });
       }
 
@@ -1428,13 +1679,7 @@ async function startServer() {
       }
 
       if (!authenticated && envPasscode) {
-        const expectedOwner = (
-          process.env.ADMIN_EMAIL ||
-          process.env.OWNER_EMAIL ||
-          'karansinghgmtpt@gmail.com'
-        ).toLowerCase();
-        const isAllowedAdmin =
-          email === expectedOwner || (existingUser && existingUser.role === 'admin');
+        const isAllowedAdmin = isOwnerEmailAddress(email);
         if (isAllowedAdmin && constantTimeEqualStrings(password, envPasscode)) {
           authenticated = true;
         }
@@ -1472,16 +1717,30 @@ async function startServer() {
         if (existingUser && existingUser.role === 'admin' && !existingUser.passwordHash) {
           return res.status(401).json({
             error:
-              'This administrator account uses Owner Google Sign-In and does not have a personal password set yet. Sign in with "Owner Google Sign-In" above, or click "Send Set-Password Link" below to set your admin password via email.',
+              'This owner account uses Owner Google Sign-In and does not have a personal password set yet. Sign in with "Owner Google Sign-In" above, or click "Send Set-Password Link" below to set your password via email.',
             passwordNotSet: true,
           });
         }
-        return res.status(401).json({ error: 'Invalid administrator credentials.' });
+        return res.status(401).json({ error: 'Invalid owner credentials.' });
+      }
+
+      if (!isOwnerUser(adminUser)) {
+        await recordSecurityEvent({
+          severity: 'high',
+          category: 'UNAUTHORIZED_ACCESS',
+          action: 'NON_OWNER_ADMIN_LOGIN_BLOCKED',
+          actorEmail: adminUser.email,
+          actorRole: adminUser.role,
+          ipAddress: req.ip,
+        });
+        return res.status(403).json({
+          error: 'Forbidden: Only the account owner can access the Admin Portal.',
+        });
       }
 
       if (adminUser.status === 'blocked' || !adminUser.isActive) {
         return res.status(401).json({
-          error: 'This administrator account has been disabled or blocked.',
+          error: 'This owner account has been disabled or blocked.',
         });
       }
 
@@ -1615,6 +1874,7 @@ async function startServer() {
           name: adminUser.name,
           phone: adminUser.phone,
           role: adminUser.role,
+          isOwner: true,
           status: adminUser.status,
         },
       });
@@ -1645,8 +1905,8 @@ async function startServer() {
       }
 
       const adminUser = await getUserByEmail(challenge.email);
-      if (!adminUser || adminUser.role !== 'admin' || !adminUser.isActive || adminUser.status !== 'active') {
-        return res.status(401).json({ error: 'Administrator account unavailable.' });
+      if (!adminUser || !isOwnerUser(adminUser) || !adminUser.isActive || adminUser.status !== 'active') {
+        return res.status(403).json({ error: 'Forbidden: Only the account owner can use Admin OTP.' });
       }
 
       const otpCode = String(crypto.randomInt(100000, 999999));
@@ -1708,14 +1968,18 @@ async function startServer() {
         });
       }
 
+      if (!isOwnerEmailAddress(email)) {
+        return res.status(403).json({ error: 'Forbidden: Only the account owner can access the Admin Portal.' });
+      }
+
       const adminUser = await getUserByEmail(email);
       if (
         !adminUser ||
-        adminUser.role !== 'admin' ||
+        !isOwnerUser(adminUser) ||
         !adminUser.isActive ||
         adminUser.status !== 'active'
       ) {
-        return res.status(401).json({ error: 'Administrator account unavailable.' });
+        return res.status(403).json({ error: 'Forbidden: Owner account unavailable.' });
       }
 
       const totpMatched =
@@ -1790,6 +2054,7 @@ async function startServer() {
           name: adminUser.name,
           phone: adminUser.phone,
           role: adminUser.role,
+          isOwner: true,
           status: adminUser.status,
         },
       });
@@ -1799,9 +2064,14 @@ async function startServer() {
     }
   });
 
-  // Driver Public Sign Up (starts as 'pending', requires Admin approval before login)
+  // Driver Public Sign Up (starts as 'pending', requires Owner approval before login)
   app.post('/api/auth/driver/signup', loginRateLimiter, verifyTurnstile, async (req, res) => {
     try {
+      if (req.body?.role !== undefined || req.body?.isOwner !== undefined) {
+        return res.status(403).json({
+          error: 'Forbidden: Account roles cannot be supplied during signup.',
+        });
+      }
       const fullName = cleanString(req.body.fullName || req.body.name, 120);
       const email = cleanString(req.body.email, 160).toLowerCase();
       const phone = cleanString(req.body.phone, 40);
@@ -2038,6 +2308,7 @@ async function startServer() {
           name: user.name,
           phone: user.phone,
           role: user.role,
+          isOwner: false,
           status: user.status,
         },
       });
@@ -2050,6 +2321,11 @@ async function startServer() {
   // Customer Sign Up (/signup and legacy /register alias)
   const handleCustomerSignup = async (req: express.Request, res: express.Response) => {
     try {
+      if (req.body?.role !== undefined || req.body?.isOwner !== undefined) {
+        return res.status(403).json({
+          error: 'Forbidden: Account roles cannot be supplied during signup.',
+        });
+      }
       const name = cleanString(req.body.fullName || req.body.name, 120);
       const companyName = cleanString(req.body.companyName, 160);
       const phone = cleanString(req.body.phone, 40);
@@ -2304,6 +2580,7 @@ async function startServer() {
           companyName: user.companyName,
           phone: user.phone,
           role: user.role,
+          isOwner: false,
           status: user.status,
         },
       });
@@ -2369,10 +2646,13 @@ async function startServer() {
       const user = await getUserByEmail(email);
 
       let mailResult: Awaited<ReturnType<typeof sendPasswordResetEmail>> | null = null;
+      const adminResetAllowed =
+        portalRole === 'admin' || user?.role === 'admin' ? isOwnerUser(user) : true;
       if (
         user &&
         user.isActive &&
         user.status === 'active' &&
+        adminResetAllowed &&
         (!portalRole || user.role === portalRole)
       ) {
         const rawToken = crypto.randomBytes(32).toString('hex');
@@ -2576,6 +2856,7 @@ async function startServer() {
       const fullUser = await db
         .select({
           id: users.id,
+          uid: users.uid,
           email: users.email,
           name: users.name,
           companyName: users.companyName,
@@ -2590,8 +2871,34 @@ async function startServer() {
         .where(eq(users.id, req.user!.id))
         .limit(1);
       if (fullUser[0]) {
-        const { passwordHash, ...safeUser } = fullUser[0];
-        return res.json({ user: { ...safeUser, hasPassword: Boolean(passwordHash) } });
+        const { token, viaCookie } = extractToken(req);
+        if (!viaCookie && token && !token.startsWith('gmg.')) {
+          const cookies = parseCookies(req.headers.cookie);
+          const existingCookiePayload = cookies[SESSION_COOKIE_NAME]
+            ? verifySessionToken(cookies[SESSION_COOKIE_NAME], { touchIdle: false, enforceIdle: false })
+            : null;
+          if (!existingCookiePayload || existingCookiePayload.userId !== fullUser[0].id) {
+            const role = fullUser[0].role as 'admin' | 'driver' | 'customer';
+            const sessionJwt = signSessionToken({
+              userId: fullUser[0].id,
+              uid: fullUser[0].uid,
+              email: fullUser[0].email,
+              name: fullUser[0].name,
+              role,
+              otpVerified: true,
+              pv: passwordVersionTag(fullUser[0].passwordHash),
+            });
+            setSessionCookie(res, sessionJwt, defaultTtlForRole(role));
+          }
+        }
+        const { passwordHash, uid: _uid, ...safeUser } = fullUser[0];
+        return res.json({
+          user: {
+            ...safeUser,
+            isOwner: isOwnerUser(fullUser[0]),
+            hasPassword: Boolean(passwordHash),
+          },
+        });
       }
       res.json({ user: req.user });
     } catch (error) {
@@ -2894,19 +3201,28 @@ async function startServer() {
         return res.status(400).json({ error: 'Invalid portal role.' });
       }
       const email = cleanString(req.body.email, 160).toLowerCase();
+      if (portalRole === 'admin' && email && !isOwnerEmailAddress(email)) {
+        return res.status(403).json({
+          error: 'Forbidden: Only the account owner can use Admin Portal passkeys.',
+        });
+      }
 
       const portalPasskeys = await db
         .select({ id: webauthnCredentials.id })
         .from(webauthnCredentials)
         .innerJoin(users, eq(webauthnCredentials.userId, users.id))
-        .where(eq(users.role, portalRole))
+        .where(
+          portalRole === 'admin'
+            ? and(eq(users.role, 'admin'), eq(users.email, getOwnerEmail()))
+            : eq(users.role, portalRole)
+        )
         .limit(1);
 
       if (portalPasskeys.length === 0) {
         return res.status(400).json({
           error:
             portalRole === 'admin'
-              ? 'No Passkey is registered for the Admin portal yet. Sign in with Owner Google Sign-In or email & password first, then add a Passkey under Dashboard → Settings.'
+              ? 'No Passkey is registered for the Owner Admin portal yet. Sign in with Owner Google Sign-In or email & password first, then add a Passkey under Dashboard → Settings.'
               : `No Passkey is registered for the ${portalRole} portal yet. Sign in first, then add a Passkey in your security settings.`,
           noPasskeysRegistered: true,
         });
@@ -2917,7 +3233,7 @@ async function startServer() {
         | undefined;
       if (email && isValidEmail(email)) {
         const user = await getUserByEmail(email);
-        if (user && user.role === portalRole) {
+        if (user && user.role === portalRole && (portalRole !== 'admin' || isOwnerUser(user))) {
           const creds = await db
             .select()
             .from(webauthnCredentials)
@@ -2979,6 +3295,19 @@ async function startServer() {
       if (!user || user.role !== challengePayload.portalRole) {
         return res.status(403).json({
           error: `This passkey belongs to a different portal. Please sign in through the ${user?.role || 'appropriate'} portal.`,
+        });
+      }
+      if (challengePayload.portalRole === 'admin' && !isOwnerUser(user)) {
+        await recordSecurityEvent({
+          severity: 'high',
+          category: 'UNAUTHORIZED_ACCESS',
+          action: 'NON_OWNER_ADMIN_PASSKEY_BLOCKED',
+          actorEmail: user.email,
+          actorRole: user.role,
+          ipAddress: req.ip,
+        });
+        return res.status(403).json({
+          error: 'Forbidden: Only the account owner can access the Admin Portal.',
         });
       }
 
@@ -3054,6 +3383,7 @@ async function startServer() {
           companyName: user.companyName,
           phone: user.phone,
           role: user.role,
+          isOwner: isOwnerUser(user),
           status: user.status,
         },
       });
@@ -3098,6 +3428,11 @@ async function startServer() {
     requireRole('customer'),
     async (req: AuthRequest, res) => {
       try {
+        if (req.body?.role !== undefined || req.body?.isOwner !== undefined) {
+          return res.status(403).json({
+            error: 'Forbidden: Roles cannot be changed through profile updates.',
+          });
+        }
         const name = cleanString(req.body.name || req.body.fullName, 120);
         const phone = cleanString(req.body.phone, 40);
         const companyName = cleanString(req.body.companyName, 160);
@@ -3282,6 +3617,182 @@ async function startServer() {
       }
     }
   );
+
+  // Customer cancel own booking (pending / Pending Review / accepted)
+  app.post(
+    '/api/customer/bookings/:id/cancel',
+    requireAuth,
+    requireRole('customer'),
+    async (req: AuthRequest, res) => {
+      try {
+        const bookingId = parsePositiveId(req.params.id);
+        if (!bookingId) return res.status(400).json({ error: 'Invalid booking ID.' });
+
+        const rows = await db.select().from(bookings).where(eq(bookings.id, bookingId)).limit(1);
+        const booking = rows[0];
+        if (!booking) return res.status(404).json({ error: 'Booking not found.' });
+
+        const dbUser = await getUserById(req.user!.id);
+        const owns =
+          booking.customerUserId === req.user!.id ||
+          (Boolean(dbUser?.emailVerified) &&
+            booking.email.toLowerCase() === req.user!.email.toLowerCase());
+        if (!owns) {
+          return res.status(403).json({ error: 'Forbidden' });
+        }
+
+        const curr = (booking.status || '').toLowerCase();
+        if (!['pending', 'pending review', 'accepted', 'quoted'].includes(curr)) {
+          return res.status(409).json({
+            error: `Booking in status "${booking.status}" cannot be cancelled from the portal.`,
+          });
+        }
+
+        const [updated] = await db
+          .update(bookings)
+          .set({ status: 'cancelled', updatedAt: new Date() })
+          .where(eq(bookings.id, bookingId))
+          .returning();
+
+        if (updated) {
+          void syncBookingToSupabase(updated);
+          await notifyBookingSubscribers({
+            bookingId: updated.id,
+            statusKey: 'booking:cancelled',
+            statusTitle: 'Booking Cancelled',
+            statusDetail: 'This booking request was cancelled by the customer.',
+            req,
+          });
+        }
+
+        await logAudit({
+          actorEmail: req.user!.email,
+          actorRole: 'customer',
+          action: 'CUSTOMER_CANCEL_BOOKING',
+          entityType: 'booking',
+          entityId: booking.bookingRef,
+          ipAddress: req.ip,
+        });
+
+        res.json({ booking: updated });
+      } catch {
+        res.status(500).json({ error: 'Unable to cancel booking.' });
+      }
+    }
+  );
+
+  // Authenticated Notification & Device Token APIs
+  app.get('/api/notifications', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const limit = Number(req.query.limit) || 40;
+      const result = await listUserNotifications(req.user!.id, limit);
+      res.json(result);
+    } catch (err) {
+      console.error('List notifications error:', err);
+      res.status(500).json({ error: 'Unable to load notifications.' });
+    }
+  });
+
+  app.get('/api/notifications/stream', requireAuth, (req: AuthRequest, res) => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+    res.write(': connected\n\n');
+
+    const unsubscribe = registerNotificationSseClient(req.user!.id, res);
+    const keepalive = setInterval(() => {
+      try {
+        res.write(': ping\n\n');
+      } catch {
+        // Closed
+      }
+    }, 25000);
+
+    req.on('close', () => {
+      clearInterval(keepalive);
+      unsubscribe();
+    });
+  });
+
+  app.patch('/api/notifications/:id/read', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const id = parsePositiveId(req.params.id);
+      if (!id) return res.status(400).json({ error: 'Invalid notification ID.' });
+      const [updated] = await db
+        .update(notifications)
+        .set({ isRead: true })
+        .where(and(eq(notifications.id, id), eq(notifications.userId, req.user!.id)))
+        .returning();
+      if (!updated) return res.status(404).json({ error: 'Notification not found.' });
+      res.json({ notification: updated });
+    } catch {
+      res.status(500).json({ error: 'Unable to update notification.' });
+    }
+  });
+
+  app.post('/api/notifications/read-all', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      await db
+        .update(notifications)
+        .set({ isRead: true })
+        .where(and(eq(notifications.userId, req.user!.id), eq(notifications.isRead, false)));
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Unable to mark notifications as read.' });
+    }
+  });
+
+  app.post('/api/notifications/device-token', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const token = cleanString(req.body.token, 1024);
+      const rawPlatform = cleanString(req.body.platform, 20).toLowerCase();
+      const platform = ['web', 'ios', 'android'].includes(rawPlatform) ? rawPlatform : 'web';
+      if (!token || token.length < 16) {
+        return res.status(400).json({ error: 'Invalid device push token.' });
+      }
+      const userAgent = cleanString(req.headers['user-agent'], 255) || null;
+
+      await db
+        .insert(deviceTokens)
+        .values({
+          userId: req.user!.id,
+          token,
+          platform,
+          userAgent,
+        })
+        .onConflictDoUpdate({
+          target: deviceTokens.token,
+          set: {
+            userId: req.user!.id,
+            platform,
+            userAgent,
+            updatedAt: new Date(),
+          },
+        });
+
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Register device token error:', err);
+      res.status(500).json({ error: 'Unable to register device token.' });
+    }
+  });
+
+  app.delete('/api/notifications/device-token', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const token = cleanString(req.body?.token || req.query?.token, 1024);
+      if (!token) {
+        return res.status(400).json({ error: 'Device token is required.' });
+      }
+      await db
+        .delete(deviceTokens)
+        .where(and(eq(deviceTokens.token, token), eq(deviceTokens.userId, req.user!.id)));
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Unable to remove device token.' });
+    }
+  });
 
   async function validateCustomerDocLinks(
     userId: number,
@@ -3997,6 +4508,11 @@ async function startServer() {
     requireRole('driver'),
     async (req: AuthRequest, res) => {
       try {
+        if (req.body?.role !== undefined || req.body?.isOwner !== undefined) {
+          return res.status(403).json({
+            error: 'Forbidden: Roles cannot be changed through profile updates.',
+          });
+        }
         const name = cleanString(req.body.name || req.body.fullName, 120);
         const phone = cleanString(req.body.phone, 40);
         const licenseNumber = cleanString(req.body.licenseNumber, 80).toUpperCase();
@@ -4365,7 +4881,7 @@ async function startServer() {
         return res.sendFile(safePath);
       };
 
-      if (req.user!.role === 'admin') {
+      if (isOwnerUser(req.user)) {
         return sendHardenedFile();
       }
 
@@ -4425,8 +4941,8 @@ async function startServer() {
     }
   });
 
-  // ---------------- ADMIN ROUTES ----------------
-  app.use('/api/admin', requireAuth, requireRole('admin'));
+  // ---------------- OWNER-ONLY ADMIN ROUTES ----------------
+  app.use('/api/admin', requireAuth, requireOwner);
 
   app.get('/api/admin/overview', async (_req, res) => {
     try {
@@ -4499,15 +5015,204 @@ async function startServer() {
     }
   });
 
+  app.post('/api/admin/bookings/:id/accept', async (req: AuthRequest, res) => {
+    try {
+      const id = parsePositiveId(req.params.id);
+      if (!id) return res.status(400).json({ error: 'Invalid booking ID.' });
+
+      const requestedProvider = cleanString(req.body?.providerName, 140);
+      const adminUser = requestedProvider ? null : await getUserById(req.user!.id);
+      const providerName =
+        requestedProvider || adminUser?.companyName || 'GMG TRANSPORT LLC';
+
+      const result = await acceptBookingAtomic({
+        bookingId: id,
+        providerUserId: req.user!.id,
+        providerName,
+      });
+
+      if (result.outcome === 'not_found') {
+        return res.status(404).json({ error: 'Booking not found.' });
+      }
+      if (result.outcome === 'already_accepted') {
+        return res.status(409).json({
+          error: 'Booking has already been accepted.',
+          alreadyAccepted: true,
+          booking: result.booking,
+        });
+      }
+      if (result.outcome === 'invalid_state') {
+        return res.status(409).json({
+          error: `Booking in status "${result.booking.status}" cannot be accepted.`,
+          booking: result.booking,
+        });
+      }
+
+      void syncBookingToSupabase(result.booking);
+
+      await notifyBookingSubscribers({
+        bookingId: result.booking.id,
+        statusKey: 'booking:accepted',
+        statusTitle: 'Booking Accepted',
+        statusDetail:
+          result.notification?.body ||
+          `Your booking #${result.booking.bookingRef} with ${providerName} on ${result.booking.loadingDate} has been accepted.`,
+        req,
+      });
+
+      await logAudit({
+        actorEmail: req.user!.email,
+        actorRole: 'admin',
+        action: 'ACCEPT_BOOKING',
+        entityType: 'booking',
+        entityId: result.booking.bookingRef,
+        details: `Accepted by ${providerName} (push sent: ${result.push.sent}/${result.push.attempted})`,
+        ipAddress: req.ip,
+      });
+
+      res.json({
+        booking: result.booking,
+        notification: result.notification,
+        push: result.push,
+      });
+    } catch (error) {
+      console.error('Accept booking failed:', error);
+      res.status(500).json({ error: 'Failed to accept booking.' });
+    }
+  });
+
+  app.post('/api/admin/bookings/:id/reject', async (req: AuthRequest, res) => {
+    try {
+      const id = parsePositiveId(req.params.id);
+      if (!id) return res.status(400).json({ error: 'Invalid booking ID.' });
+
+      const reason = cleanString(req.body?.reason, 300);
+      const adminUser = await getUserById(req.user!.id);
+      const providerName = adminUser?.companyName || 'GMG TRANSPORT LLC';
+
+      const result = await rejectBookingAtomic({
+        bookingId: id,
+        providerUserId: req.user!.id,
+        providerName,
+        reason,
+      });
+
+      if (result.outcome === 'not_found') {
+        return res.status(404).json({ error: 'Booking not found.' });
+      }
+      if (result.outcome === 'invalid_state') {
+        return res.status(409).json({
+          error: `Booking in status "${result.booking.status}" cannot be rejected.`,
+          booking: result.booking,
+        });
+      }
+
+      void syncBookingToSupabase(result.booking);
+
+      await notifyBookingSubscribers({
+        bookingId: result.booking.id,
+        statusKey: 'booking:rejected',
+        statusTitle: 'Booking Declined',
+        statusDetail:
+          result.notification?.body ||
+          `Your booking #${result.booking.bookingRef} was declined by dispatch.`,
+        req,
+      });
+
+      await logAudit({
+        actorEmail: req.user!.email,
+        actorRole: 'admin',
+        action: 'REJECT_BOOKING',
+        entityType: 'booking',
+        entityId: result.booking.bookingRef,
+        details: reason ? `Rejected: ${reason}` : 'Rejected by dispatch',
+        ipAddress: req.ip,
+      });
+
+      res.json({
+        booking: result.booking,
+        notification: result.notification,
+        push: result.push,
+      });
+    } catch (error) {
+      console.error('Reject booking failed:', error);
+      res.status(500).json({ error: 'Failed to reject booking.' });
+    }
+  });
+
   app.patch('/api/admin/bookings/:id', async (req: AuthRequest, res) => {
     try {
       const id = parsePositiveId(req.params.id);
       if (!id) return res.status(400).json({ error: 'Invalid booking ID.' });
-      const allowed = ['Pending Review', 'Quoted', 'Confirmed', 'Dispatched', 'Completed', 'Cancelled'];
+      const allowed = [
+        'pending',
+        'Pending Review',
+        'accepted',
+        'rejected',
+        'cancelled',
+        'Quoted',
+        'Confirmed',
+        'Dispatched',
+        'Completed',
+        'Cancelled',
+      ];
       const status = cleanString(req.body.status, 40);
       if (!allowed.includes(status)) {
         return res.status(400).json({ error: 'Invalid booking status.' });
       }
+
+      // If transitioning to accepted from pending via status dropdown, route through atomic accept + notify flow
+      if (status === 'accepted') {
+        const adminUser = await getUserById(req.user!.id);
+        const providerName = adminUser?.companyName || 'GMG TRANSPORT LLC';
+        const acceptRes = await acceptBookingAtomic({
+          bookingId: id,
+          providerUserId: req.user!.id,
+          providerName,
+        });
+        if (acceptRes.outcome === 'not_found') {
+          return res.status(404).json({ error: 'Booking not found.' });
+        }
+        if (acceptRes.outcome === 'already_accepted') {
+          return res.status(409).json({
+            error: 'Booking has already been accepted.',
+            alreadyAccepted: true,
+            booking: acceptRes.booking,
+          });
+        }
+        if (acceptRes.outcome === 'invalid_state') {
+          return res.status(409).json({
+            error: `Booking in status "${acceptRes.booking.status}" cannot be accepted.`,
+            booking: acceptRes.booking,
+          });
+        }
+
+        void syncBookingToSupabase(acceptRes.booking);
+        await notifyBookingSubscribers({
+          bookingId: acceptRes.booking.id,
+          statusKey: 'booking:accepted',
+          statusTitle: 'Booking Accepted',
+          statusDetail:
+            acceptRes.notification?.body ||
+            `Your booking #${acceptRes.booking.bookingRef} with ${providerName} on ${acceptRes.booking.loadingDate} has been accepted.`,
+          req,
+        });
+        await logAudit({
+          actorEmail: req.user!.email,
+          actorRole: 'admin',
+          action: 'ACCEPT_BOOKING',
+          entityType: 'booking',
+          entityId: acceptRes.booking.bookingRef,
+          details: 'Status -> accepted',
+          ipAddress: req.ip,
+        });
+        return res.json({
+          booking: acceptRes.booking,
+          notification: acceptRes.notification,
+          push: acceptRes.push,
+        });
+      }
+
       const [updated] = await db
         .update(bookings)
         .set({ status, updatedAt: new Date() })
@@ -4515,6 +5220,18 @@ async function startServer() {
         .returning();
       if (!updated) return res.status(404).json({ error: 'Booking not found.' });
       void syncBookingToSupabase(updated);
+
+      if (updated.customerUserId && ['cancelled', 'Cancelled', 'Confirmed', 'Dispatched', 'Completed', 'rejected'].includes(status)) {
+        const label = status.charAt(0).toUpperCase() + status.slice(1);
+        await createAndDispatchCustomerNotification({
+          userId: updated.customerUserId,
+          title: `Booking ${label}`,
+          body: `Your booking #${updated.bookingRef} status is now ${label}.`,
+          bookingId: updated.id,
+          bookingRef: updated.bookingRef,
+          type: `booking_${status.toLowerCase()}`,
+        });
+      }
 
       await notifyBookingSubscribers({
         bookingId: updated.id,
@@ -5822,12 +6539,12 @@ async function startServer() {
         return res.status(400).json({ error: 'Action must be approve, reject, block, or unblock.' });
       }
 
-      if (id === req.user!.id && (action === 'reject' || action === 'block')) {
-        return res.status(400).json({ error: 'You cannot block your own administrator account.' });
-      }
-
       const target = await getUserById(id);
       if (!target) return res.status(404).json({ error: 'User not found.' });
+
+      if ((id === req.user!.id || isOwnerUser(target)) && (action === 'reject' || action === 'block')) {
+        return res.status(400).json({ error: 'You cannot block the account owner.' });
+      }
 
       const nextStatus: 'active' | 'blocked' =
         action === 'approve' || action === 'unblock' ? 'active' : 'blocked';
@@ -5915,12 +6632,12 @@ async function startServer() {
     try {
       const id = parsePositiveId(req.params.id);
       if (!id) return res.status(400).json({ error: 'Invalid user ID.' });
-      if (id === req.user!.id) {
-        return res.status(400).json({ error: 'You cannot delete your own administrator account.' });
-      }
-
       const target = await getUserById(id);
       if (!target) return res.status(404).json({ error: 'User not found.' });
+
+      if (id === req.user!.id || isOwnerUser(target)) {
+        return res.status(400).json({ error: 'You cannot delete the account owner.' });
+      }
 
       await db.update(bookings).set({ customerUserId: null }).where(eq(bookings.customerUserId, id));
 
@@ -6002,19 +6719,43 @@ async function startServer() {
     try {
       const id = parsePositiveId(req.params.id);
       if (!id) return res.status(400).json({ error: 'Invalid user ID.' });
-      const role = cleanString(req.body.role, 20);
+      const role = cleanString(req.body.role, 20).toLowerCase();
       const isActive = Boolean(req.body.isActive);
       const otpEnabled = Boolean(req.body.otpEnabled);
       const status = isActive ? 'active' : 'blocked';
+
+      const target = await getUserById(id);
+      if (!target) return res.status(404).json({ error: 'User not found.' });
+
+      const targetIsOwner = isOwnerUser(target);
+      if (role === 'owner' || (role === 'admin' && !targetIsOwner)) {
+        await recordSecurityEvent({
+          severity: 'high',
+          category: 'ADMIN_GOVERNANCE',
+          action: 'ROLE_ESCALATION_ATTEMPT_BLOCKED',
+          actorEmail: req.user!.email,
+          actorRole: req.user!.role,
+          entityType: 'user',
+          entityId: String(id),
+          details: `Blocked attempt to assign privileged role "${role}" to ${target.email} via API`,
+          ipAddress: req.ip,
+        });
+        return res.status(403).json({
+          error:
+            'Forbidden: Admin and owner privileges cannot be granted through the API. Owner identity is controlled by server environment configuration.',
+        });
+      }
+
       if (!['admin', 'driver', 'customer'].includes(role)) {
         return res.status(400).json({ error: 'Invalid role.' });
       }
-      if (id === req.user!.id && (role !== 'admin' || !isActive)) {
-        return res.status(400).json({ error: 'You cannot deactivate or demote your own admin account.' });
+      if ((id === req.user!.id || targetIsOwner) && (role !== target.role || !isActive)) {
+        return res.status(400).json({ error: 'You cannot deactivate or demote the account owner.' });
       }
+      const nextRole = targetIsOwner ? target.role : (role as 'driver' | 'customer');
       const [updated] = await db
         .update(users)
-        .set({ role, isActive, status, otpEnabled })
+        .set({ role: nextRole, isActive, status, otpEnabled })
         .where(eq(users.id, id))
         .returning({
           id: users.id,
@@ -6219,6 +6960,29 @@ async function startServer() {
     return !/\.[a-z0-9]{1,8}$/i.test(lastSegment);
   };
 
+  // Server-side guard for Admin Portal SPA routes (/admin and /admin/dashboard)
+  app.get(['/admin', '/admin/dashboard'], optionalAuth, async (req: AuthRequest, res, next) => {
+    if (!req.user) {
+      return res.redirect(302, '/login');
+    }
+    if (!isOwnerUser(req.user)) {
+      await recordSecurityEvent({
+        severity: 'high',
+        category: 'UNAUTHORIZED_ACCESS',
+        action: 'NON_OWNER_ADMIN_PAGE_BLOCKED',
+        actorEmail: req.user.email,
+        actorRole: req.user.role,
+        entityType: 'page',
+        entityId: req.path,
+        details: `Blocked direct HTTP access to ${req.path} by non-owner (${req.user.email}, role=${req.user.role})`,
+        ipAddress: req.ip,
+      });
+      res.status(403);
+      return next();
+    }
+    return next();
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -6233,8 +6997,9 @@ async function startServer() {
         const indexPath = path.resolve(process.cwd(), 'index.html');
         const rawTemplate = fs.readFileSync(indexPath, 'utf-8');
         const transformed = await vite.transformIndexHtml(req.originalUrl, rawTemplate);
-        const { html, seoMeta } = injectRouteSeoMeta(transformed, req, res.locals.cspNonce);
-        res.status(200);
+        const { html } = injectRouteSeoMeta(transformed, req, res.locals.cspNonce);
+        const statusCode = res.statusCode === 403 ? 403 : 200;
+        res.status(statusCode);
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
         res.setHeader('Cache-Control', 'no-store, max-age=0');
         res.end(html);
@@ -6263,11 +7028,12 @@ async function startServer() {
         return res.status(503).send('Production build not found. Run npm run build first.');
       }
       const { html, seoMeta } = injectRouteSeoMeta(template, req, res.locals.cspNonce);
-      res.status(200);
+      const statusCode = res.statusCode === 403 ? 403 : 200;
+      res.status(statusCode);
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader(
         'Cache-Control',
-        seoMeta.isPublicPage
+        seoMeta.isPublicPage && statusCode === 200
           ? 'public, max-age=300, must-revalidate'
           : 'no-store, max-age=0'
       );

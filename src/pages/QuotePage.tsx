@@ -14,6 +14,11 @@ import {
   validateQuoteForm,
   type QuoteFieldErrors,
 } from '../lib/quoteValidation';
+import {
+  RATE_CARD_2026,
+  RATE_CARD_TERMS_2026,
+  type RateRegion,
+} from '../config/rateCard2026';
 
 type TouchedMap = Partial<Record<keyof QuoteFieldErrors, boolean>>;
 
@@ -61,6 +66,22 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
   const [submitted, setSubmitted] = useState(false);
   const [showToast, setShowToast] = useState(false);
   const [cfTurnstileToken, setCfTurnstileToken] = useState('');
+  const [rateSearch, setRateSearch] = useState('');
+  const [rateRegion, setRateRegion] = useState<'All' | RateRegion>('All');
+
+  const filteredRateCard = useMemo(() => {
+    const q = rateSearch.trim().toLowerCase();
+    return RATE_CARD_2026.filter((entry) => {
+      const regionMatch = rateRegion === 'All' || entry.region === rateRegion;
+      if (!regionMatch) return false;
+      if (!q) return true;
+      return (
+        entry.destination.toLowerCase().includes(q) ||
+        entry.region.toLowerCase().includes(q) ||
+        entry.aliases.some((alias) => alias.toLowerCase().includes(q))
+      );
+    });
+  }, [rateSearch, rateRegion]);
 
   // Real-time validation computation across every field
   const validation = useMemo(
@@ -661,6 +682,134 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
               </form>
             )}
           </AnimatePresence>
+        </div>
+      </section>
+
+      {/* Official 2026 Jebel Ali Rate Card Reference */}
+      <section className="py-12 bg-[#F2F5F8] border-t border-slate-200">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+            <div className="space-y-1.5">
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#B68924]">
+                Rate Card 2026 · From Jebel Ali (AED)
+              </p>
+              <h2 className="font-display font-bold text-2xl text-[#10243A]">
+                Published Jebel Ali Container Haulage Rates
+              </h2>
+              <p className="text-sm text-slate-600 max-w-2xl">
+                Standard point-to-point trip rates starting from Jebel Ali. Multi-container
+                dispatches, special equipment, or unlisted zones are quoted individually by our
+                operations desk.
+              </p>
+            </div>
+            <input
+              type="text"
+              value={rateSearch}
+              onChange={(e) => setRateSearch(e.target.value)}
+              placeholder="Search destination (e.g. KIZAD, Al Quoz)..."
+              className="px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-md w-full md:w-72 focus:ring-2 focus:ring-[#D6A83E] focus:outline-none"
+            />
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {(
+              [
+                'All',
+                'Jebel Ali & South Dubai',
+                'Dubai City',
+                'Sharjah & Northern Emirates',
+                'Abu Dhabi & Al Ain',
+              ] as const
+            ).map((region) => (
+              <button
+                key={region}
+                type="button"
+                onClick={() => setRateRegion(region)}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold border transition-colors cursor-pointer ${
+                  rateRegion === region
+                    ? 'bg-[#10243A] text-white border-[#10243A]'
+                    : 'bg-white text-[#10243A] border-slate-300 hover:border-[#D6A83E]'
+                }`}
+              >
+                {region === 'All' ? 'All Emirates & Zones' : region}
+              </button>
+            ))}
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs sm:text-sm border-collapse">
+                <thead className="bg-[#10243A] text-white">
+                  <tr>
+                    <th className="py-3 px-4 font-semibold">Destination (From Jebel Ali)</th>
+                    <th className="py-3 px-4 font-semibold">Zone</th>
+                    <th className="py-3 px-4 font-semibold">Rate (AED)</th>
+                    <th className="py-3 px-4 font-semibold">Tool Charges</th>
+                    <th className="py-3 px-4 font-semibold text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {filteredRateCard.map((row) => (
+                    <tr key={row.id} className="hover:bg-slate-50">
+                      <td className="py-3 px-4 font-semibold text-[#10243A]">
+                        {row.destination}
+                      </td>
+                      <td className="py-3 px-4 text-slate-600 text-xs">{row.region}</td>
+                      <td className="py-3 px-4 font-mono font-bold text-[#10243A] tabular-nums">
+                        AED {row.rateAed.toLocaleString()}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-slate-600">
+                        {row.toolChargeRule === 'fixed' && row.toolChargeAed
+                          ? `+ Tool Charges AED ${row.toolChargeAed}`
+                          : row.toolChargeRule === 'team_confirm'
+                          ? '+ Tool Charges (confirmed via team)'
+                          : 'Standard'}
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSubmitted(false);
+                            setRoute((prev) => ({
+                              ...prev,
+                              pickupLocation: 'Jebel Ali Port, Dubai',
+                              deliveryLocation: `${row.destination}, UAE`,
+                              routeSource: 'manual',
+                            }));
+                            markTouched('pickupLocation');
+                            markTouched('deliveryLocation');
+                            window.scrollTo({ top: 180, behavior: 'smooth' });
+                          }}
+                          className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:border-[#D6A83E] text-[#10243A] text-xs font-semibold cursor-pointer"
+                        >
+                          Use Route
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {filteredRateCard.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="py-8 px-4 text-center text-xs text-slate-500">
+                        No listed destination matches your filter. Submit your custom route above for
+                        operations review.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-lg p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+            {RATE_CARD_TERMS_2026.map((term) => (
+              <div key={term.label} className="space-y-0.5">
+                <p className="font-semibold uppercase tracking-wider text-slate-500">
+                  {term.label}
+                </p>
+                <p className="font-bold text-[#10243A] text-sm">{term.value}</p>
+              </div>
+            ))}
+          </div>
         </div>
       </section>
     </div>

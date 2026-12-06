@@ -1,12 +1,35 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Download, KeyRound, LogOut, Plus, Truck, User } from 'lucide-react';
+import {
+  Bell,
+  BellRing,
+  CheckCheck,
+  Download,
+  KeyRound,
+  LogOut,
+  MapPin,
+  Plus,
+  Truck,
+  User,
+  X,
+} from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { safeParseJson } from '../lib/http';
+import { resolveApiUrl, safeParseJson } from '../lib/http';
 import { downloadInvoicePdf, downloadQuotationPdf } from '../lib/pdf';
+import {
+  isPushNotificationSupported,
+  registerCustomerPushToken,
+  subscribeForegroundPush,
+} from '../lib/pushNotifications';
 import { ForbiddenPage } from './ForbiddenPage';
 import { SecurityCredentialsPanel } from '../components/SecurityCredentialsPanel';
 import { CustomerDocumentCenter } from '../components/CustomerDocumentCenter';
-import type { BookingRecord, InvoiceRecord, QuotationRecord, TripRecord } from '../types';
+import type {
+  BookingRecord,
+  InvoiceRecord,
+  NotificationRecord,
+  QuotationRecord,
+  TripRecord,
+} from '../types';
 
 export function CustomerDashboard({ onNavigate }: { onNavigate: (path: string) => void }) {
   const { user, loading: authLoading, logout, apiFetch, updateUserState } = useAuth();
@@ -14,10 +37,17 @@ export function CustomerDashboard({ onNavigate }: { onNavigate: (path: string) =
   const [quotations, setQuotations] = useState<QuotationRecord[]>([]);
   const [invoices, setInvoices] = useState<InvoiceRecord[]>([]);
   const [trips, setTrips] = useState<TripRecord[]>([]);
+  const [notificationsList, setNotificationsList] = useState<NotificationRecord[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [selectedBooking, setSelectedBooking] = useState<BookingRecord | null>(null);
+  const [toastNotification, setToastNotification] = useState<NotificationRecord | null>(null);
+  const [pushStatusMsg, setPushStatusMsg] = useState<string | null>(null);
+  const [pushRegistering, setPushRegistering] = useState(false);
+  const [cancellingId, setCancellingId] = useState<number | null>(null);
   const [documentsCount, setDocumentsCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<
-    'bookings' | 'trips' | 'quotations' | 'invoices' | 'documents' | 'profile' | 'security'
+    'bookings' | 'notifications' | 'trips' | 'quotations' | 'invoices' | 'documents' | 'profile' | 'security'
   >('bookings');
 
   // Profile form state
@@ -39,14 +69,17 @@ export function CustomerDashboard({ onNavigate }: { onNavigate: (path: string) =
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [dashRes, profRes, docsRes] = await Promise.all([
+      const [dashRes, profRes, docsRes, notifRes] = await Promise.all([
         apiFetch('/api/customer/dashboard'),
         apiFetch('/api/customer/profile'),
         apiFetch('/api/customer/documents'),
+        apiFetch('/api/notifications'),
       ]);
+      let loadedBookings: BookingRecord[] = [];
       if (dashRes.ok) {
         const data = await safeParseJson(dashRes);
-        setBookings(data.bookings || []);
+        loadedBookings = data.bookings || [];
+        setBookings(loadedBookings);
         setQuotations(data.quotations || []);
         setInvoices(data.invoices || []);
         setTrips(data.trips || []);
@@ -63,6 +96,28 @@ export function CustomerDashboard({ onNavigate }: { onNavigate: (path: string) =
       if (docsRes.ok) {
         const dData = await safeParseJson(docsRes);
         setDocumentsCount(Array.isArray(dData.documents) ? dData.documents.length : 0);
+      }
+      if (notifRes.ok) {
+        const nData = await safeParseJson(notifRes);
+        const rows: NotificationRecord[] = Array.isArray(nData.notifications)
+          ? nData.notifications
+          : [];
+        setNotificationsList(rows);
+        setUnreadCount(typeof nData.unreadCount === 'number' ? nData.unreadCount : rows.filter((n) => !n.isRead).length);
+      }
+
+      // Open booking details automatically if navigated from a push notification (?bookingId=...)
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const deepBookingId = Number(params.get('bookingId'));
+        if (Number.isInteger(deepBookingId) && deepBookingId > 0) {
+          const match = loadedBookings.find((b) => b.id === deepBookingId);
+          if (match) {
+            setSelectedBooking(match);
+          }
+        }
+      } catch {
+        // Ignore invalid query strings
       }
     } finally {
       setLoading(false);
@@ -81,6 +136,118 @@ export function CustomerDashboard({ onNavigate }: { onNavigate: (path: string) =
     setProfileCompany(user.companyName || '');
     void loadData();
   }, [authLoading, user, loadData, onNavigate]);
+
+  // Live SSE & FCM foreground listeners for real-time booking updates
+  useEffect(() => {
+    if (authLoading || !user || user.role !== 'customer') return;
+
+    let es: EventSource | null = null;
+    try {
+      es = new EventSource(String(resolveApiUrl('/api/notifications/stream')), {
+        withCredentials: true,
+      });
+      es.addEventListener('notification', (evt: MessageEvent) => {
+        try {
+          const incoming = JSON.parse(evt.data) as NotificationRecord;
+          setNotificationsList((prev) => {
+            if (prev.some((n) => n.id === incoming.id)) return prev;
+            return [incoming, ...prev];
+          });
+          setUnreadCount((c) => c + 1);
+          setToastNotification(incoming);
+          void loadData();
+        } catch {
+          // Ignore malformed SSE payload
+        }
+      });
+    } catch {
+      // Fallback to manual/tab reload if EventSource blocked
+    }
+
+    let unsubFcm = () => {};
+    void subscribeForegroundPush((payload) => {
+      const title = payload.notification?.title || payload.data?.title || 'Booking Accepted';
+      const body = payload.notification?.body || payload.data?.body || 'Your booking status was updated.';
+      const bId = payload.data?.booking_id ? Number(payload.data.booking_id) : null;
+      setToastNotification({
+        id: Date.now(),
+        userId: user.id,
+        title,
+        body,
+        bookingId: Number.isFinite(bId) ? bId : null,
+        bookingRef: payload.data?.booking_ref || null,
+        type: payload.data?.type || 'booking_accepted',
+        isRead: false,
+        createdAt: new Date().toISOString(),
+      });
+      void loadData();
+    }).then((unsub) => {
+      unsubFcm = unsub;
+    });
+
+    return () => {
+      es?.close();
+      unsubFcm();
+    };
+  }, [authLoading, user, loadData]);
+
+  const markNotificationRead = async (notif: NotificationRecord) => {
+    if (!notif.isRead) {
+      setNotificationsList((prev) =>
+        prev.map((n) => (n.id === notif.id ? { ...n, isRead: true } : n))
+      );
+      setUnreadCount((c) => Math.max(0, c - 1));
+      void apiFetch(`/api/notifications/${notif.id}/read`, { method: 'PATCH' });
+    }
+    if (notif.bookingId) {
+      const match = bookings.find((b) => b.id === notif.bookingId) || null;
+      if (match) {
+        setSelectedBooking(match);
+      } else {
+        setTab('bookings');
+      }
+    }
+  };
+
+  const markAllNotificationsRead = async () => {
+    setNotificationsList((prev) => prev.map((n) => ({ ...n, isRead: true })));
+    setUnreadCount(0);
+    await apiFetch('/api/notifications/read-all', { method: 'POST' });
+  };
+
+  const handleEnablePushNotifications = async () => {
+    setPushRegistering(true);
+    setPushStatusMsg(null);
+    try {
+      const result = await registerCustomerPushToken(apiFetch, { requestPermission: true });
+      if (result.registered) {
+        setPushStatusMsg('Push notifications enabled for this device.');
+      } else if (result.permission === 'denied') {
+        setPushStatusMsg('Browser notifications are blocked. Enable them in your browser site settings.');
+      } else if (result.reason === 'vapid_key_missing') {
+        setPushStatusMsg('Browser notification permission granted. Live portal alerts are active.');
+      } else {
+        setPushStatusMsg('Notifications could not be registered on this browser. In-app notifications remain active.');
+      }
+    } finally {
+      setPushRegistering(false);
+    }
+  };
+
+  const handleCancelBooking = async (booking: BookingRecord) => {
+    setCancellingId(booking.id);
+    try {
+      const res = await apiFetch(`/api/customer/bookings/${booking.id}/cancel`, {
+        method: 'POST',
+      });
+      if (res.ok) {
+        setSelectedBooking(null);
+        await loadData();
+      }
+    } finally {
+      setCancellingId(null);
+    }
+  };
 
   const respondQuote = async (id: number, status: 'Accepted' | 'Rejected') => {
     await apiFetch(`/api/customer/quotations/${id}/respond`, {
@@ -190,6 +357,19 @@ export function CustomerDashboard({ onNavigate }: { onNavigate: (path: string) =
           <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
+              onClick={() => setTab('notifications')}
+              className="relative inline-flex items-center gap-1.5 px-3.5 py-2 border border-slate-300 text-xs font-semibold text-[#10243A] rounded-md hover:bg-slate-50 cursor-pointer"
+            >
+              <Bell className="w-3.5 h-3.5 text-[#D6A83E]" />
+              Notifications
+              {unreadCount > 0 && (
+                <span className="ml-0.5 px-1.5 py-0.5 bg-[#10243A] text-white text-[10px] font-bold rounded">
+                  {unreadCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
               onClick={() => onNavigate('/book')}
               className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#10243A] text-white text-xs font-semibold rounded-md hover:bg-[#193555] cursor-pointer"
             >
@@ -210,9 +390,48 @@ export function CustomerDashboard({ onNavigate }: { onNavigate: (path: string) =
           </div>
         </div>
 
+        {toastNotification && (
+          <div className="bg-emerald-50 border border-emerald-300 rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <BellRing className="w-4 h-4 text-emerald-700 mt-0.5 shrink-0" />
+              <div>
+                <p className="text-xs font-bold text-emerald-950">{toastNotification.title}</p>
+                <p className="text-xs text-emerald-900 mt-0.5">{toastNotification.body}</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {toastNotification.bookingId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const current = toastNotification;
+                    setToastNotification(null);
+                    void markNotificationRead(current);
+                  }}
+                  className="px-3 py-1.5 bg-emerald-700 text-white text-xs font-semibold rounded cursor-pointer"
+                >
+                  Open Booking
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label="Dismiss notification"
+                onClick={() => setToastNotification(null)}
+                className="p-1 text-emerald-800 hover:text-emerald-950 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="inline-flex flex-wrap gap-1 p-1 bg-white border border-slate-200 rounded-lg">
           {[
             { id: 'bookings', label: `Bookings (${bookings.length})` },
+            {
+              id: 'notifications',
+              label: unreadCount > 0 ? `Notifications (${unreadCount} new)` : `Notifications (${notificationsList.length})`,
+            },
             { id: 'trips', label: `Active & Past Trips (${trips.length})` },
             { id: 'quotations', label: `Quotations (${quotations.length})` },
             { id: 'invoices', label: `Invoices (${invoices.length})` },
@@ -262,40 +481,157 @@ export function CustomerDashboard({ onNavigate }: { onNavigate: (path: string) =
                         <th className="py-3 px-4 font-semibold">Equipment</th>
                         <th className="py-3 px-4 font-semibold">Loading Date</th>
                         <th className="py-3 px-4 font-semibold">Status</th>
-                        <th className="py-3 px-4 font-semibold">Doc</th>
+                        <th className="py-3 px-4 font-semibold">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
-                      {bookings.map((b) => (
-                        <tr key={b.id} className="hover:bg-slate-50">
-                          <td className="py-3 px-4 font-mono font-semibold text-[#10243A]">
-                            {b.bookingRef}
-                          </td>
-                          <td className="py-3 px-4 text-slate-700">
-                            {b.pickupLocation} → {b.deliveryLocation}
-                          </td>
-                          <td className="py-3 px-4 text-slate-600">
-                            {b.containerSize} · {b.truckType}
-                          </td>
-                          <td className="py-3 px-4 font-mono tabular-nums">{b.loadingDate}</td>
-                          <td className="py-3 px-4 font-semibold text-[#10243A]">{b.status}</td>
-                          <td className="py-3 px-4">
-                            {b.documentPath ? (
+                      {bookings.map((b) => {
+                        const statusLower = (b.status || '').toLowerCase();
+                        const statusStyle =
+                          statusLower === 'accepted' || statusLower === 'confirmed' || statusLower === 'completed'
+                            ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                            : statusLower === 'rejected' || statusLower === 'cancelled'
+                            ? 'text-rose-700 bg-rose-50 border-rose-200'
+                            : 'text-[#10243A] bg-slate-100 border-slate-200';
+                        return (
+                          <tr key={b.id} className="hover:bg-slate-50">
+                            <td className="py-3 px-4 font-mono font-semibold text-[#10243A]">
                               <button
                                 type="button"
-                                onClick={() => void viewAuthorizedFile('bookings', b.documentPath!)}
-                                className="text-[#10243A] underline cursor-pointer"
+                                onClick={() => setSelectedBooking(b)}
+                                className="hover:underline text-left cursor-pointer"
                               >
-                                Download
+                                {b.bookingRef}
                               </button>
-                            ) : (
-                              '—'
-                            )}
-                          </td>
-                        </tr>
-                      ))}
+                            </td>
+                            <td className="py-3 px-4 text-slate-700">
+                              {b.pickupLocation} → {b.deliveryLocation}
+                            </td>
+                            <td className="py-3 px-4 text-slate-600">
+                              {b.containerSize} · {b.truckType}
+                            </td>
+                            <td className="py-3 px-4 font-mono tabular-nums">
+                              {b.loadingDate}
+                              {b.loadingTime ? ` · ${b.loadingTime}` : ''}
+                            </td>
+                            <td className="py-3 px-4">
+                              <span className={`inline-block px-2 py-0.5 border rounded text-[11px] font-semibold capitalize ${statusStyle}`}>
+                                {b.status}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4 space-x-2 whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => setSelectedBooking(b)}
+                                className="px-2.5 py-1 border border-slate-300 rounded text-[11px] font-semibold text-[#10243A] hover:bg-slate-100 cursor-pointer"
+                              >
+                                Details
+                              </button>
+                              {b.documentPath && (
+                                <button
+                                  type="button"
+                                  onClick={() => void viewAuthorizedFile('bookings', b.documentPath!)}
+                                  className="text-[#10243A] underline cursor-pointer"
+                                >
+                                  Doc
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
+                )}
+              </div>
+            )}
+
+            {tab === 'notifications' && (
+              <div className="p-6 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-4">
+                  <div>
+                    <h2 className="font-display font-bold text-base text-[#10243A]">
+                      Booking Notifications
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Tap any booking notification to open full booking details.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {isPushNotificationSupported() && Notification.permission !== 'granted' && (
+                      <button
+                        type="button"
+                        disabled={pushRegistering}
+                        onClick={() => void handleEnablePushNotifications()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#10243A] text-white text-xs font-semibold rounded hover:bg-[#193555] disabled:opacity-50 cursor-pointer"
+                      >
+                        <BellRing className="w-3.5 h-3.5" />
+                        {pushRegistering ? 'Enabling...' : 'Enable Push Alerts'}
+                      </button>
+                    )}
+                    {unreadCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => void markAllNotificationsRead()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 text-xs font-semibold text-[#10243A] rounded hover:bg-slate-50 cursor-pointer"
+                      >
+                        <CheckCheck className="w-3.5 h-3.5" />
+                        Mark all read
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {pushStatusMsg && (
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded text-xs text-slate-700">
+                    {pushStatusMsg}
+                  </div>
+                )}
+
+                {notificationsList.length === 0 ? (
+                  <div className="py-10 text-center space-y-2">
+                    <Bell className="w-8 h-8 text-slate-300 mx-auto" />
+                    <p className="text-sm text-slate-600">No notifications yet.</p>
+                    <p className="text-xs text-slate-500">
+                      You will receive an automatic alert here when dispatch accepts or updates your booking.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg overflow-hidden">
+                    {notificationsList.map((n) => (
+                      <button
+                        key={n.id}
+                        type="button"
+                        onClick={() => void markNotificationRead(n)}
+                        className={`w-full text-left p-4 flex items-start justify-between gap-4 transition-colors cursor-pointer ${
+                          n.isRead ? 'bg-white hover:bg-slate-50' : 'bg-[#F8FAFC] hover:bg-slate-100'
+                        }`}
+                      >
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2">
+                            {!n.isRead && (
+                              <span className="inline-block w-2 h-2 rounded-full bg-[#D6A83E]" aria-hidden="true" />
+                            )}
+                            <p className="text-xs font-bold text-[#10243A]">{n.title}</p>
+                            {n.bookingRef && (
+                              <span className="text-[11px] font-mono text-slate-500">
+                                #{n.bookingRef}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-700 leading-relaxed">{n.body}</p>
+                          <p className="text-[11px] text-slate-400">
+                            {new Date(n.createdAt).toLocaleString()}
+                          </p>
+                        </div>
+                        {n.bookingId && (
+                          <span className="shrink-0 text-[11px] font-semibold text-[#10243A] underline">
+                            View Booking
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
                 )}
               </div>
             )}
@@ -597,6 +933,133 @@ export function CustomerDashboard({ onNavigate }: { onNavigate: (path: string) =
           </div>
         )}
       </div>
+
+      {/* Booking Details Modal (opened directly from Booking row or Notification tap) */}
+      {selectedBooking && (
+        <div
+          className="fixed inset-0 z-50 bg-[#07111E]/70 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="booking-detail-title"
+        >
+          <div className="bg-white border border-slate-200 rounded-xl max-w-xl w-full shadow-2xl overflow-hidden">
+            <div className="px-6 py-4 bg-[#10243A] text-white flex items-center justify-between">
+              <div>
+                <p className="text-[11px] uppercase tracking-wider text-[#D6A83E] font-semibold">
+                  Booking Details
+                </p>
+                <h2 id="booking-detail-title" className="font-mono font-bold text-base">
+                  #{selectedBooking.bookingRef}
+                </h2>
+              </div>
+              <button
+                type="button"
+                aria-label="Close booking details"
+                onClick={() => setSelectedBooking(null)}
+                className="p-1.5 rounded hover:bg-white/10 text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 text-xs">
+              <div className="grid grid-cols-2 gap-3 bg-[#F2F5F8] p-3.5 rounded-lg border border-slate-200">
+                <div>
+                  <p className="text-slate-500">Status</p>
+                  <p className="font-bold text-[#10243A] capitalize mt-0.5">{selectedBooking.status}</p>
+                </div>
+                <div>
+                  <p className="text-slate-500">Service Provider</p>
+                  <p className="font-semibold text-[#10243A] mt-0.5">
+                    {selectedBooking.providerName || 'GMG TRANSPORT LLC'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-slate-500">Scheduled Date &amp; Time</p>
+                  <p className="font-mono font-semibold text-[#10243A] mt-0.5">
+                    {selectedBooking.loadingDate}
+                    {selectedBooking.loadingTime ? ` · ${selectedBooking.loadingTime}` : ''}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-slate-500">Equipment</p>
+                  <p className="font-semibold text-[#10243A] mt-0.5">
+                    {selectedBooking.containerSize} · {selectedBooking.truckType}
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-2 border border-slate-200 rounded-lg p-3.5">
+                <div className="flex items-start gap-2">
+                  <MapPin className="w-3.5 h-3.5 text-[#D6A83E] mt-0.5 shrink-0" />
+                  <div>
+                    <p className="text-slate-500">Pickup Location</p>
+                    <p className="font-semibold text-[#10243A]">{selectedBooking.pickupLocation}</p>
+                  </div>
+                </div>
+                <div className="flex items-start gap-2">
+                  <MapPin className="w-3.5 h-3.5 text-emerald-700 mt-0.5 shrink-0" />
+                  <div>
+                    <p className="text-slate-500">Delivery Location</p>
+                    <p className="font-semibold text-[#10243A]">{selectedBooking.deliveryLocation}</p>
+                  </div>
+                </div>
+              </div>
+
+              {selectedBooking.acceptedAt && (
+                <p className="text-emerald-700 font-semibold">
+                  Accepted on {new Date(selectedBooking.acceptedAt).toLocaleString()}
+                </p>
+              )}
+              {selectedBooking.rejectionReason && (
+                <p className="text-rose-700">Reason: {selectedBooking.rejectionReason}</p>
+              )}
+              {selectedBooking.additionalInstructions && (
+                <div>
+                  <p className="text-slate-500 mb-1">Dispatch Notes &amp; Cargo Details</p>
+                  <p className="p-3 bg-slate-50 border border-slate-200 rounded text-slate-700 whitespace-pre-line">
+                    {selectedBooking.additionalInstructions}
+                  </p>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200">
+                <div className="flex items-center gap-2">
+                  {selectedBooking.documentPath && (
+                    <button
+                      type="button"
+                      onClick={() => void viewAuthorizedFile('bookings', selectedBooking.documentPath!)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 rounded font-semibold text-[#10243A] hover:bg-slate-50 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Download Attachment
+                    </button>
+                  )}
+                  {['pending', 'pending review', 'accepted', 'quoted'].includes(
+                    (selectedBooking.status || '').toLowerCase()
+                  ) && (
+                    <button
+                      type="button"
+                      disabled={cancellingId === selectedBooking.id}
+                      onClick={() => void handleCancelBooking(selectedBooking)}
+                      className="px-3 py-1.5 border border-rose-300 text-rose-700 rounded font-semibold hover:bg-rose-50 disabled:opacity-50 cursor-pointer"
+                    >
+                      {cancellingId === selectedBooking.id ? 'Cancelling...' : 'Cancel Booking'}
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedBooking(null)}
+                  className="px-4 py-1.5 bg-[#10243A] text-white font-semibold rounded hover:bg-[#193555] cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

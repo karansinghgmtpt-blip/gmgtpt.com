@@ -32,11 +32,9 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    // Single account owner only — no multi-admin collection bypasses allowed
     function isAdmin() {
-      return isEmailVerified() && (
-        (request.auth.token.email == 'karansinghgmtpt@gmail.com') ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
+      return isEmailVerified() && request.auth.token.email == 'karansinghgmtpt@gmail.com';
     }
 
     // ---------------- Validation Blueprints ----------------
@@ -79,8 +77,7 @@ service cloud.firestore {
 
     // ---------------- Collections ----------------
     match /admins/{adminId} {
-      allow get: if isValidId(adminId) && isOwner(adminId) && isAdmin();
-      allow list, create, update, delete: if false;
+      allow read, write: if false;
     }
 
     match /users/{userId} {

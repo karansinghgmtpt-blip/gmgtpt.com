@@ -8,6 +8,7 @@ export interface AuthUser {
   companyName?: string | null;
   phone?: string | null;
   role: UserRole;
+  isOwner?: boolean;
   status?: UserStatus;
   hasPassword?: boolean;
   createdAt?: string;
@@ -71,10 +72,26 @@ export interface BookingRecord {
   containerSize: string;
   truckType: string;
   loadingDate: string;
+  loadingTime?: string | null;
+  providerName?: string | null;
+  acceptedAt?: string | null;
+  rejectionReason?: string | null;
   additionalInstructions: string | null;
   documentName: string | null;
   documentPath: string | null;
   status: string;
+  createdAt: string;
+}
+
+export interface NotificationRecord {
+  id: number;
+  userId: number;
+  title: string;
+  body: string;
+  bookingId: number | null;
+  bookingRef: string | null;
+  type: string;
+  isRead: boolean;
   createdAt: string;
 }
 

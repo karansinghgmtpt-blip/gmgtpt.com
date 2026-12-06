@@ -1,8 +1,10 @@
 import React from 'react';
+import { useAuth } from '../context/AuthContext';
 import { useSite } from '../context/SiteContext';
 import { openCookieSettings } from '../lib/cookieConsent';
 
 export function Footer({ onNavigate }: { onNavigate: (path: string) => void }) {
+  const { user } = useAuth();
   const { content, getWhatsAppUrl } = useSite();
 
   return (
@@ -45,6 +47,11 @@ export function Footer({ onNavigate }: { onNavigate: (path: string) => void }) {
               <li>
                 <button type="button" onClick={() => onNavigate('/fleet')} className="hover:text-white cursor-pointer">
                   Our Fleet
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => onNavigate('/clients')} className="hover:text-white cursor-pointer">
+                  Our Clients
                 </button>
               </li>
               <li>
@@ -110,11 +117,13 @@ export function Footer({ onNavigate }: { onNavigate: (path: string) => void }) {
                   Driver Portal
                 </button>
               </li>
-              <li>
-                <button type="button" onClick={() => onNavigate('/admin/login')} className="hover:text-white cursor-pointer">
-                  Admin Login
-                </button>
-              </li>
+              {user?.isOwner && (
+                <li>
+                  <button type="button" onClick={() => onNavigate('/admin/dashboard')} className="hover:text-white cursor-pointer">
+                    Admin Portal
+                  </button>
+                </li>
+              )}
               <li>
                 <button type="button" onClick={() => onNavigate('/gmail')} className="hover:text-white cursor-pointer">
                   Dispatch Gmail

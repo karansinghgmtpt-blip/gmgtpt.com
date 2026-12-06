@@ -19,7 +19,7 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
   const menuToggleRef = useRef<HTMLButtonElement | null>(null);
 
   const portalPath =
-    user?.role === 'admin'
+    user?.isOwner
       ? '/admin/dashboard'
       : user?.role === 'driver'
       ? '/driver/dashboard'
@@ -33,6 +33,7 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
     { label: 'About Us', path: '/about' },
     { label: 'Services', path: '/services' },
     { label: 'Fleet', path: '/fleet' },
+    { label: 'Clients', path: '/clients' },
     { label: 'Coverage', path: '/coverage' },
     { label: 'Book Truck', path: '/book' },
     { label: portalLabel, path: portalPath },
@@ -43,6 +44,7 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
     { label: 'About Us', path: '/about' },
     { label: 'Our Services', path: '/services' },
     { label: 'Our Fleet', path: '/fleet' },
+    { label: 'Our Clients', path: '/clients' },
     { label: 'Service Areas', path: '/coverage' },
     { label: 'Company Flyer (A4)', path: '/flyer' },
     { label: 'Request a Quote', path: '/quote' },
@@ -170,7 +172,7 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
 
   return (
     <header className="sticky top-0 z-40 w-full px-4 sm:px-6 pt-3 pb-1 pointer-events-none">
-      <div className="gmg-nav-drop max-w-[920px] mx-auto pointer-events-auto">
+      <div className="gmg-nav-drop max-w-[1000px] mx-auto pointer-events-auto">
         <nav
           className="gmg-nav-pill rounded-full px-3 sm:px-3.5 py-2 flex items-center justify-between gap-2 text-white"
           aria-label="Primary navigation"

@@ -8,6 +8,7 @@ import {
   serial,
   text,
   timestamp,
+  uniqueIndex,
 } from 'drizzle-orm/pg-core';
 
 const appRlsPolicy = (name: string) =>
@@ -176,10 +177,15 @@ export const bookings = pgTable(
     containerSize: text('container_size').notNull(),
     truckType: text('truck_type').notNull(),
     loadingDate: text('loading_date').notNull(),
+    loadingTime: text('loading_time'),
+    providerName: text('provider_name'),
+    acceptedAt: timestamp('accepted_at'),
+    acceptedByUserId: integer('accepted_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    rejectionReason: text('rejection_reason'),
     additionalInstructions: text('additional_instructions'),
     documentName: text('document_name'),
     documentPath: text('document_path'),
-    status: text('status').notNull().default('Pending Review'), // 'Pending Review' | 'Quoted' | 'Confirmed' | 'Dispatched' | 'Completed' | 'Cancelled'
+    status: text('status').notNull().default('Pending Review'), // 'pending' | 'Pending Review' | 'accepted' | 'rejected' | 'cancelled' | 'Quoted' | 'Confirmed' | 'Dispatched' | 'Completed' | 'Cancelled'
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
@@ -471,4 +477,42 @@ export const companyLicenses = pgTable('company_licenses', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
+export const notifications = pgTable(
+  'notifications',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    title: text('title').notNull(),
+    body: text('body').notNull(),
+    bookingId: integer('booking_id').references(() => bookings.id, { onDelete: 'cascade' }),
+    bookingRef: text('booking_ref'),
+    type: text('type').notNull().default('booking_status'),
+    isRead: boolean('is_read').notNull().default(false),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    appRlsPolicy('rls_notifications_app'),
+    uniqueIndex('idx_notifications_unique_booking_accepted')
+      .on(table.userId, table.bookingId, table.type)
+      .where(sql`${table.type} = 'booking_accepted' AND ${table.bookingId} IS NOT NULL`),
+  ]
+);
+
+export const deviceTokens = pgTable(
+  'device_tokens',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    token: text('token').notNull().unique(),
+    platform: text('platform').notNull().default('web'),
+    userAgent: text('user_agent'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  () => [appRlsPolicy('rls_device_tokens_app')]
+);
 

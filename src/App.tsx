@@ -39,6 +39,7 @@ import { LogoRevealPage } from './pages/LogoRevealPage';
 import { SiteMapPage } from './pages/SiteMapPage';
 import { LegalAndFaqPage } from './pages/LegalAndFaqPage';
 import { DocumentsPage } from './pages/DocumentsPage';
+import { ClientsPage } from './pages/ClientsPage';
 
 function normalizePath(raw: string): string {
   const onlyPath = (raw || '/').split('?')[0].split('#')[0].trim();
@@ -118,6 +119,10 @@ function AppRouter() {
     document.title = meta.title;
     const descEl = document.querySelector('meta[name="description"]');
     if (descEl) descEl.setAttribute('content', meta.description);
+    const ogTitleEl = document.querySelector('meta[property="og:title"]');
+    if (ogTitleEl) ogTitleEl.setAttribute('content', meta.title);
+    const ogDescEl = document.querySelector('meta[property="og:description"]');
+    if (ogDescEl) ogDescEl.setAttribute('content', meta.description);
     const canonicalEl = document.querySelector('link[rel="canonical"]');
     if (canonicalEl) canonicalEl.setAttribute('href', meta.canonicalUrl);
   }, [path]);
@@ -140,6 +145,8 @@ function AppRouter() {
         return <ServicesPage onSelectServiceQuote={handleSelectServiceQuote} />;
       case '/fleet':
         return <FleetPage onNavigate={navigate} />;
+      case '/clients':
+        return <ClientsPage onNavigate={navigate} />;
       case '/coverage':
         return <CoveragePage onNavigate={navigate} />;
       case '/book':

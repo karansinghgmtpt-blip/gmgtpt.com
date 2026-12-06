@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { initializeApp, getApps } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
+import { getMessaging } from 'firebase-admin/messaging';
 
 function readFirebaseProjectId(): string | undefined {
   try {
@@ -22,3 +23,4 @@ if (!getApps().length) {
 }
 
 export const adminAuth = getAuth();
+export const adminMessaging = getMessaging();

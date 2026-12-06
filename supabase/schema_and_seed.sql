@@ -531,6 +531,47 @@ ALTER TABLE IF EXISTS public.enquiries ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.customer_documents ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.booking_alerts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE IF EXISTS public.audit_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.site_content ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS public.fleet ENABLE ROW LEVEL SECURITY;
+
+-- Restrict direct client/authenticated Supabase access strictly to the single verified account owner
+REVOKE ALL ON TABLE
+  public.users,
+  public.drivers,
+  public.drivers_profile,
+  public.bookings,
+  public.trips,
+  public.quotations,
+  public.invoices,
+  public.payments,
+  public.expenses,
+  public.enquiries,
+  public.customer_documents,
+  public.booking_alerts,
+  public.audit_logs,
+  public.settings
+FROM PUBLIC, anon, authenticated;
+
+DO $$
+DECLARE
+  tbl TEXT;
+BEGIN
+  FOREACH tbl IN ARRAY ARRAY[
+    'users', 'drivers', 'drivers_profile', 'bookings', 'trips',
+    'quotations', 'invoices', 'payments', 'expenses', 'enquiries',
+    'customer_documents', 'booking_alerts', 'audit_logs', 'settings'
+  ]
+  LOOP
+    EXECUTE format('DROP POLICY IF EXISTS owner_only_admin_access ON public.%I', tbl);
+    EXECUTE format(
+      'CREATE POLICY owner_only_admin_access ON public.%I FOR ALL TO authenticated ' ||
+      'USING (lower(COALESCE(auth.jwt() ->> ''email'', '''')) = ''karansinghgmtpt@gmail.com'' AND COALESCE((auth.jwt() ->> ''email_verified'')::boolean, false) = true) ' ||
+      'WITH CHECK (lower(COALESCE(auth.jwt() ->> ''email'', '''')) = ''karansinghgmtpt@gmail.com'' AND COALESCE((auth.jwt() ->> ''email_verified'')::boolean, false) = true)',
+      tbl
+    );
+  END LOOP;
+END $$;
 
 GRANT USAGE ON SCHEMA public TO service_role;
 GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO service_role;

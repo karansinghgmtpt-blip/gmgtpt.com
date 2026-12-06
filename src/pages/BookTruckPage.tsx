@@ -238,6 +238,7 @@ export function BookTruckPage() {
       formData.append('containerSize', containerSize);
       formData.append('truckType', truckType);
       formData.append('loadingDate', loadingDate);
+      formData.append('loadingTime', timeSlot);
       formData.append('additionalInstructions', combinedInstructions);
       if (cfTurnstileToken) formData.append('cfTurnstileToken', cfTurnstileToken);
       if (documentFile) formData.append('document', documentFile);

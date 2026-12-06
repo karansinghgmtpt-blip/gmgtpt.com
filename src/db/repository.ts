@@ -12,6 +12,7 @@ import {
   companyLicenses,
   customerDocuments,
   customerReviews,
+  deviceTokens,
   drivers,
   driversProfile,
   enquiries,
@@ -19,6 +20,7 @@ import {
   faqItems,
   fleet,
   invoices,
+  notifications,
   passengerFleet,
   passwordResets,
   payments,
@@ -155,6 +157,11 @@ CREATE TABLE IF NOT EXISTS bookings (
   container_size TEXT NOT NULL,
   truck_type TEXT NOT NULL,
   loading_date TEXT NOT NULL,
+  loading_time TEXT,
+  provider_name TEXT,
+  accepted_at TIMESTAMP,
+  accepted_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  rejection_reason TEXT,
   additional_instructions TEXT,
   document_name TEXT,
   document_path TEXT,
@@ -162,6 +169,12 @@ CREATE TABLE IF NOT EXISTS bookings (
   created_at TIMESTAMP NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS loading_time TEXT;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS provider_name TEXT;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS accepted_at TIMESTAMP;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS accepted_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS rejection_reason TEXT;
 
 CREATE TABLE IF NOT EXISTS trips (
   id SERIAL PRIMARY KEY,
@@ -395,6 +408,32 @@ CREATE TABLE IF NOT EXISTS company_licenses (
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS notifications (
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  booking_id INTEGER REFERENCES bookings(id) ON DELETE CASCADE,
+  booking_ref TEXT,
+  type TEXT NOT NULL DEFAULT 'booking_status',
+  is_read BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_notifications_unique_booking_accepted
+  ON notifications (user_id, booking_id, type)
+  WHERE type = 'booking_accepted' AND booking_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS device_tokens (
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token TEXT NOT NULL UNIQUE,
+  platform TEXT NOT NULL DEFAULT 'web',
+  user_agent TEXT,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
 `;
 
 async function ensureSchemaBootstrap(): Promise<void> {
@@ -407,14 +446,20 @@ async function ensureSchemaBootstrap(): Promise<void> {
     u: string | null;
     l: string | null;
     c: string | null;
+    n: string | null;
+    dt: string | null;
+    col: number | null;
   }>(
     `SELECT
        to_regclass('public.users') AS u,
        to_regclass('public.auth_lockouts') AS l,
-       to_regclass('public.company_licenses') AS c`
+       to_regclass('public.company_licenses') AS c,
+       to_regclass('public.notifications') AS n,
+       to_regclass('public.device_tokens') AS dt,
+       (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'bookings' AND column_name = 'loading_time' LIMIT 1) AS col`
   );
   const row = check.rows[0];
-  if (row?.u && row?.l && row?.c) {
+  if (row?.u && row?.l && row?.c && row?.n && row?.dt && row?.col === 1) {
     schemaBootstrapDone = true;
     return;
   }
@@ -954,11 +999,11 @@ export async function ensureInitialSeed(): Promise<void> {
             .onConflictDoNothing({ target: companyLicenses.code });
         }
 
-        // Seed default admin account if ADMIN_PASSWORD or ADMIN_PASSCODE is provided in env
+        // Seed default owner admin account if ADMIN_PASSWORD or ADMIN_PASSCODE is provided in env
         const adminPass = process.env.ADMIN_PASSWORD || process.env.ADMIN_PASSCODE;
         const adminEmail = (
-          process.env.ADMIN_EMAIL ||
           process.env.OWNER_EMAIL ||
+          process.env.ADMIN_EMAIL ||
           'karansinghgmtpt@gmail.com'
         )
           .trim()
@@ -1046,7 +1091,22 @@ export async function upsertFirebaseUser(params: {
   emailVerified?: boolean;
 }) {
   try {
-    const emailLower = params.email.toLowerCase();
+    const emailLower = params.email.trim().toLowerCase();
+    const ownerEmail = (
+      process.env.OWNER_EMAIL ||
+      process.env.ADMIN_EMAIL ||
+      'karansinghgmtpt@gmail.com'
+    )
+      .trim()
+      .toLowerCase();
+    const ownerUserId = (process.env.OWNER_USER_ID || '').trim();
+    const isVerifiedOwner =
+      emailLower === ownerEmail &&
+      Boolean(params.emailVerified) &&
+      (!ownerUserId || params.uid === ownerUserId);
+    const safeRole: 'admin' | 'driver' | 'customer' =
+      params.defaultRole === 'admin' && isVerifiedOwner ? 'admin' : params.defaultRole === 'driver' ? 'driver' : 'customer';
+
     const existingByEmail = await db
       .select()
       .from(users)
@@ -1061,7 +1121,7 @@ export async function upsertFirebaseUser(params: {
           name: existingByEmail[0].name || params.name,
           emailVerified: existingByEmail[0].emailVerified || Boolean(params.emailVerified),
           role:
-            params.defaultRole === 'admin'
+            safeRole === 'admin' && isVerifiedOwner
               ? 'admin'
               : existingByEmail[0].role,
         })
@@ -1078,7 +1138,7 @@ export async function upsertFirebaseUser(params: {
         email: emailLower,
         name: params.name,
         emailVerified: Boolean(params.emailVerified),
-        role: params.defaultRole,
+        role: safeRole,
       })
       .onConflictDoUpdate({
         target: users.uid,
@@ -1098,10 +1158,17 @@ export async function upsertFirebaseUser(params: {
 
 export async function hasAnyClaimedAdmin(): Promise<boolean> {
   try {
+    const ownerEmail = (
+      process.env.OWNER_EMAIL ||
+      process.env.ADMIN_EMAIL ||
+      'karansinghgmtpt@gmail.com'
+    )
+      .trim()
+      .toLowerCase();
     const rows = await db
       .select({ id: users.id, passwordHash: users.passwordHash })
       .from(users)
-      .where(eq(users.role, 'admin'));
+      .where(and(eq(users.role, 'admin'), eq(users.email, ownerEmail)));
     return rows.some((r) => Boolean(r.passwordHash));
   } catch (error) {
     wrapDbError('Failed to check admin setup state.', error);
@@ -1630,7 +1697,10 @@ export async function getAdminOverviewStats() {
     const currentMonthPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 
     const totalBookings = allBookings.length;
-    const pendingBookings = allBookings.filter((b) => b.status === 'Pending Review').length;
+    const pendingBookings = allBookings.filter((b) => {
+      const s = (b.status || '').toLowerCase();
+      return s === 'pending' || s === 'pending review';
+    }).length;
     const activeTrips = allTrips.filter((t) => t.status !== 'Delivered').length;
     const completedTrips = allTrips.filter((t) => t.status === 'Delivered').length;
     const totalCustomers = allUsers.filter((u) => u.role === 'customer').length;
@@ -1691,4 +1761,6 @@ export {
   customerReviews,
   faqItems,
   companyLicenses,
+  notifications,
+  deviceTokens,
 };

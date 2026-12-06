@@ -8,7 +8,7 @@ import { db, users } from '../src/db/repository.ts';
 import { hashPassword } from '../src/lib/security.ts';
 
 async function seedAdmin() {
-  const email = (process.env.ADMIN_EMAIL || process.env.OWNER_EMAIL || '').trim().toLowerCase();
+  const email = (process.env.OWNER_EMAIL || process.env.ADMIN_EMAIL || '').trim().toLowerCase();
   const password = process.env.ADMIN_PASSWORD || process.env.ADMIN_PASSCODE || '';
   const name = process.env.ADMIN_NAME || 'GMG Operations Admin';
 

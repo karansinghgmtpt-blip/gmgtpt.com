@@ -71,6 +71,11 @@ const SITE_MAP_GROUPS: SiteMapGroup[] = [
         subLinks: [{ label: 'Passenger Fleet Overview', href: '/about#fleet' }],
       },
       {
+        label: 'Our Clients',
+        href: '/clients',
+        description: 'Leading shipping lines, freight forwarders & commercial partners in UAE',
+      },
+      {
         label: 'Customer Reviews',
         href: '/about#reviews',
         description: 'Verified passenger and corporate client ratings',
