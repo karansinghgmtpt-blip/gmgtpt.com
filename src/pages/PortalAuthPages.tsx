@@ -15,7 +15,7 @@ import {
   User,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { fetchJsonWithRetry, safeParseJson } from '../lib/http';
+import { fetchJsonWithRetry, refreshProxySessionIfNeeded, safeParseJson } from '../lib/http';
 import { GlassOTP } from '../components/GlassOTP';
 import { TurnstileWidget } from '../components/TurnstileWidget';
 import {
@@ -1394,7 +1394,7 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
   const [dbConfigured, setDbConfigured] = useState<boolean | null>(null);
   const [isProxyRoutingError, setIsProxyRoutingError] = useState(false);
   const passkeyEnv = getPasskeyEnvironmentStatus('publickey-credentials-get');
-  const [passkeyIframeBlocked, setPasskeyIframeBlocked] = useState(passkeyEnv.blockedByIframePolicy);
+  const [passkeyIframeBlocked, setPasskeyIframeBlocked] = useState(false);
   const webAuthnAvailable = passkeyEnv.supported;
 
   const isProxyOrNetworkMessage = React.useCallback((message: string) => {
@@ -1458,6 +1458,16 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
     }
   }, [isProxyOrNetworkMessage]);
 
+  const handleReconnectServer = React.useCallback(async () => {
+    setSetupStatusState('checking');
+    const recovered = await refreshProxySessionIfNeeded();
+    if (!recovered && typeof window !== 'undefined') {
+      window.location.reload();
+      return;
+    }
+    await loadSetupStatus();
+  }, [loadSetupStatus]);
+
   useEffect(() => {
     void loadSetupStatus();
   }, [loadSetupStatus]);
@@ -1484,12 +1494,15 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
 
   const handleGoogleAdmin = async () => {
     setError(null);
+    setPasskeyIframeBlocked(false);
     setLoading(true);
     try {
       const logged = await signInWithGoogle();
       if (!logged.isOwner) {
         await logout();
-        setError('Access denied: Only the account owner can access the Admin Portal.');
+        setError(
+          `Access denied: Google account "${logged.email}" is not authorized as an Admin Portal owner. Please sign in with an authorized admin Google account.`
+        );
         return;
       }
       onNavigate('/admin/dashboard');
@@ -1505,6 +1518,7 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
 
   const handleAdminPasskey = async () => {
     setError(null);
+    setPasskeyIframeBlocked(false);
     setLoading(true);
     try {
       const result = await authenticateWithPasskey('admin', email);
@@ -1585,6 +1599,7 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setPasskeyIframeBlocked(false);
     setPasswordNotSet(false);
     setLoading(true);
     try {
@@ -1744,14 +1759,25 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
                         <code>/api/*</code> proxy and CORS rules.
                       </p>
                     )}
-                  <button
-                    type="button"
-                    onClick={() => void loadSetupStatus()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1 bg-amber-900 text-white text-[11px] font-semibold rounded hover:bg-amber-800 cursor-pointer"
-                  >
-                    <RefreshCw className="w-3 h-3" />
-                    Reconnect Server
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleReconnectServer()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 bg-amber-900 text-white text-[11px] font-semibold rounded hover:bg-amber-800 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      Reconnect Server
+                    </button>
+                    {typeof window !== 'undefined' && (
+                      <button
+                        type="button"
+                        onClick={() => window.location.reload()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 border border-amber-400 bg-white text-amber-950 text-[11px] font-semibold rounded hover:bg-amber-100 cursor-pointer"
+                      >
+                        Refresh Page
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -1871,7 +1897,7 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
                       required
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      placeholder="admin@gmgtransport.ae"
+                      placeholder="Enter owner email"
                       className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
                     />
                   </div>

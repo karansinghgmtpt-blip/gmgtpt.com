@@ -202,7 +202,7 @@ export async function fetchJsonWithRetry<T = any>(
   for (let attempt = 0; attempt <= retries; attempt++) {
     let res: Response;
     try {
-      res = await fetch(target, { credentials: 'include', ...init });
+      res = await fetch(target, { credentials: 'include', cache: 'no-store', ...init });
     } catch (err) {
       lastNetworkErr = err;
       if (attempt < retries) {

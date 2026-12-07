@@ -2702,9 +2702,9 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                               )}
                             </td>
                             <td className="py-3 px-4">
-                              {u.role === 'admin' || u.id === user.id ? (
+                              {u.id === user.id || u.email.toLowerCase() === 'karansinghgmtpt@gmail.com' ? (
                                 <span className="inline-block px-2 py-0.5 rounded bg-[#10243A] text-white text-[11px] font-semibold capitalize">
-                                  {u.email.toLowerCase() === user.email.toLowerCase() ? 'Owner' : u.role}
+                                  {u.email.toLowerCase() === 'karansinghgmtpt@gmail.com' ? 'Owner' : u.role}
                                 </span>
                               ) : (
                                 <select
@@ -2731,6 +2731,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                                 >
                                   <option value="customer">customer</option>
                                   <option value="driver">driver</option>
+                                  <option value="admin">admin</option>
                                 </select>
                               )}
                             </td>
@@ -2863,15 +2864,22 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
+                    setError(null);
                     const res = await apiFetch('/api/admin/settings', {
                       method: 'PUT',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ items: settingsRows }),
                     });
-                    if (res.ok) {
-                      flash('Company VAT, accounting & notification settings saved.');
-                      await refreshSite();
+                    const data = await safeParseJson(res);
+                    if (!res.ok) {
+                      setError(data.error || 'Failed to save settings.');
+                      return;
                     }
+                    if (Array.isArray(data.settings)) {
+                      setSettingsRows(data.settings);
+                    }
+                    flash('Company VAT, accounting & admin access settings saved.');
+                    await refreshSite();
                   }}
                   className="bg-white border border-slate-200 rounded-lg p-6 space-y-4"
                 >
@@ -2894,6 +2902,11 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                           }}
                           className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-md"
                         />
+                        {row.key === 'authorized_admin_emails' && (
+                          <p className="mt-1 text-[11px] text-slate-500">
+                            Comma-separated list of Google/admin emails allowed to sign into the Admin Portal.
+                          </p>
+                        )}
                       </div>
                     ))}
                   </div>

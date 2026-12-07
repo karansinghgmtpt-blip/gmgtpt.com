@@ -54,6 +54,7 @@ import {
   recordPersistentFailedAttempt,
   settings,
   siteContent,
+  syncAuthorizedAdminEmailsCache,
   trips,
   users,
   webauthnCredentials,
@@ -159,14 +160,19 @@ import {
 import {
   type AuthRequest,
   extractToken,
+  getAuthorizedAdminEmails,
   getOwnerEmail,
   isOwnerEmailAddress,
   isOwnerUser,
+  isPrimaryOwnerEmail,
   optionalAuth,
+  parseAdminEmailList,
+  PRIMARY_OWNER_EMAIL,
   requireAuth,
   requireOwner,
   requireRole,
 } from './src/middleware/auth.ts';
+import { getEnvAuthorizedAdminEmails } from './src/lib/ownerAccess.ts';
 import {
   DEFAULT_PUBLIC_ORIGIN,
   buildSitemapXml,
@@ -501,7 +507,17 @@ async function startServer() {
       'camera=(), microphone=(), geolocation=(self), publickey-credentials-get=*, publickey-credentials-create=*'
     );
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-    if (process.env.STANDALONE_STRICT_FRAME === 'true') {
+    const reqHostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase()
+      .split(':')[0];
+    const isPreviewOrLocalHost =
+      !reqHostHeader ||
+      reqHostHeader === 'localhost' ||
+      reqHostHeader === '127.0.0.1' ||
+      reqHostHeader.endsWith('.run.app');
+    if (process.env.STANDALONE_STRICT_FRAME === 'true' && !isPreviewOrLocalHost) {
       res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     }
     const isProd = process.env.NODE_ENV === 'production';
@@ -691,6 +707,7 @@ async function startServer() {
       });
       return res.status(400).json({ error: 'Invalid request path.' });
     }
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
     next();
   }, apiRateLimiter);
 
@@ -873,7 +890,7 @@ async function startServer() {
 
         const adminEmail = await getSettingValue(
           'admin_notification_email',
-          process.env.OWNER_EMAIL || 'karansinghgmtpt@gmail.com'
+          getOwnerEmail()
         );
 
         await sendBookingEmails({
@@ -1231,7 +1248,7 @@ async function startServer() {
 
       const adminEmail = await getSettingValue(
         'admin_notification_email',
-        process.env.OWNER_EMAIL || 'karansinghgmtpt@gmail.com'
+        getOwnerEmail()
       );
 
       await sendEnquiryNotification({
@@ -1887,6 +1904,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
   // Resend Admin Login Email OTP (Challenge-token authenticated + 60s server cooldown + SMTP diagnostics)
   app.post('/api/auth/admin/resend-otp', loginRateLimiter, async (req, res) => {
     try {
+      await ensureInitialSeed();
       const otpChallengeToken = cleanString(req.body.otpChallengeToken, 800);
       const challenge = verifyActionChallengeToken(otpChallengeToken, 'admin-otp-resend');
       if (!challenge) {
@@ -1943,6 +1961,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
   // Verify Email OTP for Admin Login
   app.post('/api/auth/admin/verify-otp', loginRateLimiter, async (req, res) => {
     try {
+      await ensureInitialSeed();
       const email = cleanString(req.body.email, 160).toLowerCase();
       const otp = cleanString(req.body.otp, 12);
       const otpChallengeToken = cleanString(req.body.otpChallengeToken, 800);
@@ -2054,7 +2073,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
           name: adminUser.name,
           phone: adminUser.phone,
           role: adminUser.role,
-          isOwner: true,
+          isOwner: isOwnerUser(adminUser),
           status: adminUser.status,
         },
       });
@@ -3196,6 +3215,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
 
   app.post('/api/auth/passkey/login-options', loginRateLimiter, async (req, res) => {
     try {
+      await ensureInitialSeed();
       const portalRole = cleanString(req.body.portalRole, 20) as 'admin' | 'driver' | 'customer';
       if (!['admin', 'driver', 'customer'].includes(portalRole)) {
         return res.status(400).json({ error: 'Invalid portal role.' });
@@ -3203,17 +3223,18 @@ DETERMINISTIC PRE-CHECK REFERENCE:
       const email = cleanString(req.body.email, 160).toLowerCase();
       if (portalRole === 'admin' && email && !isOwnerEmailAddress(email)) {
         return res.status(403).json({
-          error: 'Forbidden: Only the account owner can use Admin Portal passkeys.',
+          error: 'Forbidden: Only authorized admin accounts can use Admin Portal passkeys.',
         });
       }
 
+      const authorizedAdmins = getAuthorizedAdminEmails();
       const portalPasskeys = await db
         .select({ id: webauthnCredentials.id })
         .from(webauthnCredentials)
         .innerJoin(users, eq(webauthnCredentials.userId, users.id))
         .where(
           portalRole === 'admin'
-            ? and(eq(users.role, 'admin'), eq(users.email, getOwnerEmail()))
+            ? and(eq(users.role, 'admin'), inArray(users.email, authorizedAdmins))
             : eq(users.role, portalRole)
         )
         .limit(1);
@@ -3269,6 +3290,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
 
   app.post('/api/auth/passkey/login-verify', loginRateLimiter, async (req, res) => {
     try {
+      await ensureInitialSeed();
       const challengeToken = cleanString(req.body.challengeToken, 1200);
       const assertionResponse = req.body.response;
       const challengePayload = verifyWebAuthnChallenge(challengeToken, 'login');
@@ -4803,7 +4825,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
 
           const adminEmail = await getSettingValue(
             'admin_notification_email',
-            process.env.OWNER_EMAIL || 'karansinghgmtpt@gmail.com'
+            getOwnerEmail()
           );
           let customerEmail: string | undefined;
           if (trip.bookingId) {
@@ -6727,8 +6749,8 @@ DETERMINISTIC PRE-CHECK REFERENCE:
       const target = await getUserById(id);
       if (!target) return res.status(404).json({ error: 'User not found.' });
 
-      const targetIsOwner = isOwnerUser(target);
-      if (role === 'owner' || (role === 'admin' && !targetIsOwner)) {
+      const targetIsPrimaryOwner = isPrimaryOwnerEmail(target.email);
+      if (role === 'owner') {
         await recordSecurityEvent({
           severity: 'high',
           category: 'ADMIN_GOVERNANCE',
@@ -6737,22 +6759,22 @@ DETERMINISTIC PRE-CHECK REFERENCE:
           actorRole: req.user!.role,
           entityType: 'user',
           entityId: String(id),
-          details: `Blocked attempt to assign privileged role "${role}" to ${target.email} via API`,
+          details: `Blocked attempt to assign reserved "owner" role to ${target.email} via API`,
           ipAddress: req.ip,
         });
         return res.status(403).json({
           error:
-            'Forbidden: Admin and owner privileges cannot be granted through the API. Owner identity is controlled by server environment configuration.',
+            'Forbidden: The primary "owner" identity is reserved in server configuration. Use role "admin" to authorize additional admins.',
         });
       }
 
       if (!['admin', 'driver', 'customer'].includes(role)) {
         return res.status(400).json({ error: 'Invalid role.' });
       }
-      if ((id === req.user!.id || targetIsOwner) && (role !== target.role || !isActive)) {
-        return res.status(400).json({ error: 'You cannot deactivate or demote the account owner.' });
+      if ((id === req.user!.id || targetIsPrimaryOwner) && (role !== target.role || !isActive)) {
+        return res.status(400).json({ error: 'You cannot deactivate or demote yourself or the primary account owner.' });
       }
-      const nextRole = targetIsOwner ? target.role : (role as 'driver' | 'customer');
+      const nextRole = targetIsPrimaryOwner ? target.role : (role as 'admin' | 'driver' | 'customer');
       const [updated] = await db
         .update(users)
         .set({ role: nextRole, isActive, status, otpEnabled })
@@ -6769,13 +6791,37 @@ DETERMINISTIC PRE-CHECK REFERENCE:
       const [fullEditedUser] = await db.select().from(users).where(eq(users.id, id)).limit(1);
       if (fullEditedUser) void syncUserToSupabase(fullEditedUser);
 
+      // Keep authorized_admin_emails setting and cache synchronized when promoting/demoting an admin
+      const targetEmailLower = target.email.trim().toLowerCase();
+      const existingSettingRaw = await getSettingValue(
+        'authorized_admin_emails',
+        getAuthorizedAdminEmails().join(', ')
+      );
+      const nextAllowlist = new Set(parseAdminEmailList(existingSettingRaw));
+      nextAllowlist.add(PRIMARY_OWNER_EMAIL);
+      if (nextRole === 'admin' && isActive) {
+        nextAllowlist.add(targetEmailLower);
+      } else if (nextRole !== 'admin' && !targetIsPrimaryOwner) {
+        nextAllowlist.delete(targetEmailLower);
+      }
+      const [updatedAdminSetting] = await db
+        .insert(settings)
+        .values({ key: 'authorized_admin_emails', value: Array.from(nextAllowlist).join(', ') })
+        .onConflictDoUpdate({
+          target: settings.key,
+          set: { value: Array.from(nextAllowlist).join(', '), updatedAt: new Date() },
+        })
+        .returning();
+      if (updatedAdminSetting) void syncSettingToSupabase(updatedAdminSetting);
+      await syncAuthorizedAdminEmailsCache();
+
       await logAudit({
         actorEmail: req.user!.email,
         actorRole: 'admin',
         action: 'UPDATE_USER_ACCESS',
         entityType: 'user',
         entityId: String(id),
-        details: `role=${role}, active=${isActive}`,
+        details: `role=${nextRole}, active=${isActive}`,
         ipAddress: req.ip,
       });
       res.json({ user: updated });
@@ -6804,7 +6850,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
       const items = Array.isArray(req.body.items) ? req.body.items : [];
       for (const item of items) {
         const key = cleanSingleLineString(item.key, 80);
-        const value = cleanSingleLineString(item.value, 500);
+        let value = cleanSingleLineString(item.value, 500);
         if (!key) continue;
         if (key === 'vat_rate_percent') {
           const vat = Number(value);
@@ -6820,6 +6866,32 @@ DETERMINISTIC PRE-CHECK REFERENCE:
           }
         } else if (key === 'admin_notification_email' && !isValidEmail(value)) {
           return res.status(400).json({ error: 'Admin notification email must be a valid email address.' });
+        } else if (key === 'authorized_admin_emails') {
+          const rawTokens = value
+            .split(/[\s,;]+/)
+            .map((t) => t.trim().toLowerCase())
+            .filter(Boolean);
+          for (const candidate of rawTokens) {
+            if (!isValidEmail(candidate)) {
+              return res.status(400).json({
+                error: `Invalid email address in authorized admin emails: "${candidate}".`,
+              });
+            }
+          }
+          const prevSettingRaw = await getSettingValue('authorized_admin_emails', '');
+          const prevEmails = parseAdminEmailList(prevSettingRaw);
+          const nextSet = new Set<string>([PRIMARY_OWNER_EMAIL, ...rawTokens]);
+          const envProtected = new Set(getEnvAuthorizedAdminEmails());
+          const removedEmails = prevEmails.filter(
+            (e) => !nextSet.has(e) && !envProtected.has(e) && e !== PRIMARY_OWNER_EMAIL
+          );
+          if (removedEmails.length > 0) {
+            await db
+              .update(users)
+              .set({ role: 'customer' })
+              .where(and(eq(users.role, 'admin'), inArray(users.email, removedEmails)));
+          }
+          value = Array.from(nextSet).join(', ');
         }
         await db
           .insert(settings)
@@ -6829,6 +6901,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
             set: { value, updatedAt: new Date() },
           });
       }
+      await syncAuthorizedAdminEmailsCache();
       await logAudit({
         actorEmail: req.user!.email,
         actorRole: 'admin',

@@ -4,6 +4,17 @@ import { db, hasDatabaseConfig, pool } from './index.ts';
 import { hashPassword } from '../lib/security.ts';
 import { syncAuditLogToSupabase, syncUserToSupabase } from '../lib/supabaseSync.ts';
 import {
+  getAuthorizedAdminEmails,
+  getEnvAuthorizedAdminEmails,
+  getOwnerEmail,
+  isOwnerEmailAddress,
+  isPrimaryOwnerEmail,
+  parseAdminEmailList,
+  PRIMARY_OWNER_EMAIL,
+  registerAdminCacheHydrator,
+  setDatabaseAuthorizedAdminEmails,
+} from '../lib/ownerAccess.ts';
+import {
   adminOtps,
   auditLogs,
   authLockouts,
@@ -572,7 +583,8 @@ export async function ensureInitialSeed(): Promise<void> {
           { key: 'trn_number', value: '104022334700003' },
           { key: 'invoice_prefix', value: 'GMG-INV' },
           { key: 'quote_prefix', value: 'GMG-QT' },
-          { key: 'admin_notification_email', value: process.env.OWNER_EMAIL || 'karansinghgmtpt@gmail.com' },
+          { key: 'admin_notification_email', value: getOwnerEmail() },
+          { key: 'authorized_admin_emails', value: getEnvAuthorizedAdminEmails().join(', ') },
           { key: 'whatsapp_number', value: process.env.WHATSAPP_NUMBER || '971500000000' },
           { key: 'office_location', value: 'Dubai, United Arab Emirates' },
         ];
@@ -999,26 +1011,21 @@ export async function ensureInitialSeed(): Promise<void> {
             .onConflictDoNothing({ target: companyLicenses.code });
         }
 
-        // Seed default owner admin account if ADMIN_PASSWORD or ADMIN_PASSCODE is provided in env
+        // Seed default owner/admin accounts if ADMIN_PASSWORD or ADMIN_PASSCODE is provided in env
         const adminPass = process.env.ADMIN_PASSWORD || process.env.ADMIN_PASSCODE;
-        const adminEmail = (
-          process.env.OWNER_EMAIL ||
-          process.env.ADMIN_EMAIL ||
-          'karansinghgmtpt@gmail.com'
-        )
-          .trim()
-          .toLowerCase();
-        if (adminPass && adminEmail) {
+        const seedAdminEmails = getEnvAuthorizedAdminEmails();
+        if (adminPass && seedAdminEmails.length > 0) {
+          const primarySeedEmail = getOwnerEmail();
           const existingAdmin = await db
             .select({ id: users.id })
             .from(users)
-            .where(eq(users.email, adminEmail))
+            .where(eq(users.email, primarySeedEmail))
             .limit(1);
           if (existingAdmin.length === 0) {
             const passwordHash = await hashPassword(adminPass);
             await db.insert(users).values({
               uid: `adm-${crypto.randomUUID()}`,
-              email: adminEmail,
+              email: primarySeedEmail,
               name: process.env.ADMIN_NAME || 'GMG Operations Admin',
               role: 'admin',
               status: 'active',
@@ -1029,6 +1036,8 @@ export async function ensureInitialSeed(): Promise<void> {
             });
           }
         }
+
+        await syncAuthorizedAdminEmailsCache();
       } catch (err) {
         console.error('Seed check error:', err);
         seedPromise = null;
@@ -1038,6 +1047,33 @@ export async function ensureInitialSeed(): Promise<void> {
   }
   return seedPromise;
 }
+
+export async function syncAuthorizedAdminEmailsCache(): Promise<string[]> {
+  try {
+    const [settingRows, activeAdmins] = await Promise.all([
+      db
+        .select({ value: settings.value })
+        .from(settings)
+        .where(eq(settings.key, 'authorized_admin_emails'))
+        .limit(1),
+      db
+        .select({ email: users.email })
+        .from(users)
+        .where(and(eq(users.role, 'admin'), eq(users.isActive, true), eq(users.status, 'active'))),
+    ]);
+
+    const fromSetting = parseAdminEmailList(settingRows[0]?.value);
+    const fromUsers = activeAdmins.map((u) => u.email.trim().toLowerCase());
+    setDatabaseAuthorizedAdminEmails([...fromSetting, ...fromUsers]);
+  } catch (err) {
+    console.warn('Unable to sync authorized admin emails cache:', (err as Error)?.message || err);
+  }
+  return getAuthorizedAdminEmails();
+}
+
+registerAdminCacheHydrator(async () => {
+  await syncAuthorizedAdminEmailsCache();
+});
 
 function wrapDbError(message: string, error: unknown): never {
   console.error(message, error);
@@ -1091,21 +1127,17 @@ export async function upsertFirebaseUser(params: {
   emailVerified?: boolean;
 }) {
   try {
+    await syncAuthorizedAdminEmailsCache();
     const emailLower = params.email.trim().toLowerCase();
-    const ownerEmail = (
-      process.env.OWNER_EMAIL ||
-      process.env.ADMIN_EMAIL ||
-      'karansinghgmtpt@gmail.com'
-    )
-      .trim()
-      .toLowerCase();
-    const ownerUserId = (process.env.OWNER_USER_ID || '').trim();
-    const isVerifiedOwner =
-      emailLower === ownerEmail &&
-      Boolean(params.emailVerified) &&
-      (!ownerUserId || params.uid === ownerUserId);
+    const isVerifiedAdmin =
+      (isOwnerEmailAddress(emailLower) || isPrimaryOwnerEmail(emailLower)) &&
+      Boolean(params.emailVerified);
     const safeRole: 'admin' | 'driver' | 'customer' =
-      params.defaultRole === 'admin' && isVerifiedOwner ? 'admin' : params.defaultRole === 'driver' ? 'driver' : 'customer';
+      params.defaultRole === 'admin' && isVerifiedAdmin
+        ? 'admin'
+        : params.defaultRole === 'driver'
+        ? 'driver'
+        : 'customer';
 
     const existingByEmail = await db
       .select()
@@ -1121,13 +1153,18 @@ export async function upsertFirebaseUser(params: {
           name: existingByEmail[0].name || params.name,
           emailVerified: existingByEmail[0].emailVerified || Boolean(params.emailVerified),
           role:
-            safeRole === 'admin' && isVerifiedOwner
+            isVerifiedAdmin || safeRole === 'admin'
               ? 'admin'
               : existingByEmail[0].role,
         })
         .where(eq(users.id, existingByEmail[0].id))
         .returning();
-      if (updated[0]) void syncUserToSupabase(updated[0]);
+      if (updated[0]) {
+        void syncUserToSupabase(updated[0]);
+        if (updated[0].role === 'admin') {
+          await syncAuthorizedAdminEmailsCache();
+        }
+      }
       return updated[0];
     }
 
@@ -1138,7 +1175,7 @@ export async function upsertFirebaseUser(params: {
         email: emailLower,
         name: params.name,
         emailVerified: Boolean(params.emailVerified),
-        role: safeRole,
+        role: isVerifiedAdmin ? 'admin' : safeRole,
       })
       .onConflictDoUpdate({
         target: users.uid,
@@ -1146,10 +1183,16 @@ export async function upsertFirebaseUser(params: {
           email: emailLower,
           name: params.name,
           emailVerified: Boolean(params.emailVerified),
+          ...(isVerifiedAdmin ? { role: 'admin' } : {}),
         },
       })
       .returning();
-    if (inserted[0]) void syncUserToSupabase(inserted[0]);
+    if (inserted[0]) {
+      void syncUserToSupabase(inserted[0]);
+      if (inserted[0].role === 'admin') {
+        await syncAuthorizedAdminEmailsCache();
+      }
+    }
     return inserted[0];
   } catch (error) {
     wrapDbError('Failed to synchronize user account.', error);
@@ -1158,18 +1201,16 @@ export async function upsertFirebaseUser(params: {
 
 export async function hasAnyClaimedAdmin(): Promise<boolean> {
   try {
-    const ownerEmail = (
-      process.env.OWNER_EMAIL ||
-      process.env.ADMIN_EMAIL ||
-      'karansinghgmtpt@gmail.com'
-    )
-      .trim()
-      .toLowerCase();
+    await syncAuthorizedAdminEmailsCache();
     const rows = await db
-      .select({ id: users.id, passwordHash: users.passwordHash })
+      .select({ email: users.email, passwordHash: users.passwordHash })
       .from(users)
-      .where(and(eq(users.role, 'admin'), eq(users.email, ownerEmail)));
-    return rows.some((r) => Boolean(r.passwordHash));
+      .where(and(eq(users.role, 'admin'), eq(users.isActive, true)));
+    return rows.some(
+      (r) =>
+        Boolean(r.passwordHash) &&
+        (isOwnerEmailAddress(r.email) || r.email.toLowerCase() === PRIMARY_OWNER_EMAIL)
+    );
   } catch (error) {
     wrapDbError('Failed to check admin setup state.', error);
   }

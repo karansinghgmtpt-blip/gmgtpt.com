@@ -4,55 +4,100 @@ import { eq } from 'drizzle-orm';
 
 dotenv.config();
 
-import { db, users } from '../src/db/repository.ts';
+import {
+  db,
+  ensureInitialSeed,
+  getSettingValue,
+  settings,
+  syncAuthorizedAdminEmailsCache,
+  users,
+} from '../src/db/repository.ts';
 import { hashPassword } from '../src/lib/security.ts';
+import { parseAdminEmailList, PRIMARY_OWNER_EMAIL } from '../src/lib/ownerAccess.ts';
 
 async function seedAdmin() {
-  const email = (process.env.OWNER_EMAIL || process.env.ADMIN_EMAIL || '').trim().toLowerCase();
-  const password = process.env.ADMIN_PASSWORD || process.env.ADMIN_PASSCODE || '';
-  const name = process.env.ADMIN_NAME || 'GMG Operations Admin';
+  const cliArgs = process.argv.slice(2);
+  const emailArgIndex = cliArgs.findIndex((a) => a === '--email' || a === '-e');
+  const cliEmail = emailArgIndex >= 0 ? cliArgs[emailArgIndex + 1] : undefined;
 
-  if (!email || !password) {
+  const rawEmails = [
+    cliEmail,
+    process.env.ADMIN_EMAIL,
+    process.env.ADMIN_EMAILS,
+    process.env.AUTHORIZED_ADMIN_EMAILS,
+    process.env.OWNER_EMAIL,
+    process.env.OWNER_EMAILS,
+  ]
+    .filter(Boolean)
+    .join(',');
+
+  const targetEmails = parseAdminEmailList(rawEmails);
+  if (targetEmails.length === 0) {
     console.error(
-      'Missing ADMIN_EMAIL/OWNER_EMAIL or ADMIN_PASSWORD/ADMIN_PASSCODE environment variables.'
+      'Missing admin email. Pass --email user@example.com or set ADMIN_EMAIL / AUTHORIZED_ADMIN_EMAILS.'
     );
     process.exit(1);
   }
 
-  if (password.length < 8) {
-    console.error('ADMIN_PASSWORD must be at least 8 characters long.');
+  const password = process.env.ADMIN_PASSWORD || process.env.ADMIN_PASSCODE || '';
+  const name = process.env.ADMIN_NAME || 'GMG Operations Admin';
+
+  if (password && password.length < 8) {
+    console.error('ADMIN_PASSWORD must be at least 8 characters long when provided.');
     process.exit(1);
   }
 
-  const passwordHash = await hashPassword(password);
-  const existing = await db.select().from(users).where(eq(users.email, email)).limit(1);
+  await ensureInitialSeed();
+  const passwordHash = password ? await hashPassword(password) : null;
 
-  if (existing[0]) {
-    await db
-      .update(users)
-      .set({
+  for (const email of targetEmails) {
+    const existing = await db.select().from(users).where(eq(users.email, email)).limit(1);
+
+    if (existing[0]) {
+      await db
+        .update(users)
+        .set({
+          name: existing[0].name || name,
+          role: 'admin',
+          status: 'active',
+          isActive: true,
+          emailVerified: true,
+          ...(passwordHash ? { passwordHash } : {}),
+        })
+        .where(eq(users.id, existing[0].id));
+      console.log(`Authorized existing admin account for ${email}.`);
+    } else {
+      await db.insert(users).values({
+        uid: `adm-${crypto.randomUUID()}`,
+        email,
         name,
         role: 'admin',
         status: 'active',
         isActive: true,
+        emailVerified: true,
+        otpEnabled: Boolean(passwordHash),
         passwordHash,
-      })
-      .where(eq(users.id, existing[0].id));
-    console.log(`Updated default admin account for ${email}.`);
-  } else {
-    await db.insert(users).values({
-      uid: `adm-${crypto.randomUUID()}`,
-      email,
-      name,
-      role: 'admin',
-      status: 'active',
-      isActive: true,
-      otpEnabled: false,
-      passwordHash,
-    });
-    console.log(`Seeded default admin account for ${email}.`);
+      });
+      console.log(
+        `Seeded authorized admin account for ${email}${passwordHash ? ' (with password)' : ' (Google Sign-In / OAuth ready)'}.`
+      );
+    }
   }
 
+  const existingSettingRaw = await getSettingValue('authorized_admin_emails', PRIMARY_OWNER_EMAIL);
+  const mergedAllowlist = Array.from(
+    new Set([PRIMARY_OWNER_EMAIL, ...parseAdminEmailList(existingSettingRaw), ...targetEmails])
+  );
+  await db
+    .insert(settings)
+    .values({ key: 'authorized_admin_emails', value: mergedAllowlist.join(', ') })
+    .onConflictDoUpdate({
+      target: settings.key,
+      set: { value: mergedAllowlist.join(', '), updatedAt: new Date() },
+    });
+
+  await syncAuthorizedAdminEmailsCache();
+  console.log(`Authorized admin email list updated: ${mergedAllowlist.join(', ')}`);
   process.exit(0);
 }
 

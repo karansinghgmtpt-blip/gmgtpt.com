@@ -11,6 +11,32 @@ import {
 import { recordSecurityEvent } from '../lib/securityMonitor.ts';
 import { describeDbConnectionError, hasDatabaseConfig } from '../db/index.ts';
 import { upsertFirebaseUser, getUserById } from '../db/repository.ts';
+import {
+  ensureAdminCacheHydrated,
+  getAuthorizedAdminEmails,
+  getOwnerEmail,
+  getOwnerUserId,
+  getOwnerUserIds,
+  isAuthorizedAdminEmail,
+  isOwnerEmailAddress,
+  isOwnerUser,
+  isPrimaryOwnerEmail,
+  parseAdminEmailList,
+  PRIMARY_OWNER_EMAIL,
+} from '../lib/ownerAccess.ts';
+
+export {
+  getAuthorizedAdminEmails,
+  getOwnerEmail,
+  getOwnerUserId,
+  getOwnerUserIds,
+  isAuthorizedAdminEmail,
+  isOwnerEmailAddress,
+  isOwnerUser,
+  isPrimaryOwnerEmail,
+  parseAdminEmailList,
+  PRIMARY_OWNER_EMAIL,
+};
 
 export interface AuthUser {
   id: number;
@@ -27,55 +53,12 @@ export interface AuthRequest extends Request {
   user?: AuthUser;
 }
 
-export function getOwnerEmail(): string {
-  return (
-    process.env.OWNER_EMAIL ||
-    process.env.ADMIN_EMAIL ||
-    'karansinghgmtpt@gmail.com'
-  )
-    .trim()
-    .toLowerCase();
-}
-
-export function getOwnerUserId(): string {
-  return (process.env.OWNER_USER_ID || '').trim();
-}
-
-export function isOwnerEmailAddress(email?: string | null): boolean {
-  if (!email) return false;
-  return email.trim().toLowerCase() === getOwnerEmail();
-}
-
-export function isOwnerUser(
-  user?: {
-    id?: number | string | null;
-    uid?: string | null;
-    email?: string | null;
-    role?: string | null;
-    isOwner?: boolean;
-  } | null
-): boolean {
-  if (!user) return false;
-  const role = (user.role || '').toLowerCase();
-  if (role !== 'admin' && role !== 'owner') return false;
-  if (!isOwnerEmailAddress(user.email)) return false;
-
-  const configuredOwnerId = getOwnerUserId();
-  if (configuredOwnerId) {
-    const idMatches =
-      user.id !== undefined &&
-      user.id !== null &&
-      String(user.id) === configuredOwnerId;
-    const uidMatches = Boolean(user.uid && user.uid === configuredOwnerId);
-    if (!idMatches && !uidMatches) return false;
-  }
-  return true;
-}
-
 async function resolveUserFromToken(
   token: string
 ): Promise<{ user: AuthUser | null; idleExpired?: boolean }> {
-  // 1. Check server-signed session token (drivers, customers, or owner admin)
+  await ensureAdminCacheHydrated();
+
+  // 1. Check server-signed session token (drivers, customers, or authorized admins)
   if (token.startsWith('gmg.')) {
     const { payload, idleExpired } = verifySessionTokenDetailed(token);
     if (!payload) return { user: null, idleExpired };
@@ -103,16 +86,13 @@ async function resolveUserFromToken(
   const email = (decoded.email || '').trim().toLowerCase();
   if (!email) return { user: null };
 
-  const configuredOwnerId = getOwnerUserId();
-  const matchesOwnerEmail = isOwnerEmailAddress(email) && Boolean(decoded.email_verified);
-  const matchesOwnerId = !configuredOwnerId || decoded.uid === configuredOwnerId;
-  const isOwnerToken = matchesOwnerEmail && matchesOwnerId;
+  const isAuthorizedAdminToken = isOwnerEmailAddress(email) && Boolean(decoded.email_verified);
 
   const dbUser = await upsertFirebaseUser({
     uid: decoded.uid,
     email,
     name: decoded.name || email.split('@')[0] || 'User',
-    defaultRole: isOwnerToken ? 'admin' : 'customer',
+    defaultRole: isAuthorizedAdminToken ? 'admin' : 'customer',
     emailVerified: Boolean(decoded.email_verified),
   });
 
