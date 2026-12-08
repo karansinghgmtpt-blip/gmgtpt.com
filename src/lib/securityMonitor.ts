@@ -29,6 +29,7 @@ const CRITICAL_WATCH_FILES = [
   'vite.config.ts',
   'src/lib/security.ts',
   'src/lib/securityMonitor.ts',
+  'src/lib/ownerAccess.ts',
   'src/lib/mailer.ts',
   'src/lib/seoMeta.ts',
   'src/middleware/auth.ts',

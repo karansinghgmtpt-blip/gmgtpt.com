@@ -15,7 +15,8 @@ const TRIP_FLOW: TripRecord['status'][] = [
 ];
 
 export function DriverDashboard({ onNavigate }: { onNavigate: (path: string) => void }) {
-  const { user, loading: authLoading, logout, apiFetch, updateUserState } = useAuth();
+  const { user, token, loading: authLoading, logout, apiFetch, setSession, updateUserState } =
+    useAuth();
   const [driverName, setDriverName] = useState('');
   const [driverStatus, setDriverStatus] = useState('Available');
   const [driverProfile, setDriverProfile] = useState<DriverProfileRecord | null>(null);
@@ -179,6 +180,14 @@ export function DriverDashboard({ onNavigate }: { onNavigate: (path: string) => 
       });
       const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to update password.');
+      if (user) {
+        const updatedUser = { ...user, hasPassword: true };
+        if (data.token && token?.startsWith('gmg.')) {
+          setSession(data.token, updatedUser);
+        } else {
+          updateUserState(updatedUser);
+        }
+      }
       setPwMsg(data.message || 'Password updated successfully.');
       setCurrentPassword('');
       setNewPassword('');

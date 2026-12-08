@@ -32,7 +32,8 @@ import type {
 } from '../types';
 
 export function CustomerDashboard({ onNavigate }: { onNavigate: (path: string) => void }) {
-  const { user, loading: authLoading, logout, apiFetch, updateUserState } = useAuth();
+  const { user, token, loading: authLoading, logout, apiFetch, setSession, updateUserState } =
+    useAuth();
   const [bookings, setBookings] = useState<BookingRecord[]>([]);
   const [quotations, setQuotations] = useState<QuotationRecord[]>([]);
   const [invoices, setInvoices] = useState<InvoiceRecord[]>([]);
@@ -314,6 +315,14 @@ export function CustomerDashboard({ onNavigate }: { onNavigate: (path: string) =
       });
       const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to change password.');
+      if (user) {
+        const updatedUser = { ...user, hasPassword: true };
+        if (data.token && token?.startsWith('gmg.')) {
+          setSession(data.token, updatedUser);
+        } else {
+          updateUserState(updatedUser);
+        }
+      }
       setPwMessage(data.message || 'Password updated successfully.');
       setCurrentPassword('');
       setNewPassword('');

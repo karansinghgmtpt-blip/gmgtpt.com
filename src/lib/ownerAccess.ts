@@ -4,6 +4,8 @@ const EMAIL_FORMAT_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 let dbAuthorizedAdminEmails = new Set<string>();
 let adminCacheHydrator: (() => Promise<void>) | null = null;
 let adminCacheHydrated = false;
+let lastAdminCacheSyncAt = 0;
+const ADMIN_CACHE_TTL_MS = 15_000;
 
 export function parseAdminEmailList(raw?: string | null): string[] {
   if (!raw) return [];
@@ -33,14 +35,16 @@ export function setDatabaseAuthorizedAdminEmails(emails: string[]): void {
   }
   dbAuthorizedAdminEmails = next;
   adminCacheHydrated = true;
+  lastAdminCacheSyncAt = Date.now();
 }
 
 export function getDatabaseAuthorizedAdminEmails(): string[] {
   return Array.from(dbAuthorizedAdminEmails);
 }
 
-export async function ensureAdminCacheHydrated(): Promise<void> {
-  if (!adminCacheHydrated && adminCacheHydrator) {
+export async function ensureAdminCacheHydrated(force = false): Promise<void> {
+  const stale = Date.now() - lastAdminCacheSyncAt > ADMIN_CACHE_TTL_MS;
+  if ((force || !adminCacheHydrated || stale) && adminCacheHydrator) {
     try {
       await adminCacheHydrator();
     } catch {
@@ -64,6 +68,7 @@ export function getEnvAuthorizedAdminEmails(): string[] {
   addAll(parseAdminEmailList(process.env.OWNER_EMAILS));
   addAll(parseAdminEmailList(process.env.AUTHORIZED_ADMIN_EMAILS));
   addAll(parseAdminEmailList(process.env.ADMIN_EMAILS));
+  addAll(parseAdminEmailList(process.env.ADMIN_EMAIL));
   return Array.from(seen);
 }
 

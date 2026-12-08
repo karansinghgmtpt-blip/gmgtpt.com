@@ -73,6 +73,80 @@ function getResendApiKey(): string {
   return readCleanMailerEnv('RESEND_API_KEY');
 }
 
+const FREE_WEBMAIL_DOMAINS = new Set([
+  'gmail.com',
+  'googlemail.com',
+  'yahoo.com',
+  'outlook.com',
+  'hotmail.com',
+  'live.com',
+  'icloud.com',
+]);
+
+function extractSenderEmail(raw: string): string {
+  const angleMatch = raw.match(/<([^<>@\s]+@[^<>@\s]+)>/);
+  if (angleMatch && angleMatch[1]) {
+    return angleMatch[1].trim().toLowerCase();
+  }
+  return raw.trim().toLowerCase();
+}
+
+function extractSenderDomain(raw: string): string {
+  const email = extractSenderEmail(raw);
+  const at = email.lastIndexOf('@');
+  if (at === -1) return '';
+  return email.slice(at + 1).replace(/[>"'\s]/g, '').toLowerCase();
+}
+
+function resolveResendSenderInfo(): {
+  rawFrom: string;
+  email: string;
+  domain: string;
+  source: 'RESEND_FROM' | 'SMTP_FROM' | 'RESEND_SANDBOX';
+} {
+  const explicitResendFrom = readCleanMailerEnv('RESEND_FROM');
+  if (explicitResendFrom) {
+    const email = extractSenderEmail(explicitResendFrom);
+    return {
+      rawFrom: explicitResendFrom,
+      email,
+      domain: extractSenderDomain(email),
+      source: 'RESEND_FROM',
+    };
+  }
+  const smtpFrom = readCleanMailerEnv('SMTP_FROM');
+  if (smtpFrom && smtpFrom.includes('@')) {
+    const email = extractSenderEmail(smtpFrom);
+    const domain = extractSenderDomain(email);
+    if (domain && !FREE_WEBMAIL_DOMAINS.has(domain)) {
+      return {
+        rawFrom: smtpFrom,
+        email,
+        domain,
+        source: 'SMTP_FROM',
+      };
+    }
+  }
+  return {
+    rawFrom: 'onboarding@resend.dev',
+    email: 'onboarding@resend.dev',
+    domain: 'resend.dev',
+    source: 'RESEND_SANDBOX',
+  };
+}
+
+function getResendFromAddress(): string {
+  return resolveResendSenderInfo().rawFrom;
+}
+
+function formatResendFromHeader(raw: string): string {
+  const clean = sanitizeHeader(raw);
+  if (clean.includes('<') && clean.includes('>')) {
+    return clean;
+  }
+  return `GMG TRANSPORT LLC <${clean}>`;
+}
+
 function getSmtpConfig() {
   const host = readCleanMailerEnv('SMTP_HOST');
   const port = Number(readCleanMailerEnv('SMTP_PORT') || '587');
@@ -105,6 +179,22 @@ export function getSmtpDetailedIssue(): {
   responseCode?: number;
 } | null {
   if (getResendApiKey()) {
+    const senderInfo = resolveResendSenderInfo();
+    if (senderInfo.source === 'RESEND_FROM') {
+      if (!senderInfo.email.includes('@') || !senderInfo.domain) {
+        return {
+          category: 'mail_rejection',
+          reason:
+            'RESEND_FROM must be a valid email address on your verified Resend domain (e.g. dispatch@yourdomain.com).',
+        };
+      }
+      if (FREE_WEBMAIL_DOMAINS.has(senderInfo.domain)) {
+        return {
+          category: 'mail_rejection',
+          reason: `RESEND_FROM cannot use ${senderInfo.domain}. Resend requires an address on a custom domain you verified in Resend → Domains.`,
+        };
+      }
+    }
     return null;
   }
   const cfg = getSmtpConfig();
@@ -318,18 +408,182 @@ export async function verifySmtpConnection(flow = 'SMTP_PROBE'): Promise<EmailRe
 
   const resendKey = getResendApiKey();
   if (resendKey) {
-    const entry: EmailDiagnosticEntry = {
-      id: crypto.randomBytes(5).toString('hex'),
-      timestamp: new Date().toISOString(),
-      flow,
-      recipient: maskEmailForLog(readCleanMailerEnv('SMTP_FROM') || 'onboarding@resend.dev'),
-      sent: true,
-      category: 'none',
-      durationMs: Date.now() - started,
-      summary: 'HTTPS Email API (RESEND_API_KEY) is active on port 443.',
-    };
-    recordSmtpDiagnostic(entry);
-    return { sent: true, category: 'none', diagnostic: entry };
+    const senderInfo = resolveResendSenderInfo();
+    if (
+      senderInfo.source === 'RESEND_FROM' &&
+      (!senderInfo.email.includes('@') || !senderInfo.domain || FREE_WEBMAIL_DOMAINS.has(senderInfo.domain))
+    ) {
+      const reason =
+        !senderInfo.email.includes('@') || !senderInfo.domain
+          ? 'RESEND_FROM must be a valid email address on your verified Resend domain.'
+          : `RESEND_FROM uses ${senderInfo.domain}, which is a public webmail domain. Resend requires an email on a custom domain you verified in Resend → Domains.`;
+      const entry: EmailDiagnosticEntry = {
+        id: crypto.randomBytes(5).toString('hex'),
+        timestamp: new Date().toISOString(),
+        flow,
+        recipient: maskEmailForLog(senderInfo.email),
+        sent: false,
+        category: 'mail_rejection',
+        durationMs: Date.now() - started,
+        summary: reason,
+      };
+      recordSmtpDiagnostic(entry);
+      return { sent: false, reason, category: 'mail_rejection', diagnostic: entry };
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const resp = await fetch('https://api.resend.com/domains', {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${resendKey}` },
+        signal: controller.signal,
+      });
+      const bodyText = await resp.text().catch(() => '');
+      const isSendOnlyKey =
+        resp.status === 401 && /restricted|only send/i.test(bodyText);
+
+      if (resp.ok) {
+        let domains: Array<{ name?: string; status?: string }> = [];
+        try {
+          const parsed = JSON.parse(bodyText) as { data?: Array<{ name?: string; status?: string }> };
+          if (Array.isArray(parsed?.data)) {
+            domains = parsed.data;
+          }
+        } catch {
+          domains = [];
+        }
+
+        const verifiedDomains = domains
+          .filter((d) => String(d.status || '').toLowerCase() === 'verified' && d.name)
+          .map((d) => String(d.name).toLowerCase());
+
+        if (senderInfo.source === 'RESEND_SANDBOX') {
+          const verifiedHint =
+            verifiedDomains.length > 0
+              ? ` Verified domain(s) in Resend: ${verifiedDomains.join(', ')}. Set RESEND_FROM to an address on one of those domains for production delivery.`
+              : ' RESEND_FROM is not set (using onboarding@resend.dev sandbox, which only delivers to your Resend account owner email). Add & verify a custom domain in Resend → Domains and set RESEND_FROM for all recipients.';
+          const entry: EmailDiagnosticEntry = {
+            id: crypto.randomBytes(5).toString('hex'),
+            timestamp: new Date().toISOString(),
+            flow,
+            recipient: senderInfo.email,
+            sent: true,
+            category: 'none',
+            durationMs: Date.now() - started,
+            summary: `HTTPS Email API (RESEND_API_KEY) connected on port 443.${verifiedHint}`,
+          };
+          recordSmtpDiagnostic(entry);
+          return { sent: true, category: 'none', diagnostic: entry };
+        }
+
+        const matchedDomain = domains.find(
+          (d) => String(d.name || '').trim().toLowerCase() === senderInfo.domain
+        );
+
+        if (!matchedDomain) {
+          const reason = `Configured RESEND_FROM domain (${senderInfo.domain}) was not found in your Resend account.${
+            verifiedDomains.length > 0
+              ? ` Verified domain(s) available: ${verifiedDomains.join(', ')}.`
+              : ' Verify your sending domain in Resend → Domains first.'
+          }`;
+          const entry: EmailDiagnosticEntry = {
+            id: crypto.randomBytes(5).toString('hex'),
+            timestamp: new Date().toISOString(),
+            flow,
+            recipient: maskEmailForLog(senderInfo.email),
+            sent: false,
+            category: 'mail_rejection',
+            durationMs: Date.now() - started,
+            summary: reason,
+          };
+          recordSmtpDiagnostic(entry);
+          return { sent: false, reason, category: 'mail_rejection', diagnostic: entry };
+        }
+
+        const domainStatus = String(matchedDomain.status || 'unknown').toLowerCase();
+        if (domainStatus !== 'verified') {
+          const reason = `Configured RESEND_FROM domain (${senderInfo.domain}) is not verified yet in Resend (current status: ${domainStatus}). Complete DNS verification in Resend → Domains.`;
+          const entry: EmailDiagnosticEntry = {
+            id: crypto.randomBytes(5).toString('hex'),
+            timestamp: new Date().toISOString(),
+            flow,
+            recipient: maskEmailForLog(senderInfo.email),
+            sent: false,
+            category: 'mail_rejection',
+            durationMs: Date.now() - started,
+            summary: reason,
+          };
+          recordSmtpDiagnostic(entry);
+          return { sent: false, reason, category: 'mail_rejection', diagnostic: entry };
+        }
+
+        const entry: EmailDiagnosticEntry = {
+          id: crypto.randomBytes(5).toString('hex'),
+          timestamp: new Date().toISOString(),
+          flow,
+          recipient: maskEmailForLog(senderInfo.email),
+          sent: true,
+          category: 'none',
+          durationMs: Date.now() - started,
+          summary: `HTTPS Email API (RESEND_API_KEY) verified on port 443. Sender domain '${senderInfo.domain}' confirmed verified in Resend.`,
+        };
+        recordSmtpDiagnostic(entry);
+        return { sent: true, category: 'none', diagnostic: entry };
+      }
+
+      if (isSendOnlyKey) {
+        const entry: EmailDiagnosticEntry = {
+          id: crypto.randomBytes(5).toString('hex'),
+          timestamp: new Date().toISOString(),
+          flow,
+          recipient: maskEmailForLog(senderInfo.email),
+          sent: true,
+          category: 'none',
+          durationMs: Date.now() - started,
+          summary:
+            senderInfo.source === 'RESEND_SANDBOX'
+              ? 'HTTPS Email API (RESEND_API_KEY, send-only scope) reachable on port 443. Using onboarding@resend.dev sandbox (set RESEND_FROM to a verified domain for all recipients).'
+              : `HTTPS Email API (RESEND_API_KEY, send-only scope) reachable on port 443 with sender domain '${senderInfo.domain}' (domain list check skipped because API key is send-only).`,
+        };
+        recordSmtpDiagnostic(entry);
+        return { sent: true, category: 'none', diagnostic: entry };
+      }
+
+      const isAuthErr = resp.status === 401 || resp.status === 403;
+      const reason = isAuthErr
+        ? 'Resend API key rejected (HTTP 401/403). Verify RESEND_API_KEY in server secrets.'
+        : `Resend HTTPS API returned HTTP ${resp.status}.`;
+      const entry: EmailDiagnosticEntry = {
+        id: crypto.randomBytes(5).toString('hex'),
+        timestamp: new Date().toISOString(),
+        flow,
+        recipient: maskEmailForLog(senderInfo.email),
+        sent: false,
+        category: isAuthErr ? 'credentials' : 'mail_rejection',
+        responseCode: resp.status,
+        durationMs: Date.now() - started,
+        summary: reason,
+      };
+      recordSmtpDiagnostic(entry);
+      return { sent: false, reason, category: entry.category, diagnostic: entry };
+    } catch (err: any) {
+      const reason = `Resend HTTPS request failed: ${err?.message || 'network timeout'}`;
+      const entry: EmailDiagnosticEntry = {
+        id: crypto.randomBytes(5).toString('hex'),
+        timestamp: new Date().toISOString(),
+        flow,
+        recipient: maskEmailForLog(senderInfo.email),
+        sent: false,
+        category: 'network_timeout',
+        durationMs: Date.now() - started,
+        summary: reason,
+      };
+      recordSmtpDiagnostic(entry);
+      return { sent: false, reason, category: 'network_timeout', diagnostic: entry };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   const issue = getSmtpDetailedIssue();
@@ -468,6 +722,7 @@ function sanitizeHeader(input: string): string {
 
 async function sendViaResendApi(params: {
   from: string;
+  replyTo?: string;
   to: string;
   subject: string;
   text: string;
@@ -486,7 +741,8 @@ async function sendViaResendApi(params: {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        from: `GMG TRANSPORT LLC <${params.from}>`,
+        from: formatResendFromHeader(params.from),
+        ...(params.replyTo ? { reply_to: params.replyTo } : {}),
         to: [params.to],
         subject: params.subject,
         text: params.text,
@@ -525,11 +781,14 @@ export async function sendMail(params: {
   );
   const resendKey = getResendApiKey();
 
-  // If RESEND_API_KEY is configured, deliver over HTTPS (port 443) so cloud SMTP port blocks never fail
+  // If RESEND_API_KEY is configured, deliver exclusively over HTTPS (port 443) without falling back to blocked SMTP ports
   if (resendKey) {
-    const resendFrom = sanitizeHeader(readCleanMailerEnv('SMTP_FROM') || 'onboarding@resend.dev');
+    const resendFrom = sanitizeHeader(getResendFromAddress());
+    const replyToRaw = readCleanMailerEnv('SMTP_FROM') || cfg.user;
+    const replyTo = replyToRaw && replyToRaw !== resendFrom ? sanitizeHeader(replyToRaw) : undefined;
     const resendResult = await sendViaResendApi({
       from: resendFrom,
+      replyTo,
       to: sanitizeHeader(params.to),
       subject: sanitizeHeader(params.subject),
       text: params.text,
@@ -549,27 +808,30 @@ export async function sendMail(params: {
       recordSmtpDiagnostic(entry, params.to);
       return { sent: true, category: 'none', diagnostic: entry };
     }
-    // If Resend fails and no SMTP fallback is configured, report the rejection cleanly
-    if (!cfg.host || !cfg.user || !cfg.pass) {
-      const entry: EmailDiagnosticEntry = {
-        id: crypto.randomBytes(5).toString('hex'),
-        timestamp: new Date().toISOString(),
-        flow,
-        recipient: maskEmailForLog(params.to),
-        sent: false,
-        category: 'mail_rejection',
-        responseCode: resendResult.statusCode,
-        durationMs: Date.now() - started,
-        summary: resendResult.error || 'HTTPS Email API rejected delivery.',
-      };
-      recordSmtpDiagnostic(entry, params.to);
-      return {
-        sent: false,
-        reason: entry.summary,
-        category: 'mail_rejection',
-        diagnostic: entry,
-      };
-    }
+    const category: SmtpFailureCategory =
+      resendResult.statusCode === 401 || resendResult.statusCode === 403
+        ? 'credentials'
+        : resendResult.statusCode
+          ? 'mail_rejection'
+          : 'network_timeout';
+    const entry: EmailDiagnosticEntry = {
+      id: crypto.randomBytes(5).toString('hex'),
+      timestamp: new Date().toISOString(),
+      flow,
+      recipient: maskEmailForLog(params.to),
+      sent: false,
+      category,
+      responseCode: resendResult.statusCode,
+      durationMs: Date.now() - started,
+      summary: resendResult.error || 'HTTPS Email API rejected delivery.',
+    };
+    recordSmtpDiagnostic(entry, params.to);
+    return {
+      sent: false,
+      reason: entry.summary,
+      category,
+      diagnostic: entry,
+    };
   }
 
   const issue = getSmtpDetailedIssue();
@@ -884,9 +1146,27 @@ export async function sendPasswordResetEmail(params: {
   return sendMail({
     to: params.email,
     subject: 'GMG TRANSPORT LLC – Password Reset Request',
-    text: `Hello ${params.name},\n\nWe received a password reset request for your ${params.role} account.\nReset your password within 30 minutes using this link:\n${params.resetUrl}\n\nIf you did not request this, you can safely ignore this email.`,
-    html: `<div style="font-family:sans-serif;color:#10243A;max-width:600px"><h2>Password Reset Request (${safeRole} Portal)</h2><p>Hello ${safeName},</p><p>Click the button below to choose a new password. This link expires in 30 minutes.</p><p><a href="${safeUrl}" style="display:inline-block;padding:10px 18px;background:#10243A;color:#FFFFFF;text-decoration:none;border-radius:6px;font-weight:600">Reset Password</a></p><p style="font-size:12px;color:#64748B;margin-top:18px">If you did not request a password reset, no action is needed.</p></div>`,
+    text: `Hello ${params.name},\n\nWe received a password reset request for your ${params.role} account.\nReset your password within 15 minutes using this link:\n${params.resetUrl}\n\nIf you did not request this, you can safely ignore this email.`,
+    html: `<div style="font-family:sans-serif;color:#10243A;max-width:600px"><h2>Password Reset Request (${safeRole} Portal)</h2><p>Hello ${safeName},</p><p>Click the button below to choose a new password. This link expires in 15 minutes.</p><p><a href="${safeUrl}" style="display:inline-block;padding:10px 18px;background:#10243A;color:#FFFFFF;text-decoration:none;border-radius:6px;font-weight:600">Reset Password</a></p><p style="font-size:12px;color:#64748B;margin-top:18px">If you did not request a password reset, no action is needed.</p></div>`,
     flow: params.flow || 'FORGOT_PASSWORD',
+  });
+}
+
+export async function sendPasswordChangedNotificationEmail(params: {
+  email: string;
+  name: string;
+  role: string;
+  flow?: string;
+}): Promise<EmailResult> {
+  const safeName = escapeHtml(params.name);
+  const safeRole = escapeHtml(params.role.toUpperCase());
+
+  return sendMail({
+    to: params.email,
+    subject: 'GMG TRANSPORT LLC – Password Changed Successfully',
+    text: `Hello ${params.name},\n\nThe password for your ${params.role} account on GMG TRANSPORT LLC has been updated.\n\nIf you did not make this change, sign in immediately via Owner Google Sign-In or contact security support.`,
+    html: `<div style="font-family:sans-serif;color:#10243A;max-width:600px"><h2>Password Updated (${safeRole} Portal)</h2><p>Hello ${safeName},</p><p>Your GMG TRANSPORT LLC account password was changed successfully.</p><p style="font-size:12px;color:#64748B;margin-top:18px">If you did not perform this change, please contact your security administrator immediately.</p></div>`,
+    flow: params.flow || 'PASSWORD_CHANGED_NOTICE',
   });
 }
 

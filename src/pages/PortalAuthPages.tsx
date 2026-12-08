@@ -17,7 +17,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { fetchJsonWithRetry, refreshProxySessionIfNeeded, safeParseJson } from '../lib/http';
 import { GlassOTP } from '../components/GlassOTP';
-import { TurnstileWidget } from '../components/TurnstileWidget';
+import { TurnstileWidget, resetTurnstileWidgets } from '../components/TurnstileWidget';
 import {
   PasskeyIframeBlockedError,
   formatWebAuthnError,
@@ -63,88 +63,6 @@ function useCooldown(initial = 0): [number, (sec?: number) => void] {
   };
 
   return [seconds, start];
-}
-
-function categoryMeta(category: SmtpFailureCategory, sent: boolean) {
-  if (sent || category === 'none') {
-    return {
-      label: 'SMTP Delivered',
-      boxClass: 'bg-emerald-50 border-emerald-200 text-emerald-950',
-      badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-300',
-    };
-  }
-  if (category === 'credentials') {
-    return {
-      label: 'SMTP Credentials Failure',
-      boxClass: 'bg-rose-50 border-rose-200 text-rose-950',
-      badgeClass: 'bg-rose-100 text-rose-800 border-rose-300',
-    };
-  }
-  if (category === 'network_timeout') {
-    return {
-      label: 'Network Timeout',
-      boxClass: 'bg-amber-50 border-amber-200 text-amber-950',
-      badgeClass: 'bg-amber-100 text-amber-800 border-amber-300',
-    };
-  }
-  if (category === 'mail_rejection') {
-    return {
-      label: 'Mail Service Rejection',
-      boxClass: 'bg-rose-50 border-rose-200 text-rose-950',
-      badgeClass: 'bg-rose-100 text-rose-800 border-rose-300',
-    };
-  }
-  if (category === 'unconfigured') {
-    return {
-      label: 'SMTP Not Configured',
-      boxClass: 'bg-slate-50 border-slate-200 text-slate-900',
-      badgeClass: 'bg-slate-200 text-slate-800 border-slate-300',
-    };
-  }
-  return {
-    label: 'Delivery Diagnostic',
-    boxClass: 'bg-rose-50 border-rose-200 text-rose-950',
-    badgeClass: 'bg-rose-100 text-rose-800 border-rose-300',
-  };
-}
-
-function SmtpDiagnosticPanel({
-  diagnostic,
-  title = 'SMTP Email Delivery Diagnostic',
-}: {
-  diagnostic: SmtpDiagnosticInfo | null;
-  title?: string;
-}) {
-  if (!diagnostic) return null;
-  const meta = categoryMeta(diagnostic.category, diagnostic.sent);
-
-  return (
-    <div className={`p-3 border rounded-md text-xs space-y-1.5 ${meta.boxClass}`}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="font-semibold flex items-center gap-1.5">
-          {diagnostic.sent ? (
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-          ) : (
-            <AlertTriangle className="w-3.5 h-3.5 text-rose-700 shrink-0" />
-          )}
-          {title}
-        </span>
-        <span
-          className={`px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide border rounded ${meta.badgeClass}`}
-        >
-          {meta.label}
-        </span>
-      </div>
-      <p className="leading-relaxed opacity-90">{diagnostic.summary}</p>
-      {(diagnostic.smtpCode || diagnostic.responseCode !== undefined || diagnostic.durationMs !== undefined) && (
-        <div className="flex flex-wrap gap-3 text-[11px] font-mono opacity-80 pt-0.5">
-          {diagnostic.smtpCode && <span>Code: {diagnostic.smtpCode}</span>}
-          {diagnostic.responseCode !== undefined && <span>SMTP: {diagnostic.responseCode}</span>}
-          {diagnostic.durationMs !== undefined && <span>Latency: {diagnostic.durationMs}ms</span>}
-        </div>
-      )}
-    </div>
-  );
 }
 
 function dashboardForUser(u: { role: UserRole; isOwner?: boolean }): string {
@@ -218,7 +136,7 @@ function ForgotPasswordBox({
   const [resending, setResending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sentMessage, setSentMessage] = useState<string | null>(null);
-  const [diagnostic, setDiagnostic] = useState<SmtpDiagnosticInfo | null>(null);
+  const [emailUnavailable, setEmailUnavailable] = useState(false);
   const [cooldown, startCooldown] = useCooldown(0);
   const [cfTurnstileToken, setCfTurnstileToken] = useState('');
 
@@ -242,10 +160,12 @@ function ForgotPasswordBox({
       }
       if (!res.ok) throw new Error(data.error || 'Unable to request password reset.');
       setSentMessage(data.message);
-      setDiagnostic(data.smtpDiagnostic || null);
+      setEmailUnavailable(data.emailServiceAvailable === false);
       startCooldown(data.cooldownSeconds ?? 60);
     } catch (err: any) {
       setError(err.message);
+      setCfTurnstileToken('');
+      resetTurnstileWidgets();
     } finally {
       setLoading(false);
       setResending(false);
@@ -271,8 +191,8 @@ function ForgotPasswordBox({
       <div>
         <h2 className="font-display font-bold text-lg text-[#10243A]">Reset Your Password</h2>
         <p className="text-xs text-slate-600 mt-1">
-          Enter your registered email address and we will email a secure reset link if your{' '}
-          <span className="capitalize">{portalRole}</span> account is active.
+          Enter your registered email address and we will email a secure 15-minute reset link if
+          your <span className="capitalize">{portalRole}</span> account is active.
         </p>
       </div>
 
@@ -284,23 +204,19 @@ function ForgotPasswordBox({
 
       {sentMessage ? (
         <div className="space-y-3">
-          {diagnostic && !diagnostic.sent ? (
+          {emailUnavailable ? (
             <>
               <div className="p-4 bg-amber-50 border border-amber-200 text-amber-950 text-xs rounded-md space-y-2">
                 <div className="flex items-center gap-2 font-semibold">
                   <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
-                  <span>Reset Email Could Not Be Delivered</span>
+                  <span>Email service temporarily unavailable.</span>
                 </div>
                 <p className="leading-relaxed">
                   {portalRole === 'admin'
-                    ? 'Gmail rejected the configured SMTP_PASS secret (535). You can sign in right now with Owner Google Sign-In and set your password under Dashboard → Settings, or update SMTP_PASS in Secrets to a 16-character Google App Password.'
-                    : 'Our mail server could not deliver the reset email right now. Please try again shortly or contact GMG Dispatch support.'}
+                    ? 'We could not deliver the reset email right now. Click "Sign In Now with Owner Google Sign-In" below to access your executive dashboard immediately and set your password under Settings.'
+                    : 'We could not deliver the reset email right now. Please try again shortly or contact GMG Dispatch support.'}
                 </p>
               </div>
-
-              {portalRole === 'admin' && (
-                <SmtpDiagnosticPanel diagnostic={diagnostic} title="Reset Email SMTP Status" />
-              )}
 
               {portalRole === 'admin' && onGoogleSignIn && (
                 <button
@@ -313,22 +229,16 @@ function ForgotPasswordBox({
               )}
             </>
           ) : (
-            <>
-              <div className="p-4 bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs rounded-md space-y-2">
-                <div className="flex items-center gap-2 font-semibold">
-                  <Mail className="w-4 h-4 shrink-0" />
-                  <span>Password Reset Processed</span>
-                </div>
-                <p>{sentMessage}</p>
+            <div className="p-4 bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs rounded-md space-y-2">
+              <div className="flex items-center gap-2 font-semibold">
+                <Mail className="w-4 h-4 shrink-0" />
+                <span>Reset email sent successfully.</span>
               </div>
-
-              {portalRole === 'admin' && (
-                <SmtpDiagnosticPanel diagnostic={diagnostic} title="Reset Email SMTP Status" />
-              )}
-            </>
+              <p className="leading-relaxed">{sentMessage}</p>
+            </div>
           )}
 
-          {diagnostic?.category !== 'credentials' && (
+          {!emailUnavailable && (
             <button
               type="button"
               disabled={resending || cooldown > 0}
@@ -506,6 +416,8 @@ export function CustomerAuthPage({
       onNavigate('/customer/dashboard');
     } catch (err: any) {
       setError(err.message);
+      setCfTurnstileToken('');
+      resetTurnstileWidgets();
     } finally {
       setLoading(false);
     }
@@ -983,6 +895,8 @@ export function DriverAuthPage({
       onNavigate('/driver/dashboard');
     } catch (err: any) {
       setError(err.message);
+      setCfTurnstileToken('');
+      resetTurnstileWidgets();
     } finally {
       setLoading(false);
     }
@@ -1373,11 +1287,8 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
   const [password, setPassword] = useState('');
   const [needsAdminClaim, setNeedsAdminClaim] = useState(false);
   const [smtpConfigured, setSmtpConfigured] = useState(false);
-  const [smtpIssue, setSmtpIssue] = useState<string | null>(null);
-  const [smtpCategory, setSmtpCategory] = useState<SmtpFailureCategory>('unconfigured');
   const [otpStepEmail, setOtpStepEmail] = useState<string | null>(null);
   const [otpChallengeToken, setOtpChallengeToken] = useState<string | null>(null);
-  const [otpDiagnostic, setOtpDiagnostic] = useState<SmtpDiagnosticInfo | null>(null);
   const [otpCooldown, startOtpCooldown] = useCooldown(0);
   const [pendingOtpSession, setPendingOtpSession] = useState<{
     token: string;
@@ -1387,6 +1298,7 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
   const [cfTurnstileToken, setCfTurnstileToken] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const postLoginPathRef = React.useRef('/admin/dashboard');
   const [setupStatusState, setSetupStatusState] = useState<'checking' | 'ready' | 'error'>(
     'checking'
   );
@@ -1436,8 +1348,6 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
       }
       setNeedsAdminClaim(Boolean(data.needsAdminClaim));
       setSmtpConfigured(Boolean(data.smtpConfigured));
-      setSmtpIssue(data.smtpIssue || null);
-      setSmtpCategory(data.smtpCategory || (data.smtpConfigured ? 'none' : 'unconfigured'));
       setDbConfigured(typeof data.dbConfigured === 'boolean' ? data.dbConfigured : null);
       if (data.dbConnected === false) {
         setSetupStatusState('error');
@@ -1474,7 +1384,7 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
 
   useEffect(() => {
     if (user?.isOwner) {
-      onNavigate('/admin/dashboard');
+      onNavigate(postLoginPathRef.current || '/admin/dashboard');
     }
   }, [user, onNavigate]);
 
@@ -1492,21 +1402,25 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
     [isProxyOrNetworkMessage]
   );
 
-  const handleGoogleAdmin = async () => {
+  const handleGoogleAdmin = async (targetPath = '/admin/dashboard') => {
     setError(null);
+    setPasswordNotSet(false);
     setPasskeyIframeBlocked(false);
+    postLoginPathRef.current = targetPath;
     setLoading(true);
     try {
       const logged = await signInWithGoogle();
       if (!logged.isOwner) {
         await logout();
+        postLoginPathRef.current = '/admin/dashboard';
         setError(
           `Access denied: Google account "${logged.email}" is not authorized as an Admin Portal owner. Please sign in with an authorized admin Google account.`
         );
         return;
       }
-      onNavigate('/admin/dashboard');
+      onNavigate(targetPath);
     } catch (err: any) {
+      postLoginPathRef.current = '/admin/dashboard';
       const msg = err?.message || 'Owner Google Sign-In failed.';
       if (!syncConnectionFailure(msg)) {
         setError(msg);
@@ -1555,9 +1469,6 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
         },
         body: JSON.stringify({ otpChallengeToken }),
       });
-      if (data.smtpDiagnostic) {
-        setOtpDiagnostic(data.smtpDiagnostic);
-      }
       if (res.status === 429 && typeof data.retryAfterSec === 'number') {
         startOtpCooldown(data.retryAfterSec);
         throw new Error(data.error || `Please wait ${data.retryAfterSec}s before resending OTP.`);
@@ -1617,9 +1528,6 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
             : { email, password, cfTurnstileToken }
         ),
       });
-      if (data.smtpDiagnostic) {
-        setOtpDiagnostic(data.smtpDiagnostic);
-      }
       if (!res.ok) {
         setPasswordNotSet(Boolean(data.passwordNotSet));
         throw new Error(data.error || 'Administrator sign-in failed.');
@@ -1638,20 +1546,12 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
       if (!syncConnectionFailure(msg)) {
         setError(msg);
       }
+      setCfTurnstileToken('');
+      resetTurnstileWidgets();
     } finally {
       setLoading(false);
     }
   };
-
-  const preflightDiagnostic: SmtpDiagnosticInfo | null =
-    otpDiagnostic ||
-    (!smtpConfigured && smtpIssue
-      ? {
-          sent: false,
-          category: smtpCategory,
-          summary: smtpIssue,
-        }
-      : null);
 
   if (otpStepEmail) {
     return (
@@ -1706,8 +1606,12 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
               portalRole="admin"
               accentClass="bg-[#10243A] text-white hover:bg-[#193555]"
               initialEmail={email}
-              onGoogleSignIn={handleGoogleAdmin}
-              onBack={() => setForgotMode(false)}
+              onGoogleSignIn={() => handleGoogleAdmin('/admin/dashboard?tab=settings#set-admin-password')}
+              onBack={() => {
+                setCfTurnstileToken('');
+                resetTurnstileWidgets();
+                setForgotMode(false);
+              }}
             />
           ) : (
             <>
@@ -1807,18 +1711,33 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
                       </a>
                     )}
                   {passwordNotSet && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setError(null);
-                        setPasswordNotSet(false);
-                        setForgotMode(true);
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#10243A] text-white text-[11px] font-semibold rounded hover:bg-[#193555] cursor-pointer"
-                    >
-                      <Mail className="w-3.5 h-3.5" />
-                      Set Admin Password via Email
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() =>
+                          void handleGoogleAdmin('/admin/dashboard?tab=settings#set-admin-password')
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#10243A] text-white text-[11px] font-semibold rounded hover:bg-[#193555] cursor-pointer disabled:opacity-60"
+                      >
+                        <KeyRound className="w-3.5 h-3.5 text-[#D6A83E]" />
+                        Owner Google Sign-In &amp; Set Password
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setError(null);
+                          setPasswordNotSet(false);
+                          setCfTurnstileToken('');
+                          resetTurnstileWidgets();
+                          setForgotMode(true);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#10243A] bg-white text-[#10243A] text-[11px] font-semibold rounded hover:bg-slate-50 cursor-pointer"
+                      >
+                        <Mail className="w-3.5 h-3.5" />
+                        Set Admin Password via Email
+                      </button>
+                    </div>
                   )}
                 </div>
               )}
@@ -1837,7 +1756,7 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
                     <button
                       type="button"
                       disabled={loading}
-                      onClick={handleGoogleAdmin}
+                      onClick={() => void handleGoogleAdmin('/admin/dashboard')}
                       className="w-full py-2.5 px-4 border border-slate-300 rounded-md text-xs font-semibold text-[#10243A] hover:bg-slate-50 transition-colors cursor-pointer"
                     >
                       Owner Google Sign-In
@@ -1931,22 +1850,15 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
                     />
                   </div>
 
-                  {preflightDiagnostic ? (
-                    <SmtpDiagnosticPanel
-                      diagnostic={preflightDiagnostic}
-                      title="Email OTP Transport Diagnostic"
-                    />
-                  ) : (
-                    <p className="text-[11px] text-slate-500">
-                      {setupStatusState === 'checking'
-                        ? 'Checking authentication & Email OTP server status...'
-                        : setupStatusState === 'error'
-                          ? 'Authentication API unreachable — click Reconnect Server above or verify /api routing.'
-                          : smtpConfigured
-                            ? 'SMTP Email OTP 2FA is active when enabled on the admin account.'
-                            : 'Configure SMTP environment secrets to enable Email OTP 2FA & password reset emails.'}
-                    </p>
-                  )}
+                  <p className="text-[11px] text-slate-500">
+                    {setupStatusState === 'checking'
+                      ? 'Checking authentication & verification service status...'
+                      : setupStatusState === 'error'
+                        ? 'Authentication API unreachable — click Reconnect Server above or verify /api routing.'
+                        : smtpConfigured
+                          ? 'HTTPS Email 2FA & password recovery service is active.'
+                          : 'Owner Google Sign-In is ready; configure email delivery in environment secrets to enable recovery emails.'}
+                  </p>
 
                   <TurnstileWidget onToken={setCfTurnstileToken} />
 
@@ -1981,6 +1893,41 @@ export function ResetPasswordPage({ onNavigate }: { onNavigate: (path: string) =
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [donePortal, setDonePortal] = useState<string | null>(null);
+  const [tokenState, setTokenState] = useState<'checking' | 'valid' | 'invalid' | 'expired'>(() =>
+    initialToken ? 'checking' : 'invalid'
+  );
+  const [tokenPortal, setTokenPortal] = useState<string>(initialPortal);
+
+  useEffect(() => {
+    if (!initialToken) {
+      setTokenState('invalid');
+      return;
+    }
+    let active = true;
+    setTokenState('checking');
+    void fetchJsonWithRetry(
+      `/api/auth/reset-password/validate?token=${encodeURIComponent(initialToken)}`,
+      { credentials: 'include', headers: { 'X-Requested-With': 'XMLHttpRequest' } },
+      0
+    )
+      .then(({ res, data }) => {
+        if (!active) return;
+        if (res.ok && data?.valid) {
+          setTokenState('valid');
+          if (data.portal) setTokenPortal(data.portal);
+        } else if (data?.status === 'expired') {
+          setTokenState('expired');
+        } else {
+          setTokenState('invalid');
+        }
+      })
+      .catch(() => {
+        if (active) setTokenState('invalid');
+      });
+    return () => {
+      active = false;
+    };
+  }, [initialToken]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2007,8 +1954,12 @@ export function ResetPasswordPage({ onNavigate }: { onNavigate: (path: string) =
         },
         body: JSON.stringify({ token: initialToken, password, confirmPassword }),
       });
-      if (!res.ok) throw new Error(data.error || 'Unable to reset password.');
-      setDonePortal(data.portal || initialPortal);
+      if (!res.ok) {
+        if (data?.status === 'expired') setTokenState('expired');
+        else if (data?.status === 'invalid') setTokenState('invalid');
+        throw new Error(data.error || 'Unable to reset password.');
+      }
+      setDonePortal(data.portal || tokenPortal || initialPortal);
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -2016,95 +1967,132 @@ export function ResetPasswordPage({ onNavigate }: { onNavigate: (path: string) =
     }
   };
 
+  const activePortal = donePortal || tokenPortal || initialPortal;
   const loginPath =
-    (donePortal || initialPortal) === 'admin'
+    activePortal === 'admin'
       ? '/admin/login'
-      : (donePortal || initialPortal) === 'driver'
-      ? '/driver/login'
-      : '/customer/login';
+      : activePortal === 'driver'
+        ? '/driver/login'
+        : '/customer/login';
 
   return (
-    <div className="bg-[#F2F5F8] min-h-[calc(100vh-140px)] py-14 px-4">
-      <div className="max-w-md mx-auto bg-white border border-slate-200 rounded-lg p-6 sm:p-8 space-y-5">
-        <div>
-          <p className="text-[11px] font-semibold uppercase tracking-wider text-[#D6A83E]">
-            GMG TRANSPORT LLC
-          </p>
-          <h1 className="font-display font-bold text-xl text-[#10243A] mt-0.5">
-            Set a New Password
-          </h1>
+    <div className="bg-[#09131F] min-h-[calc(100vh-140px)] py-14 px-4">
+      <div className="max-w-md mx-auto bg-white border border-slate-800 rounded-lg overflow-hidden shadow-2xl">
+        <div className="bg-[#10243A] text-white px-6 py-5 border-b border-slate-800 flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#D6A83E]">
+              GMG TRANSPORT LLC · Account Recovery
+            </p>
+            <h1 className="font-display font-bold text-xl mt-0.5">Set a New Password</h1>
+          </div>
+          <div className="w-10 h-10 rounded-md bg-white/10 text-[#D6A83E] flex items-center justify-center shrink-0">
+            <ShieldCheck className="w-5 h-5" />
+          </div>
         </div>
 
-        {error && (
-          <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-md">
-            {error}
-          </div>
-        )}
+        <div className="p-6 space-y-5">
+          {error && (
+            <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-md">
+              {error}
+            </div>
+          )}
 
-        {donePortal ? (
-          <div className="space-y-4 text-center py-2">
-            <CheckCircle2 className="w-10 h-10 text-emerald-700 mx-auto" />
-            <p className="text-sm text-slate-700">
-              Your password has been updated successfully.
-            </p>
-            <button
-              type="button"
-              onClick={() => onNavigate(loginPath)}
-              className="px-5 py-2.5 bg-[#10243A] text-white text-xs font-semibold rounded-md hover:bg-[#193555] cursor-pointer"
-            >
-              Return to Sign In
-            </button>
-          </div>
-        ) : !initialToken ? (
-          <div className="space-y-3 text-xs text-slate-600">
-            <p>Missing or invalid password reset token.</p>
-            <button
-              type="button"
-              onClick={() => onNavigate('/login')}
-              className="px-4 py-2 bg-[#10243A] text-white font-semibold rounded-md cursor-pointer"
-            >
-              Go to Login Portals
-            </button>
-          </div>
-        ) : (
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <label className="block text-xs font-semibold text-[#10243A] mb-1">
-                New Password *
-              </label>
-              <input
-                type="password"
-                required
-                minLength={8}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Min 8 chars, uppercase, lowercase, number"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-              />
+          {donePortal ? (
+            <div className="space-y-4 text-center py-2">
+              <CheckCircle2 className="w-10 h-10 text-emerald-700 mx-auto" />
+              <h2 className="font-display font-bold text-base text-[#10243A]">
+                Password updated successfully.
+              </h2>
+              <p className="text-xs text-slate-600">
+                You can now sign in with your new password.
+              </p>
+              <button
+                type="button"
+                onClick={() => onNavigate(loginPath)}
+                className="px-5 py-2.5 bg-[#10243A] text-white text-xs font-semibold rounded-md hover:bg-[#193555] cursor-pointer"
+              >
+                Return to Sign In
+              </button>
             </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#10243A] mb-1">
-                Confirm New Password *
-              </label>
-              <input
-                type="password"
-                required
-                minLength={8}
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                placeholder="Re-enter new password"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-              />
+          ) : tokenState === 'checking' ? (
+            <div className="py-6 text-center text-xs text-slate-600">
+              Verifying secure password reset link...
             </div>
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full py-2.5 bg-[#10243A] text-white text-sm font-semibold rounded-md hover:bg-[#193555] cursor-pointer"
-            >
-              {loading ? 'Updating Password...' : 'Update Password'}
-            </button>
-          </form>
-        )}
+          ) : tokenState === 'expired' ? (
+            <div className="space-y-4 text-center py-2">
+              <Clock className="w-10 h-10 text-amber-600 mx-auto" />
+              <h2 className="font-display font-bold text-base text-[#10243A]">
+                Reset link expired.
+              </h2>
+              <p className="text-xs text-slate-600">
+                Password reset links expire after 15 minutes for security. Request a new link from
+                the sign-in portal.
+              </p>
+              <button
+                type="button"
+                onClick={() => onNavigate(loginPath)}
+                className="px-5 py-2.5 bg-[#10243A] text-white text-xs font-semibold rounded-md hover:bg-[#193555] cursor-pointer"
+              >
+                Request New Reset Link
+              </button>
+            </div>
+          ) : tokenState === 'invalid' ? (
+            <div className="space-y-4 text-center py-2">
+              <AlertTriangle className="w-10 h-10 text-rose-600 mx-auto" />
+              <h2 className="font-display font-bold text-base text-[#10243A]">
+                Invalid reset link.
+              </h2>
+              <p className="text-xs text-slate-600">
+                This password reset link is invalid or has already been used.
+              </p>
+              <button
+                type="button"
+                onClick={() => onNavigate(loginPath)}
+                className="px-5 py-2.5 bg-[#10243A] text-white text-xs font-semibold rounded-md hover:bg-[#193555] cursor-pointer"
+              >
+                Return to Sign In
+              </button>
+            </div>
+          ) : (
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-[#10243A] mb-1">
+                  New Password *
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Min 8 chars, uppercase, lowercase, number"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-[#10243A]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#10243A] mb-1">
+                  Confirm New Password *
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter new password"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-[#10243A]"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full py-2.5 bg-[#10243A] text-white text-sm font-semibold rounded-md hover:bg-[#193555] cursor-pointer disabled:opacity-60"
+              >
+                {loading ? 'Updating Password...' : 'Update Password'}
+              </button>
+            </form>
+          )}
+        </div>
       </div>
     </div>
   );

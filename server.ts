@@ -152,6 +152,7 @@ import {
   sendDriverRegistrationPendingEmail,
   sendDriverStatusEmail,
   sendEnquiryNotification,
+  sendPasswordChangedNotificationEmail,
   sendPasswordResetEmail,
   sendTripCompletedEmail,
   setSmtpAuditLogger,
@@ -172,7 +173,10 @@ import {
   requireOwner,
   requireRole,
 } from './src/middleware/auth.ts';
-import { getEnvAuthorizedAdminEmails } from './src/lib/ownerAccess.ts';
+import {
+  ensureAdminCacheHydrated,
+  getEnvAuthorizedAdminEmails,
+} from './src/lib/ownerAccess.ts';
 import {
   DEFAULT_PUBLIC_ORIGIN,
   buildSitemapXml,
@@ -295,6 +299,7 @@ async function clearCombinedAccountLockout(req: express.Request, emailOverride?:
 }
 
 function getAppBaseUrl(req?: express.Request): string {
+  const envUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
   if (req) {
     const rawForwardedHost = Array.isArray(req.headers['x-forwarded-host'])
       ? req.headers['x-forwarded-host'][0]
@@ -305,21 +310,14 @@ function getAppBaseUrl(req?: express.Request): string {
       /^[a-z0-9.-]+(:\d+)?$/i.test(rawHost) &&
       !/^(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/i.test(rawHost)
     ) {
-      const rawProto = Array.isArray(req.headers['x-forwarded-proto'])
-        ? req.headers['x-forwarded-proto'][0]
-        : req.headers['x-forwarded-proto'];
-      const proto =
-        (rawProto || '').split(',')[0].trim().toLowerCase() === 'http'
-          ? 'http'
-          : (rawProto || '').split(',')[0].trim().toLowerCase() === 'https'
-            ? 'https'
-            : 'https';
-      return `${proto}://${rawHost}`;
+      return `https://${rawHost}`;
     }
   }
-  const envUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
-  if (envUrl && /^https?:\/\//i.test(envUrl)) {
+  if (envUrl && /^https:\/\//i.test(envUrl)) {
     return envUrl;
+  }
+  if (envUrl && /^http:\/\//i.test(envUrl)) {
+    return envUrl.replace(/^http:\/\//i, 'https://');
   }
   return DEFAULT_PUBLIC_ORIGIN;
 }
@@ -1499,7 +1497,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
       smtpConfigured: smtpReady,
       smtpIssue: smtpReady
         ? null
-        : 'SMTP email delivery requires valid credentials in Secrets. You can sign in using Owner Google Sign-In.',
+        : 'Email delivery service is not configured on this server. You can sign in using Owner Google Sign-In.',
       smtpCategory: smtpReady ? 'none' : (smtpIssueDetail?.category ?? 'unconfigured'),
       turnstileEnabled: isTurnstileConfigured(),
       turnstileSiteKey: getTurnstileSiteKeyEnv(),
@@ -1518,7 +1516,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         smtpConfigured: smtpReady,
         smtpIssue: smtpReady
           ? null
-          : 'SMTP email delivery requires valid credentials in Secrets. You can sign in using Owner Google Sign-In.',
+          : 'Email delivery service is not configured on this server. You can sign in using Owner Google Sign-In.',
         smtpCategory: smtpReady ? 'none' : (smtpIssueDetail?.category ?? 'unconfigured'),
         totpSupported: true,
       });
@@ -1660,6 +1658,9 @@ DETERMINISTIC PRE-CHECK REFERENCE:
 
       const existingUser = await getUserByEmail(email);
       if (!isOwnerEmailAddress(email)) {
+        await ensureAdminCacheHydrated(true);
+      }
+      if (!isOwnerEmailAddress(email)) {
         await recordSecurityEvent({
           severity: 'high',
           category: 'UNAUTHORIZED_ACCESS',
@@ -1734,7 +1735,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         if (existingUser && existingUser.role === 'admin' && !existingUser.passwordHash) {
           return res.status(401).json({
             error:
-              'This owner account uses Owner Google Sign-In and does not have a personal password set yet. Sign in with "Owner Google Sign-In" above, or click "Send Set-Password Link" below to set your password via email.',
+              'This owner account uses Owner Google Sign-In and does not have a personal password set yet. Sign in with "Owner Google Sign-In" (and set a personal password under Settings), or click "Set Admin Password via Email" below.',
             passwordNotSet: true,
           });
         }
@@ -1782,21 +1783,20 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         }
 
         if (!isSmtpConfigured()) {
-          authSmtpDiagnostic = logAuthSmtpPreflight('ADMIN_OTP_PREFLIGHT', adminUser.email);
+          logAuthSmtpPreflight('ADMIN_OTP_PREFLIGHT', adminUser.email);
           await recordSecurityEvent({
             severity: 'high',
             category: 'ADMIN_GOVERNANCE',
             action: 'ADMIN_OTP_BLOCKED_SMTP_UNCONFIGURED',
             actorEmail: adminUser.email,
             actorRole: 'admin',
-            details: '2FA OTP required for admin account, but SMTP credentials are not configured.',
+            details: '2FA OTP required for admin account, but email service is not configured.',
             ipAddress: req.ip,
           });
           return res.status(503).json({
             error:
-              'Two-factor Email OTP is enabled on this administrator account, but SMTP email delivery is not configured. Sign in using "Owner Google Sign-In" above or configure valid SMTP credentials in Secrets.',
+              'Email verification service is temporarily unavailable. Please sign in using "Owner Google Sign-In" above.',
             emailDeliveryFailed: true,
-            smtpDiagnostic: authSmtpDiagnostic,
           });
         }
 
@@ -1825,8 +1825,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
               email: adminUser.email,
               otpChallengeToken,
               cooldownSeconds: 0,
-              smtpDiagnostic: mailResult.diagnostic || null,
-              message: 'Email OTP unavailable; enter the 6-digit code from your Authenticator app.',
+              message: 'Email verification unavailable; enter the 6-digit code from your Authenticator app.',
             });
           }
           await recordSecurityEvent({
@@ -1835,13 +1834,13 @@ DETERMINISTIC PRE-CHECK REFERENCE:
             action: 'ADMIN_OTP_DELIVERY_FAILED',
             actorEmail: adminUser.email,
             actorRole: 'admin',
-            details: `[${mailResult.category || 'unknown'}] ${mailResult.reason || 'SMTP delivery failed'}`,
+            details: `[${mailResult.category || 'unknown'}] ${mailResult.reason || 'Email delivery failed'}`,
             ipAddress: req.ip,
           });
-          return res.status(500).json({
-            error: `${mailResult.reason || 'Unable to send OTP email.'} Update SMTP_PASS in Secrets or sign in with Owner Google Sign-In.`,
+          return res.status(503).json({
+            error:
+              'Email verification service is temporarily unavailable. Please sign in with "Owner Google Sign-In" above or try again later.',
             emailDeliveryFailed: true,
-            smtpDiagnostic: mailResult.diagnostic || null,
           });
         }
 
@@ -2641,9 +2640,10 @@ DETERMINISTIC PRE-CHECK REFERENCE:
     });
   });
 
-  // Forgot Password (issues reset link via SMTP with 60s resend cooldown; never leaks account existence)
+  // Forgot Password (issues 15-min single-use reset link over HTTPS email; never exposes account existence or SMTP internals)
   app.post('/api/auth/forgot-password', loginRateLimiter, verifyTurnstile, async (req, res) => {
     try {
+      await ensureInitialSeed();
       const email = cleanString(req.body.email, 160).toLowerCase();
       const portalRole = cleanString(req.body.portalRole, 20);
       if (!isValidEmail(email)) {
@@ -2660,9 +2660,12 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         });
       }
 
-      const genericMsg =
-        'If an active account matches that email address, a password reset link has been sent.';
+      const genericSuccessMsg =
+        'If an active account matches that email address, a password reset link expiring in 15 minutes has been sent.';
       const user = await getUserByEmail(email);
+      if (user && !isOwnerUser(user) && (portalRole === 'admin' || user.role === 'admin')) {
+        await ensureAdminCacheHydrated(true);
+      }
 
       let mailResult: Awaited<ReturnType<typeof sendPasswordResetEmail>> | null = null;
       const adminResetAllowed =
@@ -2676,7 +2679,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
       ) {
         const rawToken = crypto.randomBytes(32).toString('hex');
         const tokenHash = hashResetToken(rawToken);
-        const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
+        const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
 
         await db.insert(passwordResets).values({
           userId: user.id,
@@ -2711,40 +2714,72 @@ DETERMINISTIC PRE-CHECK REFERENCE:
 
       markResendCooldown(cooldownKey, 60);
 
-      // Build non-enumerating transport diagnostic (never reveals whether email exists in users table)
-      const transportIssue = getSmtpDetailedIssue();
-      const nonEnumeratingDiagnostic = transportIssue
-        ? {
-            sent: false,
-            category: transportIssue.category,
-            smtpCode: transportIssue.smtpCode,
-            responseCode: transportIssue.responseCode,
-            summary: transportIssue.reason,
-          }
-        : mailResult && !mailResult.sent
-        ? {
-            sent: false,
-            category: mailResult.category || 'unknown',
-            smtpCode: mailResult.diagnostic?.smtpCode,
-            responseCode: mailResult.diagnostic?.responseCode,
-            summary: mailResult.reason || 'Mail delivery failed.',
-          }
-        : {
-            sent: true,
-            category: 'none' as const,
-            summary: 'SMTP transport ready and reset request processed.',
-          };
+      // Keep internal error codes/hostnames out of public responses; only report whether delivery is available
+      const transportReady = getSmtpDetailedIssue() === null;
+      const emailServiceAvailable = mailResult ? Boolean(mailResult.sent) : transportReady;
 
       res.json({
         success: true,
-        smtpConfigured: isSmtpConfigured(),
+        emailServiceAvailable,
         cooldownSeconds: 60,
-        smtpDiagnostic: nonEnumeratingDiagnostic,
-        message: genericMsg,
+        message: emailServiceAvailable
+          ? genericSuccessMsg
+          : 'Email service temporarily unavailable.',
       });
     } catch (error) {
       console.error('Forgot password error:', error);
       res.status(500).json({ error: 'Unable to process password reset request.' });
+    }
+  });
+
+  // Pre-validate Reset Token (separates Invalid reset link vs Reset link expired without exposing user data)
+  app.get('/api/auth/reset-password/validate', loginRateLimiter, async (req, res) => {
+    try {
+      const token = cleanString(String(req.query.token || ''), 200);
+      if (!/^[a-f0-9]{64}$/i.test(token)) {
+        return res.status(400).json({
+          valid: false,
+          status: 'invalid',
+          error: 'Invalid reset link.',
+        });
+      }
+
+      const tokenHash = hashResetToken(token);
+      const rows = await db
+        .select({
+          used: passwordResets.used,
+          expiresAt: passwordResets.expiresAt,
+          role: passwordResets.role,
+        })
+        .from(passwordResets)
+        .where(eq(passwordResets.tokenHash, tokenHash))
+        .limit(1);
+      const record = rows[0];
+
+      if (!record || record.used) {
+        return res.status(400).json({
+          valid: false,
+          status: 'invalid',
+          error: 'Invalid reset link.',
+        });
+      }
+
+      if (record.expiresAt < new Date()) {
+        return res.status(400).json({
+          valid: false,
+          status: 'expired',
+          error: 'Reset link expired.',
+        });
+      }
+
+      res.json({
+        valid: true,
+        status: 'valid',
+        portal: record.role,
+      });
+    } catch (error) {
+      console.error('Validate reset token error:', error);
+      res.status(500).json({ valid: false, status: 'invalid', error: 'Unable to verify reset link.' });
     }
   });
 
@@ -2757,7 +2792,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         typeof req.body.confirmPassword === 'string' ? req.body.confirmPassword : '';
 
       if (!/^[a-f0-9]{64}$/i.test(token)) {
-        return res.status(400).json({ error: 'Invalid or malformed password reset token.' });
+        return res.status(400).json({ error: 'Invalid reset link.', status: 'invalid' });
       }
       if (!isStrongPassword(password)) {
         return res.status(400).json({
@@ -2777,8 +2812,12 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         .limit(1);
       const record = rows[0];
 
-      if (!record || record.used || record.expiresAt < new Date()) {
-        return res.status(400).json({ error: 'This password reset link has expired or was already used.' });
+      if (!record || record.used) {
+        return res.status(400).json({ error: 'Invalid reset link.', status: 'invalid' });
+      }
+
+      if (record.expiresAt < new Date()) {
+        return res.status(400).json({ error: 'Reset link expired.', status: 'expired' });
       }
 
       const passwordHash = await hashPassword(password);
@@ -2805,10 +2844,19 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         ipAddress: req.ip,
       });
 
+      if (resetUser) {
+        void sendPasswordChangedNotificationEmail({
+          email: resetUser.email,
+          name: resetUser.name,
+          role: resetUser.role,
+          flow: `RESET_PASSWORD_${resetUser.role.toUpperCase()}`,
+        }).catch(() => {});
+      }
+
       res.json({
         success: true,
         portal: record.role,
-        message: 'Your password has been updated. You can now sign in with your new password.',
+        message: 'Password updated successfully.',
       });
     } catch (error) {
       console.error('Reset password error:', error);
@@ -2851,7 +2899,27 @@ DETERMINISTIC PRE-CHECK REFERENCE:
       }
 
       const passwordHash = await hashPassword(newPassword);
-      await db.update(users).set({ passwordHash }).where(eq(users.id, req.user!.id));
+      const [updatedUser] = await db
+        .update(users)
+        .set({ passwordHash })
+        .where(eq(users.id, req.user!.id))
+        .returning();
+
+      if (updatedUser) {
+        void syncUserToSupabase(updatedUser);
+      }
+
+      const nextRole = (updatedUser?.role || req.user!.role) as 'admin' | 'driver' | 'customer';
+      const nextSessionToken = signSessionToken({
+        userId: req.user!.id,
+        uid: updatedUser?.uid || req.user!.uid,
+        email: updatedUser?.email || req.user!.email,
+        name: updatedUser?.name || req.user!.name,
+        role: nextRole,
+        otpVerified: req.user!.otpVerified ?? true,
+        pv: passwordVersionTag(passwordHash),
+      });
+      setSessionCookie(res, nextSessionToken, defaultTtlForRole(nextRole));
 
       await logAudit({
         actorEmail: req.user!.email,
@@ -2862,7 +2930,11 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         ipAddress: req.ip,
       });
 
-      res.json({ success: true, message: 'Password updated successfully.' });
+      res.json({
+        success: true,
+        token: nextSessionToken,
+        message: 'Password updated successfully.',
+      });
     } catch (error) {
       console.error('Change password error:', error);
       res.status(500).json({ error: 'Unable to change password.' });

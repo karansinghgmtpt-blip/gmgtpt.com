@@ -107,9 +107,20 @@ const MODULES: Array<{ id: AdminModule; label: string; icon: React.ComponentType
 ];
 
 export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => void }) {
-  const { user, loading: authLoading, logout, apiFetch, updateUserState } = useAuth();
+  const { user, token, loading: authLoading, logout, apiFetch, setSession, updateUserState } =
+    useAuth();
   const { refreshSite } = useSite();
-  const [active, setActive] = useState<AdminModule>('overview');
+  const [active, setActive] = useState<AdminModule>(() => {
+    try {
+      const requested = new URLSearchParams(window.location.search).get('tab') as AdminModule | null;
+      if (requested && MODULES.some((m) => m.id === requested)) {
+        return requested;
+      }
+    } catch {
+      // Ignore query parse failures
+    }
+    return 'overview';
+  });
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -2984,7 +2995,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                   {(smtpDiagnostics?.smtpIssue || smtpIssue) && (
                     <div className="p-3 bg-rose-50 border border-rose-200 rounded-md text-rose-900 space-y-1">
                       <p className="font-semibold uppercase text-[10px] tracking-wider">
-                        Detected Category: {smtpDiagnostics?.failureCategory || 'credentials'}
+                        Detected Category: {smtpDiagnostics?.failureCategory || 'unconfigured'}
                       </p>
                       <p>{smtpDiagnostics?.smtpIssue || smtpIssue}</p>
                     </div>
@@ -3223,6 +3234,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                 </div>
 
                 <form
+                  id="set-admin-password"
                   onSubmit={async (e) => {
                     e.preventDefault();
                     setError(null);
@@ -3244,7 +3256,12 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                       }
                       setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
                       if (user) {
-                        updateUserState({ ...user, hasPassword: true });
+                        const updatedUser = { ...user, hasPassword: true };
+                        if (data.token && token?.startsWith('gmg.')) {
+                          setSession(data.token, updatedUser);
+                        } else {
+                          updateUserState(updatedUser);
+                        }
                       }
                       flash('Administrator password updated.');
                     } catch (err: any) {
@@ -3253,7 +3270,11 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                       setPwSubmitting(false);
                     }
                   }}
-                  className="bg-white border border-slate-200 rounded-lg p-6 space-y-4 max-w-2xl"
+                  className={`bg-white border rounded-lg p-6 space-y-4 max-w-2xl ${
+                    user?.hasPassword === false
+                      ? 'border-[#D6A83E] ring-2 ring-[#D6A83E]/20'
+                      : 'border-slate-200'
+                  }`}
                 >
                   <div className="flex items-center gap-2">
                     <KeyRound className="w-4 h-4 text-[#10243A]" />
