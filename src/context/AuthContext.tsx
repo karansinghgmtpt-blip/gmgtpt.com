@@ -271,6 +271,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (code === 'auth/popup-closed-by-user') {
           throw new Error('Google Sign-In was cancelled before completion.');
         }
+        if (code === 'auth/unauthorized-domain') {
+          const currentHost =
+            typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+          const domainErr = new Error(
+            `Google Sign-In is not enabled for ${currentHost} yet. Sign in with your email and password below, or contact your administrator to authorize ${currentHost}.`
+          ) as Error & { code?: string };
+          domainErr.code = 'auth/unauthorized-domain';
+          throw domainErr;
+        }
         throw new Error(fbErr?.message || 'Google Sign-In failed.');
       }
       const idToken = await cred.user.getIdToken();

@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, gt, lt, ne, sql } from 'drizzle-orm';
 import crypto from 'crypto';
 import { db, hasDatabaseConfig, pool } from './index.ts';
-import { hashPassword } from '../lib/security.ts';
+import { hashPassword, readCleanEnvSecret } from '../lib/security.ts';
 import { syncAuditLogToSupabase, syncUserToSupabase } from '../lib/supabaseSync.ts';
 import {
   getAuthorizedAdminEmails,
@@ -1012,14 +1012,15 @@ export async function ensureInitialSeed(): Promise<void> {
         }
 
         // Seed default owner/admin accounts if ADMIN_PASSWORD or ADMIN_PASSCODE is provided in env
-        const adminPass = process.env.ADMIN_PASSWORD || process.env.ADMIN_PASSCODE;
+        const adminPass =
+          readCleanEnvSecret('ADMIN_PASSWORD') || readCleanEnvSecret('ADMIN_PASSCODE');
         const seedAdminEmails = getEnvAuthorizedAdminEmails();
         if (adminPass && seedAdminEmails.length > 0) {
           const primarySeedEmail = getOwnerEmail();
           const existingAdmin = await db
             .select({ id: users.id })
             .from(users)
-            .where(eq(users.email, primarySeedEmail))
+            .where(sql`lower(trim(${users.email})) = ${primarySeedEmail.trim().toLowerCase()}`)
             .limit(1);
           if (existingAdmin.length === 0) {
             const passwordHash = await hashPassword(adminPass);
@@ -1108,10 +1109,12 @@ export async function getUserByPhone(phone: string, excludeUserId?: number) {
 
 export async function getUserByEmail(email: string) {
   try {
+    const normalized = email.trim().toLowerCase();
+    if (!normalized) return null;
     const rows = await db
       .select()
       .from(users)
-      .where(eq(users.email, email.toLowerCase()))
+      .where(sql`lower(trim(${users.email})) = ${normalized}`)
       .limit(1);
     return rows[0] || null;
   } catch (error) {
@@ -1142,7 +1145,7 @@ export async function upsertFirebaseUser(params: {
     const existingByEmail = await db
       .select()
       .from(users)
-      .where(eq(users.email, emailLower))
+      .where(sql`lower(trim(${users.email})) = ${emailLower}`)
       .limit(1);
 
     if (existingByEmail[0]) {
@@ -1206,11 +1209,13 @@ export async function hasAnyClaimedAdmin(): Promise<boolean> {
       .select({ email: users.email, passwordHash: users.passwordHash })
       .from(users)
       .where(and(eq(users.role, 'admin'), eq(users.isActive, true)));
-    return rows.some(
-      (r) =>
-        Boolean(r.passwordHash) &&
-        (isOwnerEmailAddress(r.email) || r.email.toLowerCase() === PRIMARY_OWNER_EMAIL)
-    );
+    return rows.some((r) => {
+      const normalized = r.email.trim().toLowerCase();
+      return (
+        Boolean(r.passwordHash && r.passwordHash.trim()) &&
+        (isOwnerEmailAddress(normalized) || normalized === PRIMARY_OWNER_EMAIL)
+      );
+    });
   } catch (error) {
     wrapDbError('Failed to check admin setup state.', error);
   }

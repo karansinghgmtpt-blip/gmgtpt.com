@@ -29,29 +29,37 @@ export function resetTurnstileWidgets(): void {
   }
 }
 
-let cachedFallbackSiteKey: string | null = null;
-let fallbackSiteKeyPromise: Promise<string> | null = null;
+interface FallbackTurnstileConfig {
+  enabled: boolean;
+  siteKey: string;
+}
 
-async function fetchFallbackTurnstileKey(): Promise<string> {
-  if (cachedFallbackSiteKey !== null) return cachedFallbackSiteKey;
-  if (!fallbackSiteKeyPromise) {
-    fallbackSiteKeyPromise = (async (): Promise<string> => {
+let cachedFallbackConfig: FallbackTurnstileConfig | null = null;
+let fallbackConfigPromise: Promise<FallbackTurnstileConfig | null> | null = null;
+
+async function fetchFallbackTurnstileConfig(): Promise<FallbackTurnstileConfig | null> {
+  if (cachedFallbackConfig !== null) return cachedFallbackConfig;
+  if (!fallbackConfigPromise) {
+    fallbackConfigPromise = (async (): Promise<FallbackTurnstileConfig | null> => {
       try {
         const { res, data } = await fetchJsonWithRetry('/api/auth/setup-status', undefined, 1);
-        if (res.ok && typeof data?.turnstileSiteKey === 'string') {
-          const trimmed = data.turnstileSiteKey.trim();
-          cachedFallbackSiteKey = trimmed;
-          return trimmed;
+        if (res.ok && typeof data === 'object' && data !== null) {
+          const config: FallbackTurnstileConfig = {
+            enabled: Boolean(data.turnstileEnabled),
+            siteKey: typeof data.turnstileSiteKey === 'string' ? data.turnstileSiteKey.trim() : '',
+          };
+          cachedFallbackConfig = config;
+          return config;
         }
       } catch {
         // Ignore network errors; SiteContext or retry will handle
       }
-      return '';
+      return null;
     })();
   }
-  const key = await fallbackSiteKeyPromise;
-  if (!key) fallbackSiteKeyPromise = null;
-  return key;
+  const resolved = await fallbackConfigPromise;
+  if (!resolved) fallbackConfigPromise = null;
+  return resolved;
 }
 
 function isPreviewOrLocalBrowser(): boolean {
@@ -63,46 +71,72 @@ function isPreviewOrLocalBrowser(): boolean {
 export function TurnstileWidget({
   siteKey,
   theme = 'light',
+  adminFallbackHint = false,
   onToken,
+  onStatusChange,
 }: {
   siteKey?: string;
   theme?: 'light' | 'dark' | 'auto';
+  adminFallbackHint?: boolean;
   onToken: (token: string) => void;
+  onStatusChange?: (status: { required: boolean; errored: boolean }) => void;
 }) {
   const siteCtx = useOptionalSite();
-  const [fallbackKey, setFallbackKey] = useState<string>(cachedFallbackSiteKey || '');
+  const [fallbackConfig, setFallbackConfig] = useState<FallbackTurnstileConfig | null>(
+    cachedFallbackConfig
+  );
   const [resolvingKey, setResolvingKey] = useState<boolean>(false);
   const [hasToken, setHasToken] = useState(false);
 
-  // Prefer the backend's live turnstileSiteKey (paired with TURNSTILE_SECRET_KEY) over stale build-time Vite env
-  const backendKey = (siteCtx?.turnstileSiteKey || fallbackKey || '').trim();
+  const siteReady = Boolean(siteCtx && !siteCtx.loading);
+  const backendEnabled = siteKey
+    ? true
+    : siteReady
+      ? Boolean(siteCtx?.turnstileEnabled)
+      : fallbackConfig
+        ? fallbackConfig.enabled
+        : false;
+  const backendKey = (siteCtx?.turnstileSiteKey || fallbackConfig?.siteKey || '').trim();
   const buildKey = (import.meta.env.VITE_TURNSTILE_SITE_KEY || '').trim();
-  const effectiveKey = (siteKey || backendKey || (siteCtx?.loading ? '' : buildKey)).trim();
+  const effectiveKey = siteKey
+    ? siteKey.trim()
+    : backendEnabled
+      ? (backendKey || buildKey).trim()
+      : '';
   const isPreviewHost = isPreviewOrLocalBrowser();
 
   useEffect(() => {
-    if (siteKey || (siteCtx && !siteCtx.loading && siteCtx.turnstileSiteKey)) return;
+    if (siteKey || siteReady || fallbackConfig !== null) return;
     if (siteCtx?.loading) return;
     let active = true;
     setResolvingKey(true);
-    void fetchFallbackTurnstileKey().then((resolved) => {
+    void fetchFallbackTurnstileConfig().then((resolved) => {
       if (active) {
-        if (resolved) setFallbackKey(resolved);
+        if (resolved) setFallbackConfig(resolved);
         setResolvingKey(false);
       }
     });
     return () => {
       active = false;
     };
-  }, [siteKey, siteCtx]);
+  }, [siteKey, siteReady, siteCtx?.loading, fallbackConfig]);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const widgetIdRef = useRef<string | null>(null);
   const onTokenRef = useRef(onToken);
   onTokenRef.current = onToken;
+  const onStatusChangeRef = useRef(onStatusChange);
+  onStatusChangeRef.current = onStatusChange;
 
   const [widgetError, setWidgetError] = useState(false);
   const [errorCode, setErrorCode] = useState<string | null>(null);
+
+  useEffect(() => {
+    onStatusChangeRef.current?.({
+      required: !isPreviewHost && Boolean(effectiveKey),
+      errored: widgetError,
+    });
+  }, [isPreviewHost, effectiveKey, widgetError]);
 
   const renderWidget = useCallback(() => {
     if (isPreviewHost || !containerRef.current || !window.turnstile || !effectiveKey) return false;
@@ -252,6 +286,7 @@ export function TurnstileWidget({
 
   const currentHostname =
     typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+  const isDomainUnauthorized = errorCode === '110200';
 
   return (
     <div className="my-2 space-y-1.5">
@@ -283,10 +318,26 @@ export function TurnstileWidget({
           }`}
         >
           <span className="leading-relaxed">
-            Cloudflare Turnstile could not connect for <strong>{currentHostname}</strong>
-            {errorCode ? ` (code ${errorCode})` : ''}. Add <code>{currentHostname}</code> to
-            Allowed Hostnames in Cloudflare Turnstile Dashboard, or temporarily remove{' '}
-            <code>TURNSTILE_SECRET_KEY</code> / <code>VITE_TURNSTILE_SITE_KEY</code> on Render.
+            {isDomainUnauthorized ? (
+              adminFallbackHint ? (
+                <>
+                  Security verification is not authorized for <strong>{currentHostname}</strong>{' '}
+                  (code 110200). Use <strong>Owner Google Sign-In</strong> or{' '}
+                  <strong>Passkey</strong> above, or authorize <code>{currentHostname}</code> in
+                  your Cloudflare Turnstile Allowed Hostnames.
+                </>
+              ) : (
+                <>
+                  Human verification could not connect for <strong>{currentHostname}</strong>{' '}
+                  (code 110200). Please try Retry or contact support if the issue persists.
+                </>
+              )
+            ) : (
+              <>
+                Human verification could not load{errorCode ? ` (code ${errorCode})` : ''}. Click
+                Retry to reload the security check.
+              </>
+            )}
           </span>
           <button
             type="button"

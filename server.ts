@@ -5,7 +5,7 @@ import dotenv from 'dotenv';
 import express from 'express';
 import multer from 'multer';
 import { createServer as createViteServer } from 'vite';
-import { and, desc, eq, inArray, ne, or } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, ne, or } from 'drizzle-orm';
 
 dotenv.config();
 
@@ -107,13 +107,16 @@ import {
   inspectUploadedFileOnDisk,
   isSafeImageOrAssetUrl,
   isStrongPassword,
+  isTurnstileActiveForRequest,
   isTurnstileConfigured,
   isValidEmail,
   loginRateLimiter,
   markResendCooldown,
+  needsPasswordRehash,
   parseCookies,
   passwordVersionTag,
   publicWriteRateLimiter,
+  readCleanEnvSecret,
   recordFailedLoginAttempt,
   resetLoginRateLimit,
   resolveSafeUploadPath,
@@ -299,7 +302,14 @@ async function clearCombinedAccountLockout(req: express.Request, emailOverride?:
 }
 
 function getAppBaseUrl(req?: express.Request): string {
-  const envUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  const rawEnvUrl = (process.env.APP_URL || process.env.FRONTEND_URL || '')
+    .trim()
+    .replace(/\/+$/, '');
+  const envUrl = rawEnvUrl
+    ? /^http:\/\//i.test(rawEnvUrl)
+      ? rawEnvUrl.replace(/^http:\/\//i, 'https://')
+      : rawEnvUrl
+    : '';
   if (req) {
     const rawForwardedHost = Array.isArray(req.headers['x-forwarded-host'])
       ? req.headers['x-forwarded-host'][0]
@@ -310,14 +320,30 @@ function getAppBaseUrl(req?: express.Request): string {
       /^[a-z0-9.-]+(:\d+)?$/i.test(rawHost) &&
       !/^(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/i.test(rawHost)
     ) {
+      if (
+        rawHost.toLowerCase().endsWith('.onrender.com') &&
+        envUrl &&
+        /^https:\/\//i.test(envUrl)
+      ) {
+        try {
+          const envHost = new URL(envUrl).hostname.toLowerCase();
+          if (
+            envHost &&
+            envHost !== 'localhost' &&
+            envHost !== '127.0.0.1' &&
+            !envHost.endsWith('.onrender.com')
+          ) {
+            return envUrl;
+          }
+        } catch {
+          // Fall back to request host
+        }
+      }
       return `https://${rawHost}`;
     }
   }
   if (envUrl && /^https:\/\//i.test(envUrl)) {
     return envUrl;
-  }
-  if (envUrl && /^http:\/\//i.test(envUrl)) {
-    return envUrl.replace(/^http:\/\//i, 'https://');
   }
   return DEFAULT_PUBLIC_ORIGIN;
 }
@@ -722,7 +748,8 @@ async function startServer() {
   });
 
   // Public site payload (fleet, editable copy, public settings, maps key availability)
-  app.get('/api/site', async (_req, res) => {
+  app.get('/api/site', async (req, res) => {
+    const turnstileActive = isTurnstileActiveForRequest(req);
     const buildPayload = (data: Record<string, any>, dbConnected: boolean) => {
       const envWhatsapp = (process.env.WHATSAPP_NUMBER || '').replace(/\D/g, '');
       const resolvedWhatsapp =
@@ -741,8 +768,8 @@ async function startServer() {
           process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY
         ),
         smtpConfigured: isSmtpConfigured(),
-        turnstileEnabled: isTurnstileConfigured(),
-        turnstileSiteKey: getTurnstileSiteKeyEnv(),
+        turnstileEnabled: turnstileActive,
+        turnstileSiteKey: turnstileActive ? getTurnstileSiteKeyEnv() : '',
         passkeysSupported: true,
       };
     };
@@ -1468,13 +1495,14 @@ DETERMINISTIC PRE-CHECK REFERENCE:
   );
 
   // Auth setup status (first-run admin claim check)
-  app.get('/api/auth/setup-status', async (_req, res) => {
+  app.get('/api/auth/setup-status', async (req, res) => {
     const envPasscodeConfigured = Boolean(
-      process.env.ADMIN_PASSCODE || process.env.ADMIN_PASSWORD
+      readCleanEnvSecret('ADMIN_PASSCODE') || readCleanEnvSecret('ADMIN_PASSWORD')
     );
     const smtpReady = isSmtpConfigured();
     const smtpIssueDetail = getSmtpDetailedIssue();
     const dbConfigured = hasDatabaseConfig();
+    const turnstileActive = isTurnstileActiveForRequest(req);
 
     let dbConnected = true;
     let dbIssue: string | null = null;
@@ -1499,8 +1527,8 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         ? null
         : 'Email delivery service is not configured on this server. You can sign in using Owner Google Sign-In.',
       smtpCategory: smtpReady ? 'none' : (smtpIssueDetail?.category ?? 'unconfigured'),
-      turnstileEnabled: isTurnstileConfigured(),
-      turnstileSiteKey: getTurnstileSiteKeyEnv(),
+      turnstileEnabled: turnstileActive,
+      turnstileSiteKey: turnstileActive ? getTurnstileSiteKeyEnv() : '',
       passkeysSupported: true,
       totpSupported: true,
     });
@@ -1530,7 +1558,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
   app.post('/api/auth/admin/claim', loginRateLimiter, async (req, res) => {
     try {
       await ensureInitialSeed();
-      if (process.env.ADMIN_PASSCODE || process.env.ADMIN_PASSWORD) {
+      if (readCleanEnvSecret('ADMIN_PASSCODE') || readCleanEnvSecret('ADMIN_PASSWORD')) {
         return res.status(409).json({
           error: 'Administrator credentials are managed via server environment configuration.',
         });
@@ -1688,12 +1716,29 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         });
       }
 
-      const envPasscode = process.env.ADMIN_PASSCODE || process.env.ADMIN_PASSWORD;
+      const envPasscode =
+        readCleanEnvSecret('ADMIN_PASSCODE') || readCleanEnvSecret('ADMIN_PASSWORD');
       let authenticated = false;
       let adminUser = existingUser;
 
       if (existingUser && existingUser.role === 'admin' && existingUser.passwordHash) {
         authenticated = await verifyPassword(password, existingUser.passwordHash);
+        if (authenticated && needsPasswordRehash(existingUser.passwordHash)) {
+          try {
+            const upgradedHash = await hashPassword(password);
+            const [upgraded] = await db
+              .update(users)
+              .set({ passwordHash: upgradedHash })
+              .where(eq(users.id, existingUser.id))
+              .returning();
+            if (upgraded) {
+              adminUser = upgraded;
+              void syncUserToSupabase(upgraded);
+            }
+          } catch (rehashErr) {
+            console.warn('Non-blocking password rehash skipped:', (rehashErr as Error)?.message);
+          }
+        }
       }
 
       if (!authenticated && envPasscode) {
@@ -1718,6 +1763,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
             })
             .returning();
           adminUser = created;
+          if (created) void syncUserToSupabase(created);
         }
       }
 
@@ -1732,7 +1778,12 @@ DETERMINISTIC PRE-CHECK REFERENCE:
           details: `Failed attempts: ${lockInfo.failures}`,
           ipAddress: req.ip,
         });
-        if (existingUser && existingUser.role === 'admin' && !existingUser.passwordHash) {
+        if (
+          (existingUser &&
+            existingUser.role === 'admin' &&
+            (!existingUser.passwordHash || !existingUser.passwordHash.trim())) ||
+          (!existingUser && !envPasscode)
+        ) {
           return res.status(401).json({
             error:
               'This owner account uses Owner Google Sign-In and does not have a personal password set yet. Sign in with "Owner Google Sign-In" (and set a personal password under Settings), or click "Set Admin Password via Email" below.',
@@ -2299,14 +2350,32 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         });
       }
 
-      await clearCombinedAccountLockout(req, user.email);
+      let activeUser = user;
+      if (needsPasswordRehash(user.passwordHash)) {
+        try {
+          const upgradedHash = await hashPassword(password);
+          const [upgraded] = await db
+            .update(users)
+            .set({ passwordHash: upgradedHash })
+            .where(eq(users.id, user.id))
+            .returning();
+          if (upgraded) {
+            activeUser = upgraded;
+            void syncUserToSupabase(upgraded);
+          }
+        } catch {
+          // Non-blocking upgrade
+        }
+      }
+
+      await clearCombinedAccountLockout(req, activeUser.email);
       const token = signSessionToken({
-        userId: user.id,
-        uid: user.uid,
-        email: user.email,
-        name: user.name,
+        userId: activeUser.id,
+        uid: activeUser.uid,
+        email: activeUser.email,
+        name: activeUser.name,
         role: 'driver',
-        pv: passwordVersionTag(user.passwordHash),
+        pv: passwordVersionTag(activeUser.passwordHash),
       });
       setSessionCookie(res, token, defaultTtlForRole('driver'));
 
@@ -2578,14 +2647,32 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         });
       }
 
-      await clearCombinedAccountLockout(req, user.email);
+      let activeUser = user;
+      if (needsPasswordRehash(user.passwordHash)) {
+        try {
+          const upgradedHash = await hashPassword(password);
+          const [upgraded] = await db
+            .update(users)
+            .set({ passwordHash: upgradedHash })
+            .where(eq(users.id, user.id))
+            .returning();
+          if (upgraded) {
+            activeUser = upgraded;
+            void syncUserToSupabase(upgraded);
+          }
+        } catch {
+          // Non-blocking upgrade
+        }
+      }
+
+      await clearCombinedAccountLockout(req, activeUser.email);
       const token = signSessionToken({
-        userId: user.id,
-        uid: user.uid,
-        email: user.email,
-        name: user.name,
+        userId: activeUser.id,
+        uid: activeUser.uid,
+        email: activeUser.email,
+        name: activeUser.name,
         role: 'customer',
-        pv: passwordVersionTag(user.passwordHash),
+        pv: passwordVersionTag(activeUser.passwordHash),
       });
       setSessionCookie(res, token, defaultTtlForRole('customer'));
 
@@ -2818,6 +2905,22 @@ DETERMINISTIC PRE-CHECK REFERENCE:
 
       if (record.expiresAt < new Date()) {
         return res.status(400).json({ error: 'Reset link expired.', status: 'expired' });
+      }
+
+      const [claimedReset] = await db
+        .update(passwordResets)
+        .set({ used: true })
+        .where(
+          and(
+            eq(passwordResets.id, record.id),
+            eq(passwordResets.used, false),
+            gt(passwordResets.expiresAt, new Date())
+          )
+        )
+        .returning();
+
+      if (!claimedReset) {
+        return res.status(400).json({ error: 'Invalid reset link.', status: 'invalid' });
       }
 
       const passwordHash = await hashPassword(password);

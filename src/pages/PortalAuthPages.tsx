@@ -139,9 +139,18 @@ function ForgotPasswordBox({
   const [emailUnavailable, setEmailUnavailable] = useState(false);
   const [cooldown, startCooldown] = useCooldown(0);
   const [cfTurnstileToken, setCfTurnstileToken] = useState('');
+  const [turnstileStatus, setTurnstileStatus] = useState({ required: false, errored: false });
 
   const requestReset = async (isResend = false) => {
     setError(null);
+    if (turnstileStatus.required && !cfTurnstileToken) {
+      setError(
+        turnstileStatus.errored
+          ? 'Human verification could not load or failed. Click Retry above before requesting a reset link.'
+          : 'Please complete the human verification check above before requesting a reset link.'
+      );
+      return;
+    }
     if (isResend) setResending(true);
     else setLoading(true);
     try {
@@ -152,7 +161,7 @@ function ForgotPasswordBox({
           'Content-Type': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
         },
-        body: JSON.stringify({ email, portalRole, cfTurnstileToken }),
+        body: JSON.stringify({ email: email.trim(), portalRole, cfTurnstileToken }),
       });
       if (res.status === 429 && typeof data.retryAfterSec === 'number') {
         startCooldown(data.retryAfterSec);
@@ -269,7 +278,11 @@ function ForgotPasswordBox({
               className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-[#10243A]"
             />
           </div>
-          <TurnstileWidget onToken={setCfTurnstileToken} />
+          <TurnstileWidget
+            adminFallbackHint={portalRole === 'admin'}
+            onToken={setCfTurnstileToken}
+            onStatusChange={setTurnstileStatus}
+          />
           <button
             type="submit"
             disabled={loading}
@@ -1296,6 +1309,7 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
   } | null>(null);
   const [passwordNotSet, setPasswordNotSet] = useState(false);
   const [cfTurnstileToken, setCfTurnstileToken] = useState('');
+  const [turnstileStatus, setTurnstileStatus] = useState({ required: false, errored: false });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const postLoginPathRef = React.useRef('/admin/dashboard');
@@ -1421,6 +1435,13 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
       onNavigate(targetPath);
     } catch (err: any) {
       postLoginPathRef.current = '/admin/dashboard';
+      if (err?.code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setError(
+          `Owner Google Sign-In is not authorized for "${host}" in Firebase Authentication yet. Add "${host}" in Firebase Console → Project "direct-drake-bl37k" → Authentication → Settings → Authorized domains, or sign in with your administrator email and password below.`
+        );
+        return;
+      }
       const msg = err?.message || 'Owner Google Sign-In failed.';
       if (!syncConnectionFailure(msg)) {
         setError(msg);
@@ -1512,8 +1533,17 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
     setError(null);
     setPasskeyIframeBlocked(false);
     setPasswordNotSet(false);
+    if (!needsAdminClaim && turnstileStatus.required && !cfTurnstileToken) {
+      setError(
+        turnstileStatus.errored
+          ? 'Cloudflare Turnstile verification failed or could not connect. Click Retry above or use Owner Google Sign-In / Passkey.'
+          : 'Please wait for or complete the Cloudflare Turnstile verification check before signing in.'
+      );
+      return;
+    }
     setLoading(true);
     try {
+      const trimmedEmail = email.trim();
       const endpoint = needsAdminClaim ? '/api/auth/admin/claim' : '/api/auth/admin/login';
       const { res, data } = await fetchJsonWithRetry(endpoint, {
         method: 'POST',
@@ -1524,8 +1554,8 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
         },
         body: JSON.stringify(
           needsAdminClaim
-            ? { email, name, password, cfTurnstileToken }
-            : { email, password, cfTurnstileToken }
+            ? { email: trimmedEmail, name: name.trim(), password, cfTurnstileToken }
+            : { email: trimmedEmail, password, cfTurnstileToken }
         ),
       });
       if (!res.ok) {
@@ -1842,7 +1872,7 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
                     <input
                       type="password"
                       required
-                      minLength={8}
+                      minLength={needsAdminClaim ? 8 : undefined}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="Enter administrator password"
@@ -1860,7 +1890,11 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
                           : 'Owner Google Sign-In is ready; configure email delivery in environment secrets to enable recovery emails.'}
                   </p>
 
-                  <TurnstileWidget onToken={setCfTurnstileToken} />
+                  <TurnstileWidget
+                    adminFallbackHint
+                    onToken={setCfTurnstileToken}
+                    onStatusChange={setTurnstileStatus}
+                  />
 
                   <button
                     type="submit"

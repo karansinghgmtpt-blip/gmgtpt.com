@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import dotenv from 'dotenv';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 
 dotenv.config();
 
@@ -12,7 +12,7 @@ import {
   syncAuthorizedAdminEmailsCache,
   users,
 } from '../src/db/repository.ts';
-import { hashPassword } from '../src/lib/security.ts';
+import { hashPassword, readCleanEnvSecret } from '../src/lib/security.ts';
 import { parseAdminEmailList, PRIMARY_OWNER_EMAIL } from '../src/lib/ownerAccess.ts';
 
 async function seedAdmin() {
@@ -39,7 +39,7 @@ async function seedAdmin() {
     process.exit(1);
   }
 
-  const password = process.env.ADMIN_PASSWORD || process.env.ADMIN_PASSCODE || '';
+  const password = readCleanEnvSecret('ADMIN_PASSWORD') || readCleanEnvSecret('ADMIN_PASSCODE');
   const name = process.env.ADMIN_NAME || 'GMG Operations Admin';
 
   if (password && password.length < 8) {
@@ -51,7 +51,11 @@ async function seedAdmin() {
   const passwordHash = password ? await hashPassword(password) : null;
 
   for (const email of targetEmails) {
-    const existing = await db.select().from(users).where(eq(users.email, email)).limit(1);
+    const existing = await db
+      .select()
+      .from(users)
+      .where(sql`lower(trim(${users.email})) = ${email.trim().toLowerCase()}`)
+      .limit(1);
 
     if (existing[0]) {
       await db

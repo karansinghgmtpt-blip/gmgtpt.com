@@ -3,6 +3,7 @@ import { execFile } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { promisify } from 'util';
+import bcrypt from 'bcryptjs';
 import type { Request, Response, NextFunction } from 'express';
 
 const execFileAsync = promisify(execFile);
@@ -30,25 +31,30 @@ export function isPersistentSecretConfigured(): boolean {
   return Boolean(process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16);
 }
 
-export async function hashPassword(password: string): Promise<string> {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const derived = await new Promise<Buffer>((resolve, reject) => {
-    crypto.scrypt(password, salt, 64, (err, key) => {
-      if (err) reject(err);
-      else resolve(key);
-    });
-  });
-  return `${salt}:${derived.toString('hex')}`;
+const BCRYPT_ROUNDS = 12;
+
+export function readCleanEnvSecret(name: string): string {
+  const raw = (process.env[name] || '').trim();
+  return raw.replace(/^(['"])(.*)\1$/, '$2').trim();
 }
 
-export async function verifyPassword(password: string, storedHash: string): Promise<boolean> {
-  const parts = storedHash.split(':');
-  if (parts.length !== 2) return false;
-  const [salt, expectedHex] = parts;
-  if (!salt || !expectedHex) return false;
+export async function hashPassword(password: string): Promise<string> {
+  return bcrypt.hash(password, BCRYPT_ROUNDS);
+}
 
+export function needsPasswordRehash(storedHash: string | null | undefined): boolean {
+  const clean = typeof storedHash === 'string' ? storedHash.trim() : '';
+  if (!clean) return false;
+  return !/^\$2[aby]\$\d{2}\$/.test(clean);
+}
+
+async function verifyScryptPair(password: string, salt: string, expectedHex: string): Promise<boolean> {
+  if (!salt || !expectedHex || expectedHex.length % 2 !== 0 || !/^[a-f0-9]+$/i.test(expectedHex)) {
+    return false;
+  }
+  const keyLen = expectedHex.length / 2;
   const derived = await new Promise<Buffer>((resolve, reject) => {
-    crypto.scrypt(password, salt, 64, (err, key) => {
+    crypto.scrypt(password, salt, keyLen, (err, key) => {
       if (err) reject(err);
       else resolve(key);
     });
@@ -56,6 +62,44 @@ export async function verifyPassword(password: string, storedHash: string): Prom
   const expectedBuf = Buffer.from(expectedHex, 'hex');
   if (derived.length !== expectedBuf.length) return false;
   return crypto.timingSafeEqual(derived, expectedBuf);
+}
+
+export async function verifyPassword(password: string, storedHash: string): Promise<boolean> {
+  if (typeof password !== 'string' || !password || typeof storedHash !== 'string') {
+    return false;
+  }
+  const cleanHash = storedHash.trim();
+  if (!cleanHash) return false;
+
+  // Standard bcrypt ($2a$, $2b$, $2y$)
+  if (/^\$2[aby]\$\d{2}\$/.test(cleanHash)) {
+    try {
+      return await bcrypt.compare(password, cleanHash);
+    } catch {
+      return false;
+    }
+  }
+
+  // Prefixed scrypt format (scrypt:<salt>:<hex> or scrypt$<salt>$<hex>)
+  if (cleanHash.startsWith('scrypt:')) {
+    const parts = cleanHash.split(':');
+    if (parts.length === 3) {
+      return verifyScryptPair(password, parts[1], parts[2]);
+    }
+    return false;
+  }
+  if (cleanHash.startsWith('scrypt$')) {
+    const parts = cleanHash.split('$');
+    if (parts.length === 3) {
+      return verifyScryptPair(password, parts[1], parts[2]);
+    }
+    return false;
+  }
+
+  // Legacy Node crypto.scrypt (<salt>:<derivedHex>)
+  const parts = cleanHash.split(':');
+  if (parts.length !== 2) return false;
+  return verifyScryptPair(password, parts[0], parts[1]);
 }
 
 export function constantTimeEqualStrings(a: string, b: string): boolean {
@@ -945,8 +989,7 @@ export function decryptSecretValue(stored: string | null | undefined): string | 
 /* ---------------- BOT PROTECTION (CLOUDFLARE TURNSTILE) ---------------- */
 
 export function readCleanTurnstileEnv(name: string): string {
-  const raw = (process.env[name] || '').trim();
-  return raw.replace(/^(['"])(.*)\1$/, '$2').trim();
+  return readCleanEnvSecret(name);
 }
 
 export function getTurnstileSiteKeyEnv(): string {
@@ -954,12 +997,98 @@ export function getTurnstileSiteKeyEnv(): string {
 }
 
 export function isTurnstileConfigured(): boolean {
+  if (readCleanTurnstileEnv('TURNSTILE_ENABLED').toLowerCase() === 'false') {
+    return false;
+  }
   return Boolean(readCleanTurnstileEnv('TURNSTILE_SECRET_KEY') && getTurnstileSiteKeyEnv());
+}
+
+export function getRequestEffectiveHostname(req: Request): string {
+  const forwardedHost = String(req.headers['x-forwarded-host'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const hostHeader = String(req.headers.host || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const rawHost = forwardedHost || String(req.hostname || '').trim().toLowerCase() || hostHeader;
+  return rawHost.replace(/:\d+$/, '').trim();
+}
+
+function parseHostnameFromUrl(rawUrl: string): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return '';
+  try {
+    const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    return new URL(withScheme).hostname.toLowerCase().replace(/:\d+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+export function getTurnstileAllowedHostnames(): string[] {
+  const raw = readCleanTurnstileEnv('TURNSTILE_ALLOWED_HOSTNAMES');
+  if (!raw) return [];
+  return Array.from(
+    new Set(
+      raw
+        .split(/[\s,;]+/)
+        .map((item) => item.trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0].replace(/:\d+$/, ''))
+        .filter(Boolean)
+    )
+  );
+}
+
+export function isTurnstileActiveForHost(hostname: string): boolean {
+  if (!isTurnstileConfigured()) {
+    return false;
+  }
+  const cleanHost = (hostname || '').trim().toLowerCase().replace(/:\d+$/, '');
+  if (
+    process.env.NODE_ENV !== 'production' ||
+    !cleanHost ||
+    cleanHost === 'localhost' ||
+    cleanHost === '127.0.0.1' ||
+    cleanHost.endsWith('.run.app')
+  ) {
+    return false;
+  }
+
+  const explicitHosts = getTurnstileAllowedHostnames();
+  if (explicitHosts.length > 0) {
+    return explicitHosts.includes(cleanHost);
+  }
+
+  // If the deployment's canonical APP_URL or FRONTEND_URL is a custom domain (not *.onrender.com),
+  // Render's default service subdomain (*.onrender.com) won't be in the custom domain's Turnstile Allowed Hostnames.
+  if (cleanHost.endsWith('.onrender.com')) {
+    const configuredPrimaryHosts = [
+      parseHostnameFromUrl(process.env.APP_URL || ''),
+      parseHostnameFromUrl(process.env.FRONTEND_URL || ''),
+    ].filter(
+      (h) =>
+        Boolean(h) &&
+        h !== 'localhost' &&
+        h !== '127.0.0.1' &&
+        !h.endsWith('.run.app') &&
+        !h.endsWith('.onrender.com')
+    );
+    if (configuredPrimaryHosts.length > 0 && !configuredPrimaryHosts.includes(cleanHost)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+export function isTurnstileActiveForRequest(req: Request): boolean {
+  return isTurnstileActiveForHost(getRequestEffectiveHostname(req));
 }
 
 export async function verifyTurnstile(req: Request, res: Response, next: NextFunction) {
   const secret = readCleanTurnstileEnv('TURNSTILE_SECRET_KEY');
-  if (!secret || !isTurnstileConfigured()) {
+  if (!secret || !isTurnstileActiveForRequest(req)) {
     return next();
   }
 
@@ -967,19 +1096,9 @@ export async function verifyTurnstile(req: Request, res: Response, next: NextFun
     req.body?.cfTurnstileToken || req.headers['x-turnstile-token'] || ''
   ).trim();
 
-  const requestHost = String(req.hostname || '')
-    .trim()
-    .toLowerCase();
-  const isLocalOrPreviewHost =
-    process.env.NODE_ENV !== 'production' ||
-    requestHost === 'localhost' ||
-    requestHost === '127.0.0.1' ||
-    requestHost.endsWith('.run.app');
+  const requestHost = getRequestEffectiveHostname(req);
 
   if (!token) {
-    if (isLocalOrPreviewHost) {
-      return next();
-    }
     return res.status(400).json({
       error: 'Human verification check is required. Please complete the challenge and try again.',
       turnstileResetRequired: true,
@@ -1015,8 +1134,7 @@ export async function verifyTurnstile(req: Request, res: Response, next: NextFun
 
       if (codes.includes('invalid-input-secret') || codes.includes('missing-input-secret')) {
         return res.status(503).json({
-          error:
-            'Cloudflare Turnstile secret key on the server does not match the site key (invalid-input-secret). Verify TURNSTILE_SECRET_KEY matches VITE_TURNSTILE_SITE_KEY in Render Environment Variables.',
+          error: 'Security verification service configuration error. Please try again later or contact support.',
           turnstileResetRequired: true,
         });
       }
@@ -1031,14 +1149,25 @@ export async function verifyTurnstile(req: Request, res: Response, next: NextFun
 
       if (codes.includes('invalid-input-response')) {
         return res.status(403).json({
-          error:
-            'Bot verification token rejected (Site Key and Secret Key do not belong to the same Turnstile widget, or token is invalid). Please refresh the challenge or align your Netlify/Render keys.',
+          error: 'Bot verification token was invalid or expired. Please complete the refreshed check and try again.',
           turnstileResetRequired: true,
         });
       }
 
       return res.status(403).json({
         error: `Bot verification failed${codes.length ? ` (${codes.join(', ')})` : ''}. Please refresh the challenge and try again.`,
+        turnstileResetRequired: true,
+      });
+    }
+    const explicitHosts = getTurnstileAllowedHostnames();
+    const verifiedHostname = (result.hostname || '').trim().toLowerCase();
+    if (explicitHosts.length > 0 && verifiedHostname && !explicitHosts.includes(verifiedHostname)) {
+      console.warn('[Turnstile] hostname mismatch:', {
+        expected: explicitHosts,
+        got: verifiedHostname,
+      });
+      return res.status(403).json({
+        error: 'Bot verification failed for this domain. Please refresh the challenge and try again.',
         turnstileResetRequired: true,
       });
     }
