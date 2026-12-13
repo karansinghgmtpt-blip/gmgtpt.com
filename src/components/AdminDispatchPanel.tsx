@@ -23,6 +23,12 @@ import {
   type DispatchMessageLanguage,
 } from '../lib/dispatchAssistant';
 import { safeParseJson } from '../lib/http';
+import {
+  displayLocationName,
+  formatDeliveryContactSummary,
+  validateAddressField,
+} from '../lib/quoteValidation';
+import { LocationAutocompleteInput } from './LocationAutocompleteInput';
 import type { BookingRecord, DriverRecord, FleetUnit, TripRecord } from '../types';
 
 export interface NewTripDraft {
@@ -105,6 +111,17 @@ export function AdminDispatchPanel({
   const [submitting, setSubmitting] = useState(false);
   const [dispatchedResult, setDispatchedResult] = useState<DispatchedOutput | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [pickupTouched, setPickupTouched] = useState(false);
+  const [deliveryTouched, setDeliveryTouched] = useState(false);
+
+  const pickupValidation = useMemo(
+    () => validateAddressField(newTrip.pickupLocation, 'pickup', newTrip.deliveryLocation),
+    [newTrip.pickupLocation, newTrip.deliveryLocation]
+  );
+  const deliveryValidation = useMemo(
+    () => validateAddressField(newTrip.deliveryLocation, 'delivery', newTrip.pickupLocation),
+    [newTrip.deliveryLocation, newTrip.pickupLocation]
+  );
 
   const selectedDriver = useMemo(
     () => driversList.find((d) => String(d.id) === String(newTrip.driverId)) || null,
@@ -228,9 +245,14 @@ export function AdminDispatchPanel({
       bookingId: bookingIdStr,
       tripRef: bk.jobNumber || t.tripRef,
       customerName: bk.companyName,
-      pickupLocation: bk.pickupLocation,
+      pickupLocation: displayLocationName(bk.pickupLocationName, bk.pickupLocation),
       pickupContact: `${bk.customerName} (${bk.phone})`,
-      deliveryLocation: bk.deliveryLocation,
+      deliveryLocation: displayLocationName(bk.deliveryLocationName, bk.deliveryLocation),
+      dropoffContact: formatDeliveryContactSummary(
+        bk.deliveryContactName,
+        bk.deliveryContactPhone,
+        bk.deliveryContactDesignation
+      ),
       containerSize: bk.containerSize,
       vehicleRequired: bk.truckType || t.vehicleRequired,
       scheduledDate: bk.loadingDate,
@@ -288,6 +310,16 @@ export function AdminDispatchPanel({
   const handleSubmitDispatch = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setPickupTouched(true);
+    setDeliveryTouched(true);
+    if (!pickupValidation.valid) {
+      setError(pickupValidation.error || 'Please enter a valid pickup location (min 3 characters).');
+      return;
+    }
+    if (!deliveryValidation.valid) {
+      setError(deliveryValidation.error || 'Please enter a valid delivery location (min 3 characters).');
+      return;
+    }
     setSubmitting(true);
     try {
       const formData = new FormData();
@@ -295,10 +327,12 @@ export function AdminDispatchPanel({
       if (newTrip.tripRef.trim()) formData.append('tripRef', newTrip.tripRef.trim());
       formData.append('driverId', newTrip.driverId);
       if (newTrip.fleetId) formData.append('fleetId', newTrip.fleetId);
-      formData.append('customerName', newTrip.customerName);
-      formData.append('pickupLocation', newTrip.pickupLocation);
+      formData.append('customerName', newTrip.customerName.trim());
+      formData.append('pickupLocation', pickupValidation.normalized);
+      formData.append('pickupLocationName', pickupValidation.normalized);
       formData.append('pickupContact', newTrip.pickupContact);
-      formData.append('deliveryLocation', newTrip.deliveryLocation);
+      formData.append('deliveryLocation', deliveryValidation.normalized);
+      formData.append('deliveryLocationName', deliveryValidation.normalized);
       formData.append('dropoffContact', newTrip.dropoffContact);
       formData.append('cargoDescription', newTrip.cargoDescription);
       formData.append('containerSize', newTrip.containerSize);
@@ -370,6 +404,8 @@ export function AdminDispatchPanel({
               onClick={() => {
                 setDispatchedResult(null);
                 setPendingDocs([]);
+                setPickupTouched(false);
+                setDeliveryTouched(false);
                 setNewTrip((t) => ({
                   ...t,
                   bookingId: '',
@@ -518,13 +554,17 @@ export function AdminDispatchPanel({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
           <div className="p-3.5 bg-[#F2F5F8] rounded-md space-y-2.5">
             <p className="font-semibold text-[#10243A]">Pickup Details</p>
-            <input
-              type="text"
-              required
-              placeholder="Pickup Location Address *"
+            <LocationAutocompleteInput
               value={newTrip.pickupLocation}
-              onChange={(e) => setNewTrip({ ...newTrip, pickupLocation: e.target.value })}
-              className="w-full px-3 py-2 border border-slate-300 rounded-md bg-white"
+              placeholder="Enter pickup location"
+              error={pickupTouched ? pickupValidation.error : null}
+              isValid={pickupValidation.valid}
+              onBlur={() => setPickupTouched(true)}
+              onChange={(txt) => {
+                setNewTrip((prev) => ({ ...prev, pickupLocation: txt }));
+                if (txt.length > 0) setPickupTouched(true);
+              }}
+              inputClassName="text-xs min-h-[38px]"
             />
             <input
               type="text"
@@ -536,13 +576,17 @@ export function AdminDispatchPanel({
           </div>
           <div className="p-3.5 bg-[#F2F5F8] rounded-md space-y-2.5">
             <p className="font-semibold text-[#10243A]">Drop-off Details</p>
-            <input
-              type="text"
-              required
-              placeholder="Drop-off Location Address *"
+            <LocationAutocompleteInput
               value={newTrip.deliveryLocation}
-              onChange={(e) => setNewTrip({ ...newTrip, deliveryLocation: e.target.value })}
-              className="w-full px-3 py-2 border border-slate-300 rounded-md bg-white"
+              placeholder="Enter delivery location"
+              error={deliveryTouched ? deliveryValidation.error : null}
+              isValid={deliveryValidation.valid}
+              onBlur={() => setDeliveryTouched(true)}
+              onChange={(txt) => {
+                setNewTrip((prev) => ({ ...prev, deliveryLocation: txt }));
+                if (txt.length > 0) setDeliveryTouched(true);
+              }}
+              inputClassName="text-xs min-h-[38px]"
             />
             <input
               type="text"
@@ -973,13 +1017,13 @@ export function AdminDispatchPanel({
                   </td>
                   <td className="py-3 px-4 max-w-[240px]">
                     <p>
-                      <strong>From:</strong> {t.pickupLocation}
+                      <strong>From:</strong> {displayLocationName(t.pickupLocationName, t.pickupLocation)}
                     </p>
                     {t.pickupContact && (
                       <p className="text-[11px] text-slate-500">{t.pickupContact}</p>
                     )}
                     <p className="mt-1">
-                      <strong>To:</strong> {t.deliveryLocation}
+                      <strong>To:</strong> {displayLocationName(t.deliveryLocationName, t.deliveryLocation)}
                     </p>
                     {t.dropoffContact && (
                       <p className="text-[11px] text-slate-500">{t.dropoffContact}</p>

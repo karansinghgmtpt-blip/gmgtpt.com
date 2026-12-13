@@ -1,12 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowRight, Bell, Check, CheckCircle2, Clock, Mail, MapPin, Search, Truck } from 'lucide-react';
 import { fetchJsonWithRetry } from '../lib/http';
+import { displayLocationName } from '../lib/quoteValidation';
 
 interface TrackBookingPayload {
   booking: {
     bookingRef: string;
     pickupLocation: string;
+    pickupLocationName?: string | null;
     deliveryLocation: string;
+    deliveryLocationName?: string | null;
     containerSize: string;
     truckType: string;
     loadingDate: string;
@@ -243,9 +246,15 @@ export function TrackMyBooking({
                 Route Corridor
               </p>
               <p className="font-medium text-[#10243A] mt-1">
-                {result.booking.pickupLocation}
+                {displayLocationName(
+                  result.booking.pickupLocationName,
+                  result.booking.pickupLocation
+                )}
                 <span className="text-slate-400 mx-1.5">→</span>
-                {result.booking.deliveryLocation}
+                {displayLocationName(
+                  result.booking.deliveryLocationName,
+                  result.booking.deliveryLocation
+                )}
               </p>
             </div>
             <div>

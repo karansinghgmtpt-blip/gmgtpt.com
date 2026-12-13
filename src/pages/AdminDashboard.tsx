@@ -53,6 +53,12 @@ import { FormsWorkspace } from '../components/FormsWorkspace';
 import { DocsWorkspace } from '../components/DocsWorkspace';
 import { FirestoreErrorBoundary } from '../components/FirestoreErrorBoundary';
 import { AdminDispatchPanel, type NewTripDraft } from '../components/AdminDispatchPanel';
+import { LocationAutocompleteInput } from '../components/LocationAutocompleteInput';
+import {
+  displayLocationName,
+  formatDeliveryContactSummary,
+  validateAddressField,
+} from '../lib/quoteValidation';
 import { ForbiddenPage } from './ForbiddenPage';
 import type {
   AuditLogRecord,
@@ -1096,11 +1102,21 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                           </td>
                           <td className="py-3 px-4 max-w-xs">
                             <p>
-                              <strong>From:</strong> {b.pickupLocation}
+                              <strong>From:</strong> {displayLocationName(b.pickupLocationName, b.pickupLocation)}
                             </p>
                             <p>
-                              <strong>To:</strong> {b.deliveryLocation}
+                              <strong>To:</strong> {displayLocationName(b.deliveryLocationName, b.deliveryLocation)}
                             </p>
+                            {(b.deliveryContactName || b.deliveryContactPhone) && (
+                              <p className="text-[11px] text-slate-600 mt-1">
+                                <strong>Delivery Contact:</strong>{' '}
+                                {formatDeliveryContactSummary(
+                                  b.deliveryContactName,
+                                  b.deliveryContactPhone,
+                                  b.deliveryContactDesignation
+                                )}
+                              </p>
+                            )}
                             {b.estimatedDistanceKm && (
                               <p className="text-[11px] font-mono text-slate-500 mt-1">
                                 ~{b.estimatedDistanceKm} km ({b.estimatedDurationMin} min)
@@ -1230,8 +1246,8 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                                   companyName: b.companyName,
                                   customerEmail: b.email,
                                   customerPhone: b.phone,
-                                  pickupLocation: b.pickupLocation,
-                                  deliveryLocation: b.deliveryLocation,
+                                  pickupLocation: displayLocationName(b.pickupLocationName, b.pickupLocation),
+                                  deliveryLocation: displayLocationName(b.deliveryLocationName, b.deliveryLocation),
                                   serviceDescription: `${b.containerSize} · ${b.truckType}`,
                                 }));
                                 setActive('quotations');
@@ -1248,9 +1264,14 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                                   bookingId: String(b.id),
                                   tripRef: b.jobNumber || '',
                                   customerName: b.companyName,
-                                  pickupLocation: b.pickupLocation,
+                                  pickupLocation: displayLocationName(b.pickupLocationName, b.pickupLocation),
                                   pickupContact: `${b.customerName} (${b.phone})`,
-                                  deliveryLocation: b.deliveryLocation,
+                                  deliveryLocation: displayLocationName(b.deliveryLocationName, b.deliveryLocation),
+                                  dropoffContact: formatDeliveryContactSummary(
+                                    b.deliveryContactName,
+                                    b.deliveryContactPhone,
+                                    b.deliveryContactDesignation
+                                  ),
                                   containerSize: b.containerSize,
                                   vehicleRequired: b.truckType || '',
                                   scheduledDate: b.loadingDate,
@@ -1279,35 +1300,61 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
+                    setError(null);
+                    const pCheck = validateAddressField(
+                      newQuote.pickupLocation,
+                      'pickup',
+                      newQuote.deliveryLocation
+                    );
+                    const dCheck = validateAddressField(
+                      newQuote.deliveryLocation,
+                      'delivery',
+                      newQuote.pickupLocation
+                    );
+                    if (!pCheck.valid) {
+                      setError(pCheck.error || 'Please enter a valid pickup location.');
+                      return;
+                    }
+                    if (!dCheck.valid) {
+                      setError(dCheck.error || 'Please enter a valid delivery location.');
+                      return;
+                    }
                     const res = await apiFetch('/api/admin/quotations', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({
                         ...newQuote,
+                        pickupLocation: pCheck.normalized,
+                        pickupLocationName: pCheck.normalized,
+                        deliveryLocation: dCheck.normalized,
+                        deliveryLocationName: dCheck.normalized,
                         bookingId: newQuote.bookingId ? Number(newQuote.bookingId) : null,
                         baseChargeAed: Number(newQuote.baseChargeAed),
                         additionalChargesAed: Number(newQuote.additionalChargesAed || 0),
                       }),
                     });
-                    if (res.ok) {
-                      flash('Quotation created with UAE VAT settings.');
-                      setNewQuote({
-                        bookingId: '',
-                        customerName: '',
-                        companyName: '',
-                        customerEmail: '',
-                        customerPhone: '',
-                        pickupLocation: '',
-                        deliveryLocation: '',
-                        serviceDescription: '40ft Container Transportation',
-                        baseChargeAed: '',
-                        additionalChargesAed: '0',
-                        vatApplicable: true,
-                        validUntil: new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
-                        notes: '',
-                      });
-                      await loadAll();
+                    const data = await safeParseJson(res);
+                    if (!res.ok) {
+                      setError(data?.error || 'Failed to create quotation.');
+                      return;
                     }
+                    flash('Quotation created with UAE VAT settings.');
+                    setNewQuote({
+                      bookingId: '',
+                      customerName: '',
+                      companyName: '',
+                      customerEmail: '',
+                      customerPhone: '',
+                      pickupLocation: '',
+                      deliveryLocation: '',
+                      serviceDescription: '40ft Container Transportation',
+                      baseChargeAed: '',
+                      additionalChargesAed: '0',
+                      vatApplicable: true,
+                      validUntil: new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
+                      notes: '',
+                    });
+                    await loadAll();
                   }}
                   className="bg-white border border-slate-200 rounded-lg p-6 space-y-4"
                 >
@@ -1339,23 +1386,17 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                       onChange={(e) => setNewQuote({ ...newQuote, customerEmail: e.target.value })}
                       className="px-3 py-2 border border-slate-300 rounded-md"
                     />
-                    <input
-                      type="text"
-                      required
-                      placeholder="Pickup Location *"
+                    <LocationAutocompleteInput
                       value={newQuote.pickupLocation}
-                      onChange={(e) => setNewQuote({ ...newQuote, pickupLocation: e.target.value })}
-                      className="px-3 py-2 border border-slate-300 rounded-md"
+                      placeholder="Enter pickup location"
+                      onChange={(txt) => setNewQuote({ ...newQuote, pickupLocation: txt })}
+                      inputClassName="text-xs min-h-[38px]"
                     />
-                    <input
-                      type="text"
-                      required
-                      placeholder="Delivery Location *"
+                    <LocationAutocompleteInput
                       value={newQuote.deliveryLocation}
-                      onChange={(e) =>
-                        setNewQuote({ ...newQuote, deliveryLocation: e.target.value })
-                      }
-                      className="px-3 py-2 border border-slate-300 rounded-md"
+                      placeholder="Enter delivery location"
+                      onChange={(txt) => setNewQuote({ ...newQuote, deliveryLocation: txt })}
+                      inputClassName="text-xs min-h-[38px]"
                     />
                     <input
                       type="text"
@@ -1437,7 +1478,8 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                             {q.companyName} ({q.customerName})
                           </td>
                           <td className="py-3 px-4">
-                            {q.pickupLocation} → {q.deliveryLocation}
+                            {displayLocationName(q.pickupLocationName, q.pickupLocation)} →{' '}
+                            {displayLocationName(q.deliveryLocationName, q.deliveryLocation)}
                           </td>
                           <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold">
                             {q.totalAmountAed.toFixed(2)}
@@ -2465,10 +2507,10 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                             {enq.serviceType && (
                               <p className="font-semibold text-[#10243A]">{enq.serviceType}</p>
                             )}
-                            {(enq.pickupLocation || enq.deliveryLocation) && (
+                            {(enq.pickupLocationName || enq.pickupLocation || enq.deliveryLocationName || enq.deliveryLocation) && (
                               <p className="text-[11px] font-medium text-[#10243A]">
-                                {enq.pickupLocation || 'UAE Pickup'} &rarr;{' '}
-                                {enq.deliveryLocation || 'Destination'}
+                                {displayLocationName(enq.pickupLocationName, enq.pickupLocation) || 'UAE Pickup'} &rarr;{' '}
+                                {displayLocationName(enq.deliveryLocationName, enq.deliveryLocation) || 'Destination'}
                               </p>
                             )}
                             {(enq.containerSize || enq.containerCount || enq.preferredDate) && (

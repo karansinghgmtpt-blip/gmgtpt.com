@@ -9,7 +9,7 @@ import {
   useMapsLibrary,
 } from '@vis.gl/react-google-maps';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { AlertCircle, ArrowLeftRight, CheckCircle2, MapPin, Navigation } from 'lucide-react';
+import { AlertCircle, ArrowLeftRight, Bookmark, CheckCircle2, MapPin, Navigation, Plus, X } from 'lucide-react';
 import {
   BOOKING_TIMING,
   EASE_OUT,
@@ -18,6 +18,7 @@ import {
   rtlDir,
 } from '../config/bookingAnimations';
 import { AnimatedRouteLine } from './BookingMotionParts';
+import { useSavedLocationSuggestions, type SavedLocationSuggestion } from './LocationAutocompleteInput';
 
 export interface RouteSelection {
   pickupLocation: string;
@@ -42,6 +43,13 @@ export const UAE_HUBS = [
   { label: 'Al Hamra Industrial Zone, Ras Al Khaimah', lat: 25.6915, lng: 55.7889 },
   { label: 'Port of Fujairah, Fujairah', lat: 25.1636, lng: 56.3578 },
   { label: 'Umm Al Quwain Industrial Area, UAQ', lat: 25.5245, lng: 55.5736 },
+];
+
+export const OMAN_PORT_HUBS = [
+  { label: 'Muscat Port (Port Sultan Qaboos Yard), Oman', lat: 23.6267, lng: 58.5698 },
+  { label: 'Salalah Port (Port Yard), Oman', lat: 16.9531, lng: 54.0067 },
+  { label: 'Sohar Port (Port Yard), Oman', lat: 24.5131, lng: 56.6094 },
+  { label: 'Duqm Port (Port Yard), Oman', lat: 19.6712, lng: 57.7058 },
 ];
 
 const MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) || '';
@@ -115,7 +123,7 @@ function useAutocompleteSuggestions(input: string) {
 }
 
 /* ---------------------------------------------------------------------------
-   Animated Floating-Label Location Field (Focus lift + glow + staggered dropdown)
+   Animated Location Field (Clear (x) button + Saved Locations + Hubs/Places)
    --------------------------------------------------------------------------- */
 function AnimatedLocationInput({
   label,
@@ -128,6 +136,7 @@ function AnimatedLocationInput({
   isValid = false,
   onBlurField,
   onChangeText,
+  onClearField,
   onSelectPreset,
   extraSuggestions = [],
   onSelectExtra,
@@ -142,7 +151,8 @@ function AnimatedLocationInput({
   isValid?: boolean;
   onBlurField?: () => void;
   onChangeText: (val: string) => void;
-  onSelectPreset: (hub: (typeof UAE_HUBS)[number]) => void;
+  onClearField: () => void;
+  onSelectPreset: (hub: { label: string; lat: number | null; lng: number | null }) => void;
   extraSuggestions?: google.maps.places.AutocompleteSuggestion[];
   onSelectExtra?: (suggestion: google.maps.places.AutocompleteSuggestion) => void;
 }) {
@@ -150,6 +160,8 @@ function AnimatedLocationInput({
   const [focused, setFocused] = useState(false);
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const savedLocations = useSavedLocationSuggestions(value, open);
 
   useEffect(() => {
     const onDocDown = (e: MouseEvent) => {
@@ -164,16 +176,44 @@ function AnimatedLocationInput({
 
   const hasError = Boolean(error);
   const showValid = !hasError && isValid && Boolean(value.trim());
+  const trimmedValue = value.trim().replace(/\s+/g, ' ');
 
-  const filteredHubs = useMemo(() => {
-    const q = value.trim().toLowerCase();
-    if (!q) return UAE_HUBS;
-    const matches = UAE_HUBS.filter((h) => h.label.toLowerCase().includes(q));
-    return matches.length > 0 ? matches : UAE_HUBS.slice(0, 5);
-  }, [value]);
+  const savedCustom = useMemo(
+    () => savedLocations.filter((loc) => loc.category === 'custom'),
+    [savedLocations]
+  );
 
-  const hasContent = Boolean(value.trim());
-  const floated = focused || hasContent;
+  const combinedPresets = useMemo(() => {
+    const fallbackAll = [...UAE_HUBS, ...OMAN_PORT_HUBS];
+    const presetList: Array<{ label: string; lat: number | null; lng: number | null }> =
+      savedLocations.length > 0
+        ? savedLocations
+            .filter((loc) => loc.category !== 'custom')
+            .map((loc: SavedLocationSuggestion) => ({
+              label: loc.name,
+              lat: loc.lat ?? null,
+              lng: loc.lng ?? null,
+            }))
+        : fallbackAll;
+
+    const q = trimmedValue.toLowerCase();
+    if (!q) return presetList.slice(0, 10);
+    const matches = presetList.filter((h) => h.label.toLowerCase().includes(q));
+    return matches;
+  }, [savedLocations, trimmedValue]);
+
+  const exactMatchExists = useMemo(() => {
+    if (!trimmedValue) return true;
+    const lower = trimmedValue.toLowerCase();
+    return (
+      savedLocations.some((s) => s.name.trim().toLowerCase() === lower) ||
+      UAE_HUBS.some((h) => h.label.trim().toLowerCase() === lower) ||
+      OMAN_PORT_HUBS.some((h) => h.label.trim().toLowerCase() === lower)
+    );
+  }, [savedLocations, trimmedValue]);
+
+  const showClear = value.length > 0;
+  const showStatusIcon = hasError || showValid;
 
   const dropdownVariants = makePopoverVariants(reduced);
   const listVariants = makeStaggerListVariants(reduced, 0.035);
@@ -220,38 +260,29 @@ function AnimatedLocationInput({
           } ${isRtl ? 'right-3' : 'left-3'}`}
         />
 
-        {/* Animated Floating Label */}
-        <motion.label
-          initial={false}
-          animate={
-            reduced
-              ? undefined
-              : {
-                  top: floated ? 6 : 15,
-                  fontSize: floated ? '10px' : '12px',
-                }
-          }
-          transition={{ duration: 0.18, ease: EASE_OUT }}
-          className={`pointer-events-none absolute font-semibold leading-none ${
+        {/* Compact Top Field Label (always clear above placeholder & typed value) */}
+        <label
+          className={`pointer-events-none absolute top-1.5 text-[10px] font-semibold leading-none ${
             hasError
               ? 'text-rose-700'
-              : floated
+              : focused
               ? 'text-[#10243A]'
               : 'text-slate-500'
           } ${isRtl ? 'right-9' : 'left-9'}`}
         >
           {label}
-        </motion.label>
+        </label>
 
         {/* Cross-fade text input on swap */}
         <AnimatePresence mode="wait" initial={false}>
           <motion.input
+            ref={inputRef}
             key={swapKey}
             type="text"
             required={required}
             value={value}
             aria-invalid={hasError || undefined}
-            placeholder={focused ? placeholder : ''}
+            placeholder={placeholder}
             onFocus={() => {
               setFocused(true);
               setOpen(true);
@@ -268,16 +299,45 @@ function AnimatedLocationInput({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0.45 }}
             transition={{ duration: 0.18 }}
-            className={`w-full min-h-[50px] pt-5 pb-1.5 text-sm text-[#10243A] bg-transparent focus:outline-none ${
-              isRtl ? 'pr-9 pl-9' : 'pl-9 pr-9'
+            className={`w-full min-h-[52px] pt-5 pb-1.5 text-sm text-[#10243A] placeholder:text-slate-400 bg-transparent focus:outline-none ${
+              isRtl
+                ? `pr-9 ${showClear && showStatusIcon ? 'pl-14' : showClear || showStatusIcon ? 'pl-10' : 'pl-3'}`
+                : `pl-9 ${showClear && showStatusIcon ? 'pr-14' : showClear || showStatusIcon ? 'pr-10' : 'pr-3'}`
             }`}
           />
         </AnimatePresence>
 
-        {(hasError || showValid) && (
+        {showClear && (
+          <button
+            type="button"
+            aria-label={isRtl ? 'مسح الموقع' : 'Clear location'}
+            title={isRtl ? 'مسح' : 'Clear'}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              onClearField();
+              setOpen(true);
+              inputRef.current?.focus();
+            }}
+            className={`absolute top-1/2 -translate-y-1/2 w-7 h-7 rounded-full flex items-center justify-center text-slate-400 hover:text-[#10243A] hover:bg-slate-100 transition-colors cursor-pointer ${
+              isRtl
+                ? showStatusIcon
+                  ? 'left-8'
+                  : 'left-2'
+                : showStatusIcon
+                ? 'right-8'
+                : 'right-2'
+            }`}
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        )}
+
+        {showStatusIcon && (
           <span
             aria-hidden="true"
-            className={`pointer-events-none absolute top-4 ${isRtl ? 'left-3' : 'right-3'}`}
+            className={`pointer-events-none absolute top-1/2 -translate-y-1/2 ${
+              isRtl ? 'left-3' : 'right-3'
+            }`}
           >
             {hasError ? (
               <AlertCircle className="w-4 h-4 text-rose-500" />
@@ -295,57 +355,120 @@ function AnimatedLocationInput({
         </p>
       )}
 
-      {/* Suggestions Dropdown (Scale + Fade + Staggered Area Names) */}
+      {/* Suggestions Dropdown (Keep typed + Google Places + Saved Locations + Hubs/Ports) */}
       <AnimatePresence>
-        {open && (extraSuggestions.length > 0 || filteredHubs.length > 0) && (
-          <motion.ul
-            variants={dropdownVariants}
-            initial="hidden"
-            animate="visible"
-            exit="exit"
-            style={{ transformOrigin: isRtl ? 'top right' : 'top left' }}
-            className="absolute z-30 mt-1.5 w-full bg-white border border-slate-200 rounded-lg shadow-xl max-h-56 overflow-auto py-1"
-          >
-            <motion.div variants={listVariants} initial="hidden" animate="visible">
-              {extraSuggestions.map((s, idx) => (
-                <motion.li key={`gp-${idx}`} variants={itemVariants}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSelectExtra?.(s);
-                      setOpen(false);
-                      setFocused(false);
-                    }}
-                    className="w-full min-h-[40px] text-left px-3 py-2 text-xs text-slate-700 hover:bg-[#F2F5F8] flex items-center gap-2 transition-colors cursor-pointer"
-                  >
-                    <MapPin className="w-3.5 h-3.5 text-[#D6A83E] shrink-0" />
-                    <span className="truncate">{s.placePrediction?.text.text}</span>
-                  </button>
-                </motion.li>
-              ))}
+        {open &&
+          (extraSuggestions.length > 0 ||
+            savedCustom.length > 0 ||
+            combinedPresets.length > 0 ||
+            (trimmedValue.length >= 3 && !exactMatchExists)) && (
+            <motion.ul
+              variants={dropdownVariants}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              style={{ transformOrigin: isRtl ? 'top right' : 'top left' }}
+              className="absolute z-30 mt-1.5 w-full bg-white border border-slate-200 rounded-lg shadow-xl max-h-60 overflow-auto py-1"
+            >
+              <motion.div variants={listVariants} initial="hidden" animate="visible">
+                {trimmedValue.length >= 3 && !exactMatchExists && (
+                  <motion.li key="keep-typed" variants={itemVariants}>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        onChangeText(trimmedValue);
+                        setOpen(false);
+                        setFocused(false);
+                        onBlurField?.();
+                      }}
+                      className="w-full min-h-[40px] text-left px-3 py-2 text-xs font-semibold text-[#10243A] bg-[#F8FAFC] hover:bg-[#F2F5F8] border-b border-slate-100 flex items-center gap-2 transition-colors cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5 text-[#D6A83E] shrink-0" />
+                      <span className="truncate">
+                        {isRtl
+                          ? `استخدام الموقع: "${trimmedValue}"`
+                          : `Keep typed location: "${trimmedValue}"`}
+                      </span>
+                    </button>
+                  </motion.li>
+                )}
 
-              <li className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                {isRtl ? 'مناطق وموانئ الإمارات' : 'UAE Logistics Hubs'}
-              </li>
-              {filteredHubs.map((hub) => (
-                <motion.li key={hub.label} variants={itemVariants}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSelectPreset(hub);
-                      setOpen(false);
-                      setFocused(false);
-                    }}
-                    className="w-full min-h-[40px] text-left px-3 py-2 text-xs text-slate-700 hover:bg-[#F2F5F8] flex items-center gap-2 transition-colors cursor-pointer"
-                  >
-                    <MapPin className="w-3.5 h-3.5 text-[#10243A]/60 shrink-0" />
-                    <span className="truncate">{hub.label}</span>
-                  </button>
-                </motion.li>
-              ))}
-            </motion.div>
-          </motion.ul>
-        )}
+                {extraSuggestions.map((s, idx) => (
+                  <motion.li key={`gp-${idx}`} variants={itemVariants}>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        onSelectExtra?.(s);
+                        setOpen(false);
+                        setFocused(false);
+                      }}
+                      className="w-full min-h-[40px] text-left px-3 py-2 text-xs text-slate-700 hover:bg-[#F2F5F8] flex items-center gap-2 transition-colors cursor-pointer"
+                    >
+                      <MapPin className="w-3.5 h-3.5 text-[#D6A83E] shrink-0" />
+                      <span className="truncate">{s.placePrediction?.text.text}</span>
+                    </button>
+                  </motion.li>
+                ))}
+
+                {savedCustom.length > 0 && (
+                  <li className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    {isRtl ? 'المواقع المحفوظة' : 'Saved Locations'}
+                  </li>
+                )}
+                {savedCustom.map((loc) => (
+                  <motion.li key={`custom-${loc.id}-${loc.name}`} variants={itemVariants}>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        onSelectPreset({
+                          label: loc.name,
+                          lat: loc.lat ?? null,
+                          lng: loc.lng ?? null,
+                        });
+                        setOpen(false);
+                        setFocused(false);
+                      }}
+                      className="w-full min-h-[40px] text-left px-3 py-2 text-xs text-slate-700 hover:bg-[#F2F5F8] flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <Bookmark className="w-3.5 h-3.5 text-[#D6A83E] shrink-0" />
+                        <span className="truncate font-medium">{loc.name}</span>
+                      </span>
+                      <span className="text-[10px] text-slate-400 shrink-0">
+                        {isRtl ? 'محفوظ' : 'Saved'}
+                      </span>
+                    </button>
+                  </motion.li>
+                ))}
+
+                {combinedPresets.length > 0 && (
+                  <li className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    {isRtl ? 'مناطق وموانئ الإمارات وعُمان' : 'UAE Hubs & Oman Ports'}
+                  </li>
+                )}
+                {combinedPresets.map((hub) => (
+                  <motion.li key={hub.label} variants={itemVariants}>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        onSelectPreset(hub);
+                        setOpen(false);
+                        setFocused(false);
+                      }}
+                      className="w-full min-h-[40px] text-left px-3 py-2 text-xs text-slate-700 hover:bg-[#F2F5F8] flex items-center gap-2 transition-colors cursor-pointer"
+                    >
+                      <MapPin className="w-3.5 h-3.5 text-[#10243A]/60 shrink-0" />
+                      <span className="truncate">{hub.label}</span>
+                    </button>
+                  </motion.li>
+                ))}
+              </motion.div>
+            </motion.ul>
+          )}
       </AnimatePresence>
     </div>
   );
@@ -406,6 +529,10 @@ function GooglePlacesLocationWrapper({
       isValid={isValid}
       onBlurField={onBlurField}
       onChangeText={(txt) => onSelect(txt, null, null)}
+      onClearField={() => {
+        resetSession();
+        onSelect('', null, null);
+      }}
       onSelectPreset={(hub) => {
         resetSession();
         onSelect(hub.label, hub.lat, hub.lng);
@@ -517,6 +644,7 @@ export function MapsRoutePicker({
   deliveryError = null,
   pickupValid = false,
   deliveryValid = false,
+  showQuickPicks = true,
   onPickupBlur,
   onDeliveryBlur,
 }: {
@@ -532,6 +660,7 @@ export function MapsRoutePicker({
   deliveryError?: string | null;
   pickupValid?: boolean;
   deliveryValid?: boolean;
+  showQuickPicks?: boolean;
   onPickupBlur?: () => void;
   onDeliveryBlur?: () => void;
 }) {
@@ -544,10 +673,12 @@ export function MapsRoutePicker({
   const [swapCount, setSwapCount] = useState(0);
 
   const pickupLabel =
-    labels?.pickup || (isRtl ? 'موقع التحميل (الإمارات) *' : 'Pickup Location (UAE) *');
+    labels?.pickup || (isRtl ? 'موقع التحميل *' : 'Pickup Location *');
   const deliveryLabel =
-    labels?.delivery || (isRtl ? 'موقع التسليم (الإمارات) *' : 'Delivery Location (UAE) *');
+    labels?.delivery || (isRtl ? 'موقع التسليم *' : 'Delivery Location *');
   const swapLabel = labels?.swap || (isRtl ? 'تبديل المواقع' : 'Swap locations');
+  const pickupPlaceholder = isRtl ? 'أدخل موقع التحميل' : 'Enter pickup location';
+  const deliveryPlaceholder = isRtl ? 'أدخل موقع التسليم' : 'Enter delivery location';
 
   const computeWithFallback = (
     pLat: number | null,
@@ -657,6 +788,55 @@ export function MapsRoutePicker({
     </div>
   );
 
+  const quickPicksRow = showQuickPicks ? (
+    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px]">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="font-semibold text-slate-500">
+          {isRtl ? 'اختصار التحميل:' : 'Quick pickup:'}
+        </span>
+        {UAE_HUBS.slice(0, 4).map((hub) => (
+          <button
+            key={`qp-p-${hub.label}`}
+            type="button"
+            onClick={() => {
+              handlePickup(hub.label, hub.lat, hub.lng);
+              onPickupBlur?.();
+            }}
+            className={`px-2 py-0.5 rounded border cursor-pointer transition-colors ${
+              value.pickupLocation === hub.label
+                ? 'bg-[#10243A] text-[#D6A83E] border-[#10243A]'
+                : 'bg-[#F2F5F8] text-slate-700 border-slate-200 hover:border-[#D6A83E]'
+            }`}
+          >
+            {hub.label.split(',')[0].split(' (')[0]}
+          </button>
+        ))}
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="font-semibold text-slate-500">
+          {isRtl ? 'اختصار التسليم:' : 'Quick delivery:'}
+        </span>
+        {[...OMAN_PORT_HUBS.slice(0, 2), UAE_HUBS[3], UAE_HUBS[0]].map((hub) => (
+          <button
+            key={`qp-d-${hub.label}`}
+            type="button"
+            onClick={() => {
+              handleDelivery(hub.label, hub.lat, hub.lng);
+              onDeliveryBlur?.();
+            }}
+            className={`px-2 py-0.5 rounded border cursor-pointer transition-colors ${
+              value.deliveryLocation === hub.label
+                ? 'bg-[#10243A] text-[#D6A83E] border-[#10243A]'
+                : 'bg-[#F2F5F8] text-slate-700 border-slate-200 hover:border-[#D6A83E]'
+            }`}
+          >
+            {hub.label.split(',')[0].split(' (')[0]}
+          </button>
+        ))}
+      </div>
+    </div>
+  ) : null;
+
   if (!MAPS_API_KEY) {
     return (
       <div className="space-y-3.5">
@@ -664,13 +844,14 @@ export function MapsRoutePicker({
           <AnimatedLocationInput
             label={pickupLabel}
             value={value.pickupLocation}
-            placeholder="e.g. Jebel Ali Port Gate 7, Dubai"
+            placeholder={pickupPlaceholder}
             isRtl={isRtl}
             swapKey={swapCount}
             error={pickupError}
             isValid={pickupValid}
             onBlurField={onPickupBlur}
             onChangeText={(txt) => handlePickup(txt, null, null)}
+            onClearField={() => handlePickup('', null, null)}
             onSelectPreset={(hub) => {
               handlePickup(hub.label, hub.lat, hub.lng);
               onPickupBlur?.();
@@ -682,19 +863,22 @@ export function MapsRoutePicker({
           <AnimatedLocationInput
             label={deliveryLabel}
             value={value.deliveryLocation}
-            placeholder="e.g. Muscat Port, Oman or KIZAD, Abu Dhabi"
+            placeholder={deliveryPlaceholder}
             isRtl={isRtl}
             swapKey={swapCount}
             error={deliveryError}
             isValid={deliveryValid}
             onBlurField={onDeliveryBlur}
             onChangeText={(txt) => handleDelivery(txt, null, null)}
+            onClearField={() => handleDelivery('', null, null)}
             onSelectPreset={(hub) => {
               handleDelivery(hub.label, hub.lat, hub.lng);
               onDeliveryBlur?.();
             }}
           />
         </div>
+
+        {quickPicksRow}
 
         <AnimatePresence>
           <AnimatedRouteLine
@@ -716,7 +900,7 @@ export function MapsRoutePicker({
           <GooglePlacesLocationWrapper
             label={pickupLabel}
             value={value.pickupLocation}
-            placeholder="Search port, terminal, or warehouse..."
+            placeholder={pickupPlaceholder}
             isRtl={isRtl}
             swapKey={swapCount}
             error={pickupError}
@@ -730,7 +914,7 @@ export function MapsRoutePicker({
           <GooglePlacesLocationWrapper
             label={deliveryLabel}
             value={value.deliveryLocation}
-            placeholder="Search destination port or UAE hub..."
+            placeholder={deliveryPlaceholder}
             isRtl={isRtl}
             swapKey={swapCount}
             error={deliveryError}
@@ -739,6 +923,8 @@ export function MapsRoutePicker({
             onSelect={handleDelivery}
           />
         </div>
+
+        {quickPicksRow}
 
         <AnimatePresence>
           <AnimatedRouteLine

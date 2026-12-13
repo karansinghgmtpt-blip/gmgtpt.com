@@ -1005,6 +1005,9 @@ export async function sendBookingEmails(params: {
   jobNumber?: string | null;
   pickupLocation: string;
   deliveryLocation: string;
+  deliveryContactName?: string | null;
+  deliveryContactPhone?: string | null;
+  deliveryContactDesignation?: string | null;
   containerSize: string;
   loadingDate: string;
 }) {
@@ -1016,21 +1019,37 @@ export async function sendBookingEmails(params: {
   const safeDelivery = escapeHtml(params.deliveryLocation);
   const safeSize = escapeHtml(params.containerSize);
   const safeDate = escapeHtml(params.loadingDate);
+  const contactNamePart = params.deliveryContactName?.trim() || '';
+  const contactRolePart = params.deliveryContactDesignation?.trim() || '';
+  const contactPhonePart = params.deliveryContactPhone?.trim() || '';
+  const contactFormatted = [
+    contactNamePart && contactRolePart
+      ? `${contactNamePart} (${contactRolePart})`
+      : contactNamePart || contactRolePart,
+    contactPhonePart,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const safeContactFormatted = contactFormatted ? escapeHtml(contactFormatted) : '';
+  const contactText = contactFormatted ? ` | Delivery Contact: ${contactFormatted}` : '';
+  const contactHtml = safeContactFormatted
+    ? `<p><strong>Delivery Contact:</strong> ${safeContactFormatted}</p>`
+    : '';
   const jobText = params.jobNumber ? ` | Job No.: ${params.jobNumber}` : '';
   const jobHtml = params.jobNumber ? `<p><strong>Job / Order No.:</strong> ${safeJob}</p>` : '';
 
   await sendMail({
     to: params.adminEmail,
     subject: `New Truck Booking Request: ${params.bookingRef}${params.jobNumber ? ` (${params.jobNumber})` : ''}`,
-    text: `New booking request ${params.bookingRef}${jobText} from ${params.customerName} (${params.customerEmail}). Route: ${params.pickupLocation} -> ${params.deliveryLocation}. Container: ${params.containerSize}. Loading date: ${params.loadingDate}. Status: Pending Review.`,
-    html: `<div style="font-family:sans-serif;color:#10243A"><h2>New Booking Request (${safeRef})</h2>${jobHtml}<p><strong>Customer:</strong> ${safeName} (${safeEmail})</p><p><strong>Route:</strong> ${safePickup} &rarr; ${safeDelivery}</p><p><strong>Equipment:</strong> ${safeSize} | <strong>Loading Date:</strong> ${safeDate}</p><p><strong>Status:</strong> Pending Review (requires dispatcher confirmation)</p></div>`,
+    text: `New booking request ${params.bookingRef}${jobText} from ${params.customerName} (${params.customerEmail}). Route: ${params.pickupLocation} -> ${params.deliveryLocation}${contactText}. Container: ${params.containerSize}. Loading date: ${params.loadingDate}. Status: Pending Review.`,
+    html: `<div style="font-family:sans-serif;color:#10243A"><h2>New Booking Request (${safeRef})</h2>${jobHtml}<p><strong>Customer:</strong> ${safeName} (${safeEmail})</p><p><strong>Route:</strong> ${safePickup} &rarr; ${safeDelivery}</p>${contactHtml}<p><strong>Equipment:</strong> ${safeSize} | <strong>Loading Date:</strong> ${safeDate}</p><p><strong>Status:</strong> Pending Review (requires dispatcher confirmation)</p></div>`,
   });
 
   await sendMail({
     to: params.customerEmail,
     subject: `GMG TRANSPORT LLC – Booking Request Received (${params.bookingRef})`,
-    text: `Dear ${params.customerName},\n\nThank you for submitting your transport request (${params.bookingRef}${jobText}). Our UAE dispatch team will review truck availability and confirm your booking shortly.\n\nRoute: ${params.pickupLocation} -> ${params.deliveryLocation}\nLoading Date: ${params.loadingDate}\n\nNote: This request is pending review and is not a confirmed dispatch until approved by our operations desk.\n\nGMG TRANSPORT LLC`,
-    html: `<div style="font-family:sans-serif;color:#10243A"><h2>Booking Request Received</h2><p>Dear ${safeName},</p><p>Your booking reference is <strong>${safeRef}</strong>.</p>${jobHtml}<p><strong>Route:</strong> ${safePickup} &rarr; ${safeDelivery}<br/><strong>Container:</strong> ${safeSize}<br/><strong>Requested Loading Date:</strong> ${safeDate}</p><p>Status: <strong>Pending Review</strong>. Our dispatch team will review fleet availability and confirm shortly.</p></div>`,
+    text: `Dear ${params.customerName},\n\nThank you for submitting your transport request (${params.bookingRef}${jobText}). Our UAE dispatch team will review truck availability and confirm your booking shortly.\n\nRoute: ${params.pickupLocation} -> ${params.deliveryLocation}${contactFormatted ? `\nDelivery Contact: ${contactFormatted}` : ''}\nLoading Date: ${params.loadingDate}\n\nNote: This request is pending review and is not a confirmed dispatch until approved by our operations desk.\n\nGMG TRANSPORT LLC`,
+    html: `<div style="font-family:sans-serif;color:#10243A"><h2>Booking Request Received</h2><p>Dear ${safeName},</p><p>Your booking reference is <strong>${safeRef}</strong>.</p>${jobHtml}<p><strong>Route:</strong> ${safePickup} &rarr; ${safeDelivery}${safeContactFormatted ? `<br/><strong>Delivery Contact:</strong> ${safeContactFormatted}` : ''}<br/><strong>Container:</strong> ${safeSize}<br/><strong>Requested Loading Date:</strong> ${safeDate}</p><p>Status: <strong>Pending Review</strong>. Our dispatch team will review fleet availability and confirm shortly.</p></div>`,
   });
 }
 

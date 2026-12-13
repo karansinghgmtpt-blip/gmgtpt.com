@@ -38,6 +38,7 @@ import {
   payments,
   publicDrivers,
   quotations,
+  savedLocations,
   settings,
   siteContent,
   tripDocuments,
@@ -185,10 +186,17 @@ CREATE TABLE IF NOT EXISTS bookings (
 
 ALTER TABLE bookings ADD COLUMN IF NOT EXISTS loading_time TEXT;
 ALTER TABLE bookings ADD COLUMN IF NOT EXISTS job_number TEXT;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS pickup_location_name TEXT;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS delivery_location_name TEXT;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS delivery_contact_name TEXT;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS delivery_contact_phone TEXT;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS delivery_contact_designation TEXT;
 ALTER TABLE bookings ADD COLUMN IF NOT EXISTS provider_name TEXT;
 ALTER TABLE bookings ADD COLUMN IF NOT EXISTS accepted_at TIMESTAMP;
 ALTER TABLE bookings ADD COLUMN IF NOT EXISTS accepted_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL;
 ALTER TABLE bookings ADD COLUMN IF NOT EXISTS rejection_reason TEXT;
+UPDATE bookings SET pickup_location_name = pickup_location WHERE pickup_location_name IS NULL;
+UPDATE bookings SET delivery_location_name = delivery_location WHERE delivery_location_name IS NULL;
 
 CREATE TABLE IF NOT EXISTS trips (
   id SERIAL PRIMARY KEY,
@@ -227,6 +235,8 @@ CREATE TABLE IF NOT EXISTS trips (
   updated_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
 
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS pickup_location_name TEXT;
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS delivery_location_name TEXT;
 ALTER TABLE trips ADD COLUMN IF NOT EXISTS scheduled_time TEXT;
 ALTER TABLE trips ADD COLUMN IF NOT EXISTS pickup_contact TEXT;
 ALTER TABLE trips ADD COLUMN IF NOT EXISTS dropoff_contact TEXT;
@@ -240,6 +250,8 @@ ALTER TABLE trips ADD COLUMN IF NOT EXISTS dispatcher_phone TEXT;
 ALTER TABLE trips ADD COLUMN IF NOT EXISTS dispatch_log_summary TEXT;
 ALTER TABLE trips ADD COLUMN IF NOT EXISTS documents_sent_via TEXT;
 ALTER TABLE trips ADD COLUMN IF NOT EXISTS driver_confirmed_at TIMESTAMP;
+UPDATE trips SET pickup_location_name = pickup_location WHERE pickup_location_name IS NULL;
+UPDATE trips SET delivery_location_name = delivery_location WHERE delivery_location_name IS NULL;
 
 CREATE TABLE IF NOT EXISTS quotations (
   id SERIAL PRIMARY KEY,
@@ -264,6 +276,15 @@ CREATE TABLE IF NOT EXISTS quotations (
   created_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
 
+ALTER TABLE quotations ADD COLUMN IF NOT EXISTS pickup_location_name TEXT;
+ALTER TABLE quotations ADD COLUMN IF NOT EXISTS delivery_location_name TEXT;
+ALTER TABLE quotations ADD COLUMN IF NOT EXISTS pickup_lat DOUBLE PRECISION;
+ALTER TABLE quotations ADD COLUMN IF NOT EXISTS pickup_lng DOUBLE PRECISION;
+ALTER TABLE quotations ADD COLUMN IF NOT EXISTS delivery_lat DOUBLE PRECISION;
+ALTER TABLE quotations ADD COLUMN IF NOT EXISTS delivery_lng DOUBLE PRECISION;
+UPDATE quotations SET pickup_location_name = pickup_location WHERE pickup_location_name IS NULL;
+UPDATE quotations SET delivery_location_name = delivery_location WHERE delivery_location_name IS NULL;
+
 CREATE TABLE IF NOT EXISTS invoices (
   id SERIAL PRIMARY KEY,
   invoice_number TEXT NOT NULL UNIQUE,
@@ -283,6 +304,15 @@ CREATE TABLE IF NOT EXISTS invoices (
   status TEXT NOT NULL DEFAULT 'Unpaid',
   created_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS pickup_location_name TEXT;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS delivery_location_name TEXT;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS pickup_lat DOUBLE PRECISION;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS pickup_lng DOUBLE PRECISION;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS delivery_lat DOUBLE PRECISION;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS delivery_lng DOUBLE PRECISION;
+UPDATE invoices SET pickup_location_name = pickup_location WHERE pickup_location_name IS NULL;
+UPDATE invoices SET delivery_location_name = delivery_location WHERE delivery_location_name IS NULL;
 
 CREATE TABLE IF NOT EXISTS payments (
   id SERIAL PRIMARY KEY,
@@ -325,6 +355,14 @@ CREATE TABLE IF NOT EXISTS enquiries (
 
 ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS container_count INTEGER;
 ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS preferred_date TEXT;
+ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS pickup_location_name TEXT;
+ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS delivery_location_name TEXT;
+ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS pickup_lat DOUBLE PRECISION;
+ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS pickup_lng DOUBLE PRECISION;
+ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS delivery_lat DOUBLE PRECISION;
+ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS delivery_lng DOUBLE PRECISION;
+UPDATE enquiries SET pickup_location_name = pickup_location WHERE pickup_location_name IS NULL AND pickup_location IS NOT NULL;
+UPDATE enquiries SET delivery_location_name = delivery_location WHERE delivery_location_name IS NULL AND delivery_location IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS site_content (
   id SERIAL PRIMARY KEY,
@@ -511,6 +549,19 @@ CREATE TABLE IF NOT EXISTS trip_documents (
   sha256 TEXT NOT NULL,
   created_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS saved_locations (
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  normalized_name TEXT NOT NULL UNIQUE,
+  address TEXT,
+  lat DOUBLE PRECISION,
+  lng DOUBLE PRECISION,
+  category TEXT NOT NULL DEFAULT 'custom',
+  use_count INTEGER NOT NULL DEFAULT 1,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
 `;
 
 async function ensureSchemaBootstrap(): Promise<void> {
@@ -527,10 +578,16 @@ async function ensureSchemaBootstrap(): Promise<void> {
     dt: string | null;
     bd: string | null;
     td: string | null;
+    sl: string | null;
     col: number | null;
     jobCol: number | null;
+    bkLocCol: number | null;
+    bkDelContactCol: number | null;
     trpCol: number | null;
+    qtLocCol: number | null;
+    invLocCol: number | null;
     enqCol: number | null;
+    enqLocCol: number | null;
     pubDrvCol: number | null;
   }>(
     `SELECT
@@ -541,10 +598,16 @@ async function ensureSchemaBootstrap(): Promise<void> {
        to_regclass('public.device_tokens') AS dt,
        to_regclass('public.booking_documents') AS bd,
        to_regclass('public.trip_documents') AS td,
+       to_regclass('public.saved_locations') AS sl,
        (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'bookings' AND column_name = 'loading_time' LIMIT 1) AS col,
        (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'bookings' AND column_name = 'job_number' LIMIT 1) AS "jobCol",
+       (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'bookings' AND column_name = 'pickup_location_name' LIMIT 1) AS "bkLocCol",
+       (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'bookings' AND column_name = 'delivery_contact_name' LIMIT 1) AS "bkDelContactCol",
        (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'trips' AND column_name = 'dispatch_log_summary' LIMIT 1) AS "trpCol",
+       (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'quotations' AND column_name = 'pickup_location_name' LIMIT 1) AS "qtLocCol",
+       (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'invoices' AND column_name = 'pickup_location_name' LIMIT 1) AS "invLocCol",
        (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'enquiries' AND column_name = 'preferred_date' LIMIT 1) AS "enqCol",
+       (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'enquiries' AND column_name = 'pickup_location_name' LIMIT 1) AS "enqLocCol",
        (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'public_drivers' AND column_name = 'license_number' LIMIT 1) AS "pubDrvCol"`
   );
   const row = check.rows[0];
@@ -556,10 +619,16 @@ async function ensureSchemaBootstrap(): Promise<void> {
     row?.dt &&
     row?.bd &&
     row?.td &&
+    row?.sl &&
     row?.col === 1 &&
     row?.jobCol === 1 &&
+    row?.bkLocCol === 1 &&
+    row?.bkDelContactCol === 1 &&
     row?.trpCol === 1 &&
+    row?.qtLocCol === 1 &&
+    row?.invLocCol === 1 &&
     row?.enqCol === 1 &&
+    row?.enqLocCol === 1 &&
     row?.pubDrvCol === 1
   ) {
     schemaBootstrapDone = true;
@@ -569,6 +638,28 @@ async function ensureSchemaBootstrap(): Promise<void> {
   await pool.query(SCHEMA_BOOTSTRAP_SQL);
   schemaBootstrapDone = true;
 }
+
+export const DEFAULT_QUICK_PICK_LOCATIONS: Array<{
+  name: string;
+  address: string;
+  lat: number;
+  lng: number;
+}> = [
+  { name: 'Jebel Ali Port (Gate 7 / Terminal 2), Dubai', address: 'Jebel Ali Port, Dubai, UAE', lat: 25.0044, lng: 55.0605 },
+  { name: 'Dubai Industrial City, Dubai', address: 'Dubai Industrial City, Dubai, UAE', lat: 24.8533, lng: 55.0706 },
+  { name: 'Al Quoz Industrial Area, Dubai', address: 'Al Quoz Industrial Area, Dubai, UAE', lat: 25.1342, lng: 55.2314 },
+  { name: 'KIZAD (Khalifa Industrial Zone), Abu Dhabi', address: 'Khalifa Industrial Zone (KIZAD), Abu Dhabi, UAE', lat: 24.7694, lng: 54.6852 },
+  { name: 'Mussafah Industrial Area, Abu Dhabi', address: 'Mussafah Industrial Area, Abu Dhabi, UAE', lat: 24.3552, lng: 54.5028 },
+  { name: 'Sharjah Industrial Area 6, Sharjah', address: 'Sharjah Industrial Area 6, Sharjah, UAE', lat: 25.3025, lng: 55.4192 },
+  { name: 'Ajman Industrial Area, Ajman', address: 'Ajman Industrial Area, Ajman, UAE', lat: 25.3888, lng: 55.4796 },
+  { name: 'Al Hamra Industrial Zone, Ras Al Khaimah', address: 'Al Hamra Industrial Zone, Ras Al Khaimah, UAE', lat: 25.6915, lng: 55.7889 },
+  { name: 'Port of Fujairah, Fujairah', address: 'Port of Fujairah, Fujairah, UAE', lat: 25.1636, lng: 56.3578 },
+  { name: 'Umm Al Quwain Industrial Area, UAQ', address: 'Umm Al Quwain Industrial Area, UAQ, UAE', lat: 25.5245, lng: 55.5736 },
+  { name: 'Muscat Port (Port Sultan Qaboos Yard), Oman', address: 'Port Sultan Qaboos, Muscat, Oman', lat: 23.6267, lng: 58.5698 },
+  { name: 'Salalah Port (Port Yard), Oman', address: 'Port of Salalah, Dhofar, Oman', lat: 16.9531, lng: 54.0067 },
+  { name: 'Sohar Port (Port Yard), Oman', address: 'Sohar Port and Freezone, Oman', lat: 24.5131, lng: 56.6094 },
+  { name: 'Duqm Port (Port Yard), Oman', address: 'Port of Duqm, Al Wusta, Oman', lat: 19.6712, lng: 57.7058 },
+];
 
 export async function ensureInitialSeed(): Promise<void> {
   if (!hasDatabaseConfig()) {
@@ -1109,6 +1200,22 @@ export async function ensureInitialSeed(): Promise<void> {
             .insert(companyLicenses)
             .values(item)
             .onConflictDoNothing({ target: companyLicenses.code });
+        }
+
+        for (const loc of DEFAULT_QUICK_PICK_LOCATIONS) {
+          const normalizedName = loc.name.trim().replace(/\s+/g, ' ').toLowerCase();
+          await db
+            .insert(savedLocations)
+            .values({
+              name: loc.name,
+              normalizedName,
+              address: loc.address,
+              lat: loc.lat,
+              lng: loc.lng,
+              category: 'preset',
+              useCount: 1,
+            })
+            .onConflictDoNothing({ target: savedLocations.normalizedName });
         }
 
         // Seed default owner/admin accounts if ADMIN_PASSWORD or ADMIN_PASSCODE is provided in env
@@ -1882,12 +1989,36 @@ export async function getAdminOverviewStats() {
 }
 
 export async function attachDocumentsToBookings<
-  T extends { id: number; documentName?: string | null; documentPath?: string | null; createdAt?: Date | string }
->(rows: T[]) {
-  if (rows.length === 0) {
-    return rows.map((r) => ({ ...r, documents: [] as Array<typeof bookingDocuments.$inferSelect> }));
+  T extends {
+    id: number;
+    documentName?: string | null;
+    documentPath?: string | null;
+    createdAt?: Date | string;
+    pickupLocation?: string;
+    pickupLocationName?: string | null;
+    deliveryLocation?: string;
+    deliveryLocationName?: string | null;
   }
-  const ids = rows.map((r) => r.id);
+>(rows: T[]) {
+  const withLocationCoalesced = rows.map((b) => {
+    const resolvedPickup = b.pickupLocationName?.trim() || b.pickupLocation || '';
+    const resolvedDelivery = b.deliveryLocationName?.trim() || b.deliveryLocation || '';
+    return {
+      ...b,
+      pickupLocation: resolvedPickup,
+      pickupLocationName: resolvedPickup || null,
+      deliveryLocation: resolvedDelivery,
+      deliveryLocationName: resolvedDelivery || null,
+    };
+  });
+
+  if (withLocationCoalesced.length === 0) {
+    return withLocationCoalesced.map((r) => ({
+      ...r,
+      documents: [] as Array<typeof bookingDocuments.$inferSelect>,
+    }));
+  }
+  const ids = withLocationCoalesced.map((r) => r.id);
   const docRows = await db
     .select()
     .from(bookingDocuments)
@@ -1901,7 +2032,7 @@ export async function attachDocumentsToBookings<
     byBooking.set(doc.bookingId, arr);
   }
 
-  return rows.map((b) => {
+  return withLocationCoalesced.map((b) => {
     const docs = byBooking.get(b.id) || [];
     if (docs.length === 0 && b.documentPath) {
       return {
@@ -1924,11 +2055,34 @@ export async function attachDocumentsToBookings<
   });
 }
 
-export async function attachDocumentsToTrips<T extends { id: number }>(rows: T[]) {
-  if (rows.length === 0) {
-    return rows.map((r) => ({ ...r, documents: [] as Array<typeof tripDocuments.$inferSelect> }));
+export async function attachDocumentsToTrips<
+  T extends {
+    id: number;
+    pickupLocation?: string;
+    pickupLocationName?: string | null;
+    deliveryLocation?: string;
+    deliveryLocationName?: string | null;
   }
-  const ids = rows.map((r) => r.id);
+>(rows: T[]) {
+  const withLocationCoalesced = rows.map((t) => {
+    const resolvedPickup = t.pickupLocationName?.trim() || t.pickupLocation || '';
+    const resolvedDelivery = t.deliveryLocationName?.trim() || t.deliveryLocation || '';
+    return {
+      ...t,
+      pickupLocation: resolvedPickup,
+      pickupLocationName: resolvedPickup || null,
+      deliveryLocation: resolvedDelivery,
+      deliveryLocationName: resolvedDelivery || null,
+    };
+  });
+
+  if (withLocationCoalesced.length === 0) {
+    return withLocationCoalesced.map((r) => ({
+      ...r,
+      documents: [] as Array<typeof tripDocuments.$inferSelect>,
+    }));
+  }
+  const ids = withLocationCoalesced.map((r) => r.id);
   const docRows = await db
     .select()
     .from(tripDocuments)
@@ -1942,10 +2096,104 @@ export async function attachDocumentsToTrips<T extends { id: number }>(rows: T[]
     byTrip.set(doc.tripId, arr);
   }
 
-  return rows.map((t) => ({
+  return withLocationCoalesced.map((t) => ({
     ...t,
     documents: byTrip.get(t.id) || [],
   }));
+}
+
+export function normalizeSavedLocationKey(name: string): string {
+  return name.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+export async function saveOrBumpLocation(params: {
+  name: string;
+  address?: string | null;
+  lat?: number | null;
+  lng?: number | null;
+}) {
+  const cleanName = params.name.trim().replace(/\s+/g, ' ').slice(0, 250);
+  if (cleanName.length < 3) return null;
+  const normalizedName = normalizeSavedLocationKey(cleanName);
+  const cleanAddress = params.address ? params.address.trim().replace(/\s+/g, ' ').slice(0, 320) : null;
+  const validLat = typeof params.lat === 'number' && Number.isFinite(params.lat) ? params.lat : null;
+  const validLng = typeof params.lng === 'number' && Number.isFinite(params.lng) ? params.lng : null;
+
+  try {
+    await ensureSchemaBootstrap();
+    const existing = await db
+      .select()
+      .from(savedLocations)
+      .where(eq(savedLocations.normalizedName, normalizedName))
+      .limit(1);
+
+    if (existing[0]) {
+      const [updated] = await db
+        .update(savedLocations)
+        .set({
+          useCount: existing[0].useCount + 1,
+          address: existing[0].address || cleanAddress || cleanName,
+          lat: existing[0].lat ?? validLat,
+          lng: existing[0].lng ?? validLng,
+          updatedAt: new Date(),
+        })
+        .where(eq(savedLocations.id, existing[0].id))
+        .returning();
+      return updated;
+    }
+
+    const [inserted] = await db
+      .insert(savedLocations)
+      .values({
+        name: cleanName,
+        normalizedName,
+        address: cleanAddress || cleanName,
+        lat: validLat,
+        lng: validLng,
+        category: 'custom',
+        useCount: 1,
+      })
+      .returning();
+    return inserted;
+  } catch (err) {
+    console.warn('saveOrBumpLocation warning:', (err as Error)?.message || err);
+    return null;
+  }
+}
+
+export async function searchSavedLocations(query: string, limit = 25) {
+  try {
+    await ensureInitialSeed();
+    const q = query.trim().replace(/\s+/g, ' ').toLowerCase();
+    const allRows = await db
+      .select()
+      .from(savedLocations)
+      .orderBy(desc(savedLocations.useCount), desc(savedLocations.updatedAt), asc(savedLocations.id))
+      .limit(120);
+
+    const filtered = q
+      ? allRows.filter(
+          (row) =>
+            row.name.toLowerCase().includes(q) ||
+            (row.address ? row.address.toLowerCase().includes(q) : false)
+        )
+      : allRows;
+    return filtered.slice(0, Math.min(Math.max(limit, 1), 50));
+  } catch (err) {
+    console.warn('searchSavedLocations fallback:', (err as Error)?.message || err);
+    return DEFAULT_QUICK_PICK_LOCATIONS.map((loc, idx) => ({
+      id: -(idx + 1),
+      name: loc.name,
+      normalizedName: normalizeSavedLocationKey(loc.name),
+      address: loc.address,
+      lat: loc.lat,
+      lng: loc.lng,
+      category: 'preset',
+      useCount: 1,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    }));
+  }
 }
 
 export {
@@ -1965,6 +2213,7 @@ export {
   payments,
   expenses,
   enquiries,
+  savedLocations,
   siteContent,
   settings,
   auditLogs,

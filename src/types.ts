@@ -73,11 +73,16 @@ export interface BookingRecord {
   email: string;
   phone: string;
   pickupLocation: string;
+  pickupLocationName?: string | null;
   pickupLat: number | null;
   pickupLng: number | null;
   deliveryLocation: string;
+  deliveryLocationName?: string | null;
   deliveryLat: number | null;
   deliveryLng: number | null;
+  deliveryContactName?: string | null;
+  deliveryContactPhone?: string | null;
+  deliveryContactDesignation?: string | null;
   estimatedDistanceKm: number | null;
   estimatedDurationMin: number | null;
   containerSize: string;
@@ -142,9 +147,11 @@ export interface TripRecord {
   fleetId: number | null;
   customerName: string;
   pickupLocation: string;
+  pickupLocationName?: string | null;
   pickupLat: number | null;
   pickupLng: number | null;
   deliveryLocation: string;
+  deliveryLocationName?: string | null;
   deliveryLat: number | null;
   deliveryLng: number | null;
   containerSize: string;
@@ -180,7 +187,13 @@ export interface QuotationRecord {
   customerEmail: string;
   customerPhone: string | null;
   pickupLocation: string;
+  pickupLocationName?: string | null;
+  pickupLat?: number | null;
+  pickupLng?: number | null;
   deliveryLocation: string;
+  deliveryLocationName?: string | null;
+  deliveryLat?: number | null;
+  deliveryLng?: number | null;
   serviceDescription: string;
   baseChargeAed: number;
   additionalChargesAed: number;
@@ -203,7 +216,13 @@ export interface InvoiceRecord {
   companyName: string;
   customerEmail: string;
   pickupLocation: string;
+  pickupLocationName?: string | null;
+  pickupLat?: number | null;
+  pickupLng?: number | null;
   deliveryLocation: string;
+  deliveryLocationName?: string | null;
+  deliveryLat?: number | null;
+  deliveryLng?: number | null;
   serviceDescription: string;
   subtotalAed: number;
   vatAmountAed: number;
@@ -244,7 +263,13 @@ export interface EnquiryRecord {
   phone: string;
   serviceType: string | null;
   pickupLocation: string | null;
+  pickupLocationName?: string | null;
+  pickupLat?: number | null;
+  pickupLng?: number | null;
   deliveryLocation: string | null;
+  deliveryLocationName?: string | null;
+  deliveryLat?: number | null;
+  deliveryLng?: number | null;
   containerSize: string | null;
   containerCount?: number | null;
   preferredDate?: string | null;
@@ -357,4 +382,13 @@ export interface CompanyLicenseRecord {
   sortOrder: number;
 }
 
+export interface SavedLocationRecord {
+  id: number;
+  name: string;
+  address: string | null;
+  lat: number | null;
+  lng: number | null;
+  category: 'preset' | 'custom' | string;
+  useCount: number;
+}
 

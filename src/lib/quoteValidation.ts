@@ -283,12 +283,150 @@ function normalizeAddressForCompare(value: string): string {
   return value.trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
+export function displayLocationName(
+  primary?: string | null,
+  fallback?: string | null
+): string {
+  const first = typeof primary === 'string' ? primary.trim().replace(/\s+/g, ' ') : '';
+  if (first) return first;
+  const second = typeof fallback === 'string' ? fallback.trim().replace(/\s+/g, ' ') : '';
+  return second;
+}
+
+export function validateDeliveryContactName(raw: string): {
+  valid: boolean;
+  error: string | null;
+  normalized: string;
+} {
+  const normalized = raw.trim().replace(/\s+/g, ' ');
+  if (!normalized) {
+    return {
+      valid: false,
+      error: 'Delivery contact person name is required.',
+      normalized: '',
+    };
+  }
+  if (/[<>]/.test(normalized)) {
+    return {
+      valid: false,
+      error: 'Contact person name cannot contain < or > characters.',
+      normalized,
+    };
+  }
+  if (normalized.length < 2) {
+    return {
+      valid: false,
+      error: 'Contact person name must be at least 2 characters.',
+      normalized,
+    };
+  }
+  if (normalized.length > 120) {
+    return {
+      valid: false,
+      error: 'Contact person name must be 120 characters or fewer.',
+      normalized,
+    };
+  }
+  if (!/\p{L}/u.test(normalized)) {
+    return {
+      valid: false,
+      error: 'Contact person name must include letters.',
+      normalized,
+    };
+  }
+  return { valid: true, error: null, normalized };
+}
+
+export function validateDeliveryContactPhone(raw: string): {
+  valid: boolean;
+  error: string | null;
+  normalized: string;
+  digits: string;
+} {
+  const trimmed = raw.trim();
+  const compact = trimmed.replace(/\s+/g, '');
+
+  if (!compact || compact === '+' || compact === '+971' || compact === '971') {
+    return {
+      valid: false,
+      error: 'Delivery contact number is required (7 to 15 digits).',
+      normalized: trimmed,
+      digits: compact.replace(/\D/g, ''),
+    };
+  }
+
+  if (!/^\+?\d+$/.test(compact)) {
+    return {
+      valid: false,
+      error: 'Enter digits only (optional leading + country code), 7 to 15 digits.',
+      normalized: compact,
+      digits: compact.replace(/\D/g, ''),
+    };
+  }
+
+  const digits = compact.startsWith('+') ? compact.slice(1) : compact;
+  if (digits.length < 7 || digits.length > 15) {
+    return {
+      valid: false,
+      error: 'Contact number must contain between 7 and 15 digits.',
+      normalized: compact,
+      digits,
+    };
+  }
+
+  return {
+    valid: true,
+    error: null,
+    normalized: compact,
+    digits,
+  };
+}
+
+export function validateDeliveryContactDesignation(raw?: string | null): {
+  valid: boolean;
+  error: string | null;
+  normalized: string;
+} {
+  const normalized = (raw || '').trim().replace(/\s+/g, ' ');
+  if (!normalized) {
+    return { valid: true, error: null, normalized: '' };
+  }
+  if (/[<>]/.test(normalized)) {
+    return {
+      valid: false,
+      error: 'Designation cannot contain < or > characters.',
+      normalized,
+    };
+  }
+  if (normalized.length > 120) {
+    return {
+      valid: false,
+      error: 'Designation must be 120 characters or fewer.',
+      normalized,
+    };
+  }
+  return { valid: true, error: null, normalized };
+}
+
+export function formatDeliveryContactSummary(
+  name?: string | null,
+  phone?: string | null,
+  designation?: string | null
+): string {
+  const cleanName = name?.trim();
+  const cleanPhone = phone?.trim();
+  const cleanRole = designation?.trim();
+  if (!cleanName && !cleanPhone) return '';
+  const namePart = cleanName && cleanRole ? `${cleanName} (${cleanRole})` : cleanName || cleanRole || '';
+  return [namePart, cleanPhone].filter(Boolean).join(' · ');
+}
+
 export function validateAddressField(
   raw: string,
   role: 'pickup' | 'delivery',
   otherAddress?: string
 ): AddressValidationResult {
-  const label = role === 'pickup' ? 'Pickup address' : 'Delivery address';
+  const label = role === 'pickup' ? 'Pickup location' : 'Delivery location';
   const normalized = raw.trim().replace(/\s+/g, ' ');
 
   if (!normalized) {
@@ -315,18 +453,18 @@ export function validateAddressField(
     };
   }
 
-  if (normalized.length < 6) {
+  if (normalized.length < 3) {
     return {
       valid: false,
-      error: `Enter a complete ${role} address (min 6 characters, e.g., Port / Industrial Area, Emirate).`,
+      error: `${label} must be at least 3 characters.`,
       normalized,
     };
   }
 
-  if (!/\p{L}/u.test(normalized)) {
+  if (!/[\p{L}\p{N}]/u.test(normalized)) {
     return {
       valid: false,
-      error: `${label} must include letters naming a port, area, street, or city.`,
+      error: `${label} must contain letters or numbers.`,
       normalized,
     };
   }
@@ -339,27 +477,12 @@ export function validateAddressField(
     };
   }
 
-  const lower = normalized.toLowerCase();
-  const hasKnownHub = KNOWN_HUB_KEYWORDS.some((kw) => lower.includes(kw));
-  const tokens = normalized.split(/[\s,]+/).filter((t) => /\p{L}{2,}/u.test(t));
-
-  if (!hasKnownHub && tokens.length < 2) {
-    return {
-      valid: false,
-      error:
-        role === 'pickup'
-          ? 'Include area/port and Emirate or city (e.g., "Jebel Ali Port Gate 7, Dubai").'
-          : 'Include area/warehouse and Emirate or city (e.g., "KIZAD Zone A, Abu Dhabi").',
-      normalized,
-    };
-  }
-
   if (otherAddress) {
     const otherNorm = normalizeAddressForCompare(otherAddress);
     if (otherNorm && otherNorm === normalizeAddressForCompare(normalized)) {
       return {
         valid: false,
-        error: 'Pickup and delivery addresses cannot be identical.',
+        error: 'Pickup location and delivery location must not be the same.',
         normalized,
       };
     }

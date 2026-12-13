@@ -15,6 +15,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { resolveApiUrl, safeParseJson } from '../lib/http';
 import { downloadInvoicePdf, downloadQuotationPdf } from '../lib/pdf';
+import { displayLocationName, formatDeliveryContactSummary } from '../lib/quoteValidation';
 import {
   isPushNotificationSupported,
   registerCustomerPushToken,
@@ -514,7 +515,8 @@ export function CustomerDashboard({ onNavigate }: { onNavigate: (path: string) =
                               </button>
                             </td>
                             <td className="py-3 px-4 text-slate-700">
-                              {b.pickupLocation} → {b.deliveryLocation}
+                              {displayLocationName(b.pickupLocationName, b.pickupLocation)} →{' '}
+                              {displayLocationName(b.deliveryLocationName, b.deliveryLocation)}
                             </td>
                             <td className="py-3 px-4 text-slate-600">
                               {b.containerSize} · {b.truckType}
@@ -679,7 +681,8 @@ export function CustomerDashboard({ onNavigate }: { onNavigate: (path: string) =
                           {t.tripRef} · {t.status}
                         </p>
                         <p className="text-slate-700">
-                          {t.pickupLocation} → {t.deliveryLocation}
+                          {displayLocationName(t.pickupLocationName, t.pickupLocation)} →{' '}
+                          {displayLocationName(t.deliveryLocationName, t.deliveryLocation)}
                         </p>
                         <p className="text-slate-500">
                           Container: {t.containerSize}{' '}
@@ -720,7 +723,8 @@ export function CustomerDashboard({ onNavigate }: { onNavigate: (path: string) =
                         </p>
                         <p className="text-slate-700">{q.serviceDescription}</p>
                         <p className="text-slate-500">
-                          {q.pickupLocation} → {q.deliveryLocation}
+                          {displayLocationName(q.pickupLocationName, q.pickupLocation)} →{' '}
+                          {displayLocationName(q.deliveryLocationName, q.deliveryLocation)}
                         </p>
                         <p className="font-mono font-semibold text-[#10243A] tabular-nums">
                           Total: AED {q.totalAmountAed.toFixed(2)} (incl. VAT AED{' '}
@@ -1020,14 +1024,36 @@ export function CustomerDashboard({ onNavigate }: { onNavigate: (path: string) =
                   <MapPin className="w-3.5 h-3.5 text-[#D6A83E] mt-0.5 shrink-0" />
                   <div>
                     <p className="text-slate-500">Pickup Location</p>
-                    <p className="font-semibold text-[#10243A]">{selectedBooking.pickupLocation}</p>
+                    <p className="font-semibold text-[#10243A]">
+                      {displayLocationName(
+                        selectedBooking.pickupLocationName,
+                        selectedBooking.pickupLocation
+                      )}
+                    </p>
                   </div>
                 </div>
                 <div className="flex items-start gap-2">
                   <MapPin className="w-3.5 h-3.5 text-emerald-700 mt-0.5 shrink-0" />
                   <div>
                     <p className="text-slate-500">Delivery Location</p>
-                    <p className="font-semibold text-[#10243A]">{selectedBooking.deliveryLocation}</p>
+                    <p className="font-semibold text-[#10243A]">
+                      {displayLocationName(
+                        selectedBooking.deliveryLocationName,
+                        selectedBooking.deliveryLocation
+                      )}
+                    </p>
+                    {(selectedBooking.deliveryContactName || selectedBooking.deliveryContactPhone) && (
+                      <p className="text-[11px] text-slate-600 mt-1">
+                        Contact:{' '}
+                        <span className="font-medium text-[#10243A]">
+                          {formatDeliveryContactSummary(
+                            selectedBooking.deliveryContactName,
+                            selectedBooking.deliveryContactPhone,
+                            selectedBooking.deliveryContactDesignation
+                          )}
+                        </span>
+                      </p>
+                    )}
                   </div>
                 </div>
               </div>

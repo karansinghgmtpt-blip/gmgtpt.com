@@ -73,42 +73,6 @@ export const UAE_TRUCK_OPTIONS: TruckOptionSpec[] = [
     loadRatio: 1.0,
     dimensions: '13.6m × 2.5m',
   },
-  {
-    id: 'empty-chassis',
-    truckType: 'Empty Container Chassis',
-    containerSize: '40ft',
-    titleEn: 'Empty Container Chassis',
-    titleAr: 'شاسيه حاويات فارغة',
-    subtitleEn: 'Yard & Terminal Shifting',
-    subtitleAr: 'نقل بين الساحات والموانئ',
-    capacityTons: 12,
-    loadRatio: 0.42,
-    dimensions: '12.2m Extendable',
-  },
-  {
-    id: '7-ton-reefer',
-    truckType: '7-Ton Refrigerated / Box',
-    containerSize: 'N/A (Flatbed)',
-    titleEn: '7-Ton Reefer / Box',
-    titleAr: 'شاحنة مبردة 7 طن',
-    subtitleEn: 'Chilled & Food Distribution',
-    subtitleAr: 'توزيع أغذية وتبريد',
-    capacityTons: 7,
-    loadRatio: 0.34,
-    dimensions: '5.8m × 2.2m',
-  },
-  {
-    id: '3-ton-pickup',
-    truckType: '3-Ton Pickup Truck',
-    containerSize: 'N/A (Flatbed)',
-    titleEn: '3-Ton Pickup Truck',
-    titleAr: 'بيك أب 3 طن',
-    subtitleEn: 'Express City & Villa Move',
-    subtitleAr: 'نقل سريع داخل المدن',
-    capacityTons: 3,
-    loadRatio: 0.22,
-    dimensions: '4.2m × 2.0m',
-  },
 ];
 
 export const CARGO_TYPES = [
@@ -796,6 +760,7 @@ export function BookingSuccessCard({
   jobNumber,
   pickupLocation,
   deliveryLocation,
+  deliveryContactSummary,
   loadingDate,
   timeSlot,
   truckType,
@@ -810,6 +775,7 @@ export function BookingSuccessCard({
   jobNumber?: string;
   pickupLocation: string;
   deliveryLocation: string;
+  deliveryContactSummary?: string;
   loadingDate: string;
   timeSlot: string;
   truckType: string;
@@ -841,6 +807,14 @@ export function BookingSuccessCard({
         ]
       : []),
     { label: isRtl ? 'المسار' : 'Route', value: `${pickupLocation} → ${deliveryLocation}` },
+    ...(deliveryContactSummary?.trim()
+      ? [
+          {
+            label: isRtl ? 'مسؤول الاستلام' : 'Delivery Contact',
+            value: deliveryContactSummary.trim(),
+          },
+        ]
+      : []),
     { label: isRtl ? 'تاريخ ووقت التحميل' : 'Schedule', value: `${loadingDate} · ${timeSlot}` },
     { label: isRtl ? 'نوع الشاحنة' : 'Fleet Unit', value: truckType },
     {

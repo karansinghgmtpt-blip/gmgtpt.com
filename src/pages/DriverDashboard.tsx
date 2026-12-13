@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { safeParseJson } from '../lib/http';
+import { displayLocationName } from '../lib/quoteValidation';
 import { SecurityCredentialsPanel } from '../components/SecurityCredentialsPanel';
 import { ForbiddenPage } from './ForbiddenPage';
 import type { DriverProfileRecord, TripRecord } from '../types';
@@ -389,7 +390,9 @@ export function DriverDashboard({ onNavigate }: { onNavigate: (path: string) => 
                             <MapPin className="w-3.5 h-3.5 text-[#D6A83E]" />
                             Pickup Location
                           </p>
-                          <p className="text-slate-700">{trip.pickupLocation}</p>
+                          <p className="text-slate-700">
+                            {displayLocationName(trip.pickupLocationName, trip.pickupLocation)}
+                          </p>
                           {trip.pickupContact && (
                             <p className="text-[11px] text-slate-500">
                               Contact: {trip.pickupContact}
@@ -401,7 +404,9 @@ export function DriverDashboard({ onNavigate }: { onNavigate: (path: string) => 
                             <MapPin className="w-3.5 h-3.5 text-emerald-700" />
                             Drop-off Location
                           </p>
-                          <p className="text-slate-700">{trip.deliveryLocation}</p>
+                          <p className="text-slate-700">
+                            {displayLocationName(trip.deliveryLocationName, trip.deliveryLocation)}
+                          </p>
                           {trip.dropoffContact && (
                             <p className="text-[11px] text-slate-500">
                               Contact: {trip.dropoffContact}

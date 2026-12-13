@@ -216,7 +216,13 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
           phone: phone.trim(),
           serviceType,
           pickupLocation: validation.pickupMeta.normalized,
+          pickupLocationName: validation.pickupMeta.normalized,
+          pickupLat: route.pickupLat,
+          pickupLng: route.pickupLng,
           deliveryLocation: validation.deliveryMeta.normalized,
+          deliveryLocationName: validation.deliveryMeta.normalized,
+          deliveryLat: route.deliveryLat,
+          deliveryLng: route.deliveryLng,
           containerSize: formattedContainerSpec,
           containerCount: validation.countMeta.count,
           preferredDate: validation.dateMeta.normalized,
@@ -722,6 +728,7 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
                   deliveryValid={validation.deliveryMeta.valid}
                   onPickupBlur={() => markTouched('pickupLocation')}
                   onDeliveryBlur={() => markTouched('deliveryLocation')}
+                  showQuickPicks={false}
                 />
 
                 <div className="rounded-lg border border-slate-200 bg-[#F2F5F8] p-3.5 space-y-2">

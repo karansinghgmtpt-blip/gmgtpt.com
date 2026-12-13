@@ -1,4 +1,5 @@
 import { jsPDF } from 'jspdf';
+import { displayLocationName } from './quoteValidation';
 import type { InvoiceRecord, QuotationRecord } from '../types';
 
 export function downloadQuotationPdf(q: QuotationRecord, trn = '104022334700003') {
@@ -51,8 +52,18 @@ export function downloadQuotationPdf(q: QuotationRecord, trn = '104022334700003'
   doc.setFont('helvetica', 'bold');
   doc.text('ROUTE CORRIDOR', 40, 234);
   doc.setFont('helvetica', 'normal');
-  doc.text(`Pickup: ${q.pickupLocation}`, 40, 252, { maxWidth: 515 });
-  doc.text(`Delivery: ${q.deliveryLocation}`, 40, 272, { maxWidth: 515 });
+  doc.text(
+    `Pickup: ${displayLocationName(q.pickupLocationName, q.pickupLocation)}`,
+    40,
+    252,
+    { maxWidth: 515 }
+  );
+  doc.text(
+    `Delivery: ${displayLocationName(q.deliveryLocationName, q.deliveryLocation)}`,
+    40,
+    272,
+    { maxWidth: 515 }
+  );
 
   doc.setFillColor('#F2F5F8');
   doc.rect(40, 300, 515, 28, 'F');
@@ -164,8 +175,18 @@ export function downloadInvoicePdf(inv: InvoiceRecord, trn = '104022334700003') 
   doc.setFont('helvetica', 'bold');
   doc.text('ROUTE', 40, 224);
   doc.setFont('helvetica', 'normal');
-  doc.text(`From: ${inv.pickupLocation}`, 40, 242, { maxWidth: 515 });
-  doc.text(`To: ${inv.deliveryLocation}`, 40, 260, { maxWidth: 515 });
+  doc.text(
+    `From: ${displayLocationName(inv.pickupLocationName, inv.pickupLocation)}`,
+    40,
+    242,
+    { maxWidth: 515 }
+  );
+  doc.text(
+    `To: ${displayLocationName(inv.deliveryLocationName, inv.deliveryLocation)}`,
+    40,
+    260,
+    { maxWidth: 515 }
+  );
 
   doc.setFillColor('#F2F5F8');
   doc.rect(40, 290, 515, 28, 'F');

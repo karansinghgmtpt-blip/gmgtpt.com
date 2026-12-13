@@ -1,12 +1,20 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { Globe, Truck } from 'lucide-react';
+import { Globe, Truck, UserCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useSite } from '../context/SiteContext';
 import { auth } from '../lib/firebase';
-import { resolveApiUrl } from '../lib/http';
+import { fetchJsonWithRetry, refreshProxySessionIfNeeded, resolveApiUrl } from '../lib/http';
 import { MapsRoutePicker, type RouteSelection } from '../components/MapsRoutePicker';
 import { TrackMyBooking } from '../components/TrackMyBooking';
+import {
+  displayLocationName,
+  formatDeliveryContactSummary,
+  validateAddressField,
+  validateDeliveryContactDesignation,
+  validateDeliveryContactName,
+  validateDeliveryContactPhone,
+} from '../lib/quoteValidation';
 import { TurnstileWidget, resetTurnstileWidgets } from '../components/TurnstileWidget';
 import {
   BookingDocumentsUploader,
@@ -46,6 +54,9 @@ interface BookingDraft {
   weightTons?: number;
   cargoType?: string;
   jobNumber?: string;
+  deliveryContactName?: string;
+  deliveryContactPhone?: string;
+  deliveryContactDesignation?: string;
   additionalInstructions?: string;
   route?: RouteSelection;
 }
@@ -92,8 +103,11 @@ export function BookTruckPage() {
   const [containerSize, setContainerSize] = useState(
     () => initialDraft?.containerSize || '40ft'
   );
-  const [truckType, setTruckType] = useState(
-    () => initialDraft?.truckType || '40ft Container Truck'
+  const [truckType, setTruckType] = useState(() =>
+    initialDraft?.truckType &&
+    UAE_TRUCK_OPTIONS.some((t) => t.truckType === initialDraft.truckType)
+      ? initialDraft.truckType
+      : '40ft Container Truck'
   );
   const [loadingDate, setLoadingDate] = useState(() => initialDraft?.loadingDate || '');
   const [timeSlot, setTimeSlot] = useState(() => initialDraft?.timeSlot || TIME_SLOTS[1]);
@@ -103,6 +117,15 @@ export function BookTruckPage() {
   );
   const [jobNumber, setJobNumber] = useState(
     () => initialDraft?.jobNumber || ''
+  );
+  const [deliveryContactName, setDeliveryContactName] = useState(
+    () => initialDraft?.deliveryContactName || ''
+  );
+  const [deliveryContactPhone, setDeliveryContactPhone] = useState(
+    () => initialDraft?.deliveryContactPhone || '+971'
+  );
+  const [deliveryContactDesignation, setDeliveryContactDesignation] = useState(
+    () => initialDraft?.deliveryContactDesignation || ''
   );
   const [additionalInstructions, setAdditionalInstructions] = useState(
     () => initialDraft?.additionalInstructions || ''
@@ -130,6 +153,11 @@ export function BookTruckPage() {
   const [confirmedRef, setConfirmedRef] = useState<string | null>(null);
   const [confirmedDocsCount, setConfirmedDocsCount] = useState(0);
   const [cfTurnstileToken, setCfTurnstileToken] = useState('');
+  const [pickupTouched, setPickupTouched] = useState(false);
+  const [deliveryTouched, setDeliveryTouched] = useState(false);
+  const [delContactNameTouched, setDelContactNameTouched] = useState(false);
+  const [delContactPhoneTouched, setDelContactPhoneTouched] = useState(false);
+  const [delContactDesignationTouched, setDelContactDesignationTouched] = useState(false);
 
   // Persist booking form draft so a proxy session refresh never loses user input
   useEffect(() => {
@@ -147,6 +175,9 @@ export function BookTruckPage() {
         weightTons,
         cargoType,
         jobNumber,
+        deliveryContactName,
+        deliveryContactPhone,
+        deliveryContactDesignation,
         additionalInstructions,
         route,
       };
@@ -161,6 +192,9 @@ export function BookTruckPage() {
     confirmedRef,
     containerSize,
     customerName,
+    deliveryContactDesignation,
+    deliveryContactName,
+    deliveryContactPhone,
     email,
     jobNumber,
     loadingDate,
@@ -175,6 +209,27 @@ export function BookTruckPage() {
     () =>
       UAE_TRUCK_OPTIONS.find((t) => t.truckType === truckType) || UAE_TRUCK_OPTIONS[1],
     [truckType]
+  );
+
+  const pickupValidation = useMemo(
+    () => validateAddressField(route.pickupLocation, 'pickup', route.deliveryLocation),
+    [route.pickupLocation, route.deliveryLocation]
+  );
+  const deliveryValidation = useMemo(
+    () => validateAddressField(route.deliveryLocation, 'delivery', route.pickupLocation),
+    [route.deliveryLocation, route.pickupLocation]
+  );
+  const delContactNameValidation = useMemo(
+    () => validateDeliveryContactName(deliveryContactName),
+    [deliveryContactName]
+  );
+  const delContactPhoneValidation = useMemo(
+    () => validateDeliveryContactPhone(deliveryContactPhone),
+    [deliveryContactPhone]
+  );
+  const delContactDesignationValidation = useMemo(
+    () => validateDeliveryContactDesignation(deliveryContactDesignation),
+    [deliveryContactDesignation]
   );
 
   const selectedCargoObj =
@@ -275,12 +330,46 @@ export function BookTruckPage() {
   const handleSubmitBooking = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (!route.pickupLocation || !route.deliveryLocation) {
+    setPickupTouched(true);
+    setDeliveryTouched(true);
+    setDelContactNameTouched(true);
+    setDelContactPhoneTouched(true);
+    setDelContactDesignationTouched(true);
+
+    if (!pickupValidation.valid) {
+      setError(
+        isRtl && !pickupValidation.normalized
+          ? 'يرجى إدخال موقع التحميل (3 أحرف على الأقل).'
+          : pickupValidation.error || 'Please enter a valid pickup location (at least 3 characters).'
+      );
+      return;
+    }
+    if (!deliveryValidation.valid) {
+      setError(
+        isRtl && !deliveryValidation.normalized
+          ? 'يرجى إدخال موقع التسليم (3 أحرف على الأقل).'
+          : deliveryValidation.error || 'Please enter a valid delivery location (at least 3 characters).'
+      );
+      return;
+    }
+    if (!delContactNameValidation.valid) {
+      setError(
+        isRtl && !delContactNameValidation.normalized
+          ? 'يرجى إدخال اسم مسؤول الاستلام في موقع التسليم (حرفان على الأقل).'
+          : delContactNameValidation.error || 'Please enter the delivery contact person name.'
+      );
+      return;
+    }
+    if (!delContactPhoneValidation.valid) {
       setError(
         isRtl
-          ? 'يرجى إدخال موقع التحميل وموقع التسليم.'
-          : 'Please enter both pickup and delivery locations.'
+          ? 'يرجى إدخال رقم هاتف صحيح لمسؤول التسليم (من 7 إلى 15 رقماً).'
+          : delContactPhoneValidation.error || 'Please enter a valid delivery contact number (7 to 15 digits).'
       );
+      return;
+    }
+    if (!delContactDesignationValidation.valid) {
+      setError(delContactDesignationValidation.error || 'Please check the delivery contact designation.');
       return;
     }
     if (!loadingDate) {
@@ -300,16 +389,23 @@ export function BookTruckPage() {
         : cargoSummary;
 
       const formData = new FormData();
-      formData.append('customerName', customerName);
-      formData.append('companyName', companyName);
-      formData.append('email', email);
-      formData.append('phone', phone);
-      formData.append('pickupLocation', route.pickupLocation);
+      formData.append('customerName', customerName.trim());
+      formData.append('companyName', companyName.trim());
+      formData.append('email', email.trim());
+      formData.append('phone', phone.trim());
+      formData.append('pickupLocation', pickupValidation.normalized);
+      formData.append('pickupLocationName', pickupValidation.normalized);
       if (route.pickupLat !== null) formData.append('pickupLat', String(route.pickupLat));
       if (route.pickupLng !== null) formData.append('pickupLng', String(route.pickupLng));
-      formData.append('deliveryLocation', route.deliveryLocation);
+      formData.append('deliveryLocation', deliveryValidation.normalized);
+      formData.append('deliveryLocationName', deliveryValidation.normalized);
       if (route.deliveryLat !== null) formData.append('deliveryLat', String(route.deliveryLat));
       if (route.deliveryLng !== null) formData.append('deliveryLng', String(route.deliveryLng));
+      formData.append('deliveryContactName', delContactNameValidation.normalized);
+      formData.append('deliveryContactPhone', delContactPhoneValidation.normalized);
+      if (delContactDesignationValidation.normalized) {
+        formData.append('deliveryContactDesignation', delContactDesignationValidation.normalized);
+      }
       if (route.estimatedDistanceKm !== null) {
         formData.append('estimatedDistanceKm', String(route.estimatedDistanceKm));
       }
@@ -356,7 +452,7 @@ export function BookTruckPage() {
   const headingTruckVariants = makeHeadingTruckVariants(reducedMotion, isRtl, isCompact);
 
   const whatsappConfirmUrl = getWhatsAppUrl(
-    `Hello GMG TRANSPORT LLC, confirming booking request ${confirmedRef || ''} (${route.pickupLocation} -> ${route.deliveryLocation}, ${truckType}, ${loadingDate} ${timeSlot}).`
+    `Hello GMG TRANSPORT LLC, confirming booking request ${confirmedRef || ''} (${displayLocationName(pickupValidation.normalized, route.pickupLocation)} -> ${displayLocationName(deliveryValidation.normalized, route.deliveryLocation)}, ${truckType}, ${loadingDate} ${timeSlot}).`
   );
 
   return (
@@ -431,8 +527,19 @@ export function BookTruckPage() {
                   key="booking-success"
                   bookingRef={confirmedRef}
                   jobNumber={jobNumber}
-                  pickupLocation={route.pickupLocation}
-                  deliveryLocation={route.deliveryLocation}
+                  pickupLocation={displayLocationName(
+                    pickupValidation.normalized,
+                    route.pickupLocation
+                  )}
+                  deliveryLocation={displayLocationName(
+                    deliveryValidation.normalized,
+                    route.deliveryLocation
+                  )}
+                  deliveryContactSummary={formatDeliveryContactSummary(
+                    delContactNameValidation.normalized,
+                    delContactPhoneValidation.normalized,
+                    delContactDesignationValidation.normalized
+                  )}
                   loadingDate={loadingDate}
                   timeSlot={timeSlot}
                   truckType={truckType}
@@ -445,9 +552,17 @@ export function BookTruckPage() {
                     setConfirmedRef(null);
                     setConfirmedDocsCount(0);
                     setJobNumber('');
+                    setDeliveryContactName('');
+                    setDeliveryContactPhone('+971');
+                    setDeliveryContactDesignation('');
                     setAdditionalInstructions('');
                     setDocuments([]);
                     setUploadProgress(null);
+                    setPickupTouched(false);
+                    setDeliveryTouched(false);
+                    setDelContactNameTouched(false);
+                    setDelContactPhoneTouched(false);
+                    setDelContactDesignationTouched(false);
                   }}
                 />
               ) : (
@@ -535,7 +650,188 @@ export function BookTruckPage() {
                   </div>
 
                   {/* 2. Animated Location Fields & Route Line */}
-                  <MapsRoutePicker value={route} onChange={setRoute} isRtl={isRtl} />
+                  <MapsRoutePicker
+                    value={route}
+                    onChange={(updater: React.SetStateAction<RouteSelection>) => {
+                      setRoute((prev) => {
+                        const next = typeof updater === 'function' ? updater(prev) : updater;
+                        if (next.pickupLocation !== prev.pickupLocation && next.pickupLocation.length > 0) {
+                          setPickupTouched(true);
+                        }
+                        if (next.deliveryLocation !== prev.deliveryLocation && next.deliveryLocation.length > 0) {
+                          setDeliveryTouched(true);
+                        }
+                        return next;
+                      });
+                    }}
+                    isRtl={isRtl}
+                    pickupError={pickupTouched ? pickupValidation.error : null}
+                    deliveryError={deliveryTouched ? deliveryValidation.error : null}
+                    pickupValid={pickupValidation.valid}
+                    deliveryValid={deliveryValidation.valid}
+                    onPickupBlur={() => setPickupTouched(true)}
+                    onDeliveryBlur={() => setDeliveryTouched(true)}
+                  />
+
+                  {/* Delivery Contact Person Details */}
+                  <div className="rounded-lg border border-slate-200 bg-[#F2F5F8] p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-semibold text-[#10243A] flex items-center gap-1.5">
+                        <UserCheck className="w-4 h-4 text-[#D6A83E]" />
+                        <span>
+                          {isRtl
+                            ? 'بيانات مسؤول الاستلام (موقع التسليم)'
+                            : 'Delivery Location Contact Person'}
+                        </span>
+                      </p>
+                      <span className="text-[11px] text-slate-500">
+                        {isRtl ? 'مطلوب للتنسيق عند البوابة' : 'Required for delivery coordination'}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                      <div>
+                        <label
+                          htmlFor="delivery-contact-name"
+                          className="block text-xs font-semibold text-[#10243A] mb-1.5"
+                        >
+                          {isRtl ? 'اسم مسؤول الاستلام *' : 'Contact Person Name *'}
+                        </label>
+                        <input
+                          id="delivery-contact-name"
+                          type="text"
+                          required
+                          minLength={2}
+                          maxLength={120}
+                          value={deliveryContactName}
+                          aria-invalid={
+                            delContactNameTouched && !delContactNameValidation.valid
+                              ? true
+                              : undefined
+                          }
+                          onChange={(e) => {
+                            setDeliveryContactName(e.target.value);
+                            setDelContactNameTouched(true);
+                          }}
+                          onBlur={() => {
+                            setDelContactNameTouched(true);
+                            if (deliveryContactName.trim()) {
+                              setDeliveryContactName((prev) => prev.trim().replace(/\s+/g, ' '));
+                            }
+                          }}
+                          placeholder={isRtl ? 'الاسم الكامل للمستلم' : 'Receiver full name'}
+                          className={`w-full min-h-[44px] px-3 py-2.5 text-sm bg-white border rounded-md focus:ring-2 focus:outline-none transition-shadow ${
+                            delContactNameTouched && delContactNameValidation.error
+                              ? 'border-rose-500 focus:ring-rose-200'
+                              : delContactNameValidation.valid
+                              ? 'border-emerald-500 focus:ring-[#D6A83E]'
+                              : 'border-slate-300 focus:ring-[#D6A83E] focus:border-[#D6A83E]'
+                          }`}
+                        />
+                        {delContactNameTouched && delContactNameValidation.error && (
+                          <p role="alert" className="mt-1 text-xs text-rose-600">
+                            {delContactNameValidation.error}
+                          </p>
+                        )}
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="delivery-contact-phone"
+                          className="block text-xs font-semibold text-[#10243A] mb-1.5"
+                        >
+                          {isRtl ? 'رقم هاتف الاستلام *' : 'Contact Number *'}
+                        </label>
+                        <input
+                          id="delivery-contact-phone"
+                          type="tel"
+                          inputMode="tel"
+                          required
+                          value={deliveryContactPhone}
+                          aria-invalid={
+                            delContactPhoneTouched && !delContactPhoneValidation.valid
+                              ? true
+                              : undefined
+                          }
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            const cleaned =
+                              (raw.trimStart().startsWith('+') ? '+' : '') +
+                              raw.replace(/[^\d]/g, '');
+                            setDeliveryContactPhone(cleaned);
+                            setDelContactPhoneTouched(true);
+                          }}
+                          onBlur={() => setDelContactPhoneTouched(true)}
+                          placeholder="+971501234567"
+                          className={`w-full min-h-[44px] px-3 py-2.5 text-sm font-mono bg-white border rounded-md focus:ring-2 focus:outline-none transition-shadow ${
+                            delContactPhoneTouched && delContactPhoneValidation.error
+                              ? 'border-rose-500 focus:ring-rose-200'
+                              : delContactPhoneValidation.valid
+                              ? 'border-emerald-500 focus:ring-[#D6A83E]'
+                              : 'border-slate-300 focus:ring-[#D6A83E] focus:border-[#D6A83E]'
+                          }`}
+                        />
+                        {delContactPhoneTouched && delContactPhoneValidation.error ? (
+                          <p role="alert" className="mt-1 text-xs text-rose-600">
+                            {delContactPhoneValidation.error}
+                          </p>
+                        ) : (
+                          <p className="mt-1 text-[11px] text-slate-500">
+                            {isRtl
+                              ? 'الإمارات (+971) أو دولي، من 7 إلى 15 رقماً'
+                              : 'UAE (+971) or international · 7–15 digits'}
+                          </p>
+                        )}
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="delivery-contact-designation"
+                          className="block text-xs font-semibold text-[#10243A] mb-1.5"
+                        >
+                          {isRtl ? 'المسمى الوظيفي (اختياري)' : 'Designation (Optional)'}
+                        </label>
+                        <input
+                          id="delivery-contact-designation"
+                          type="text"
+                          maxLength={120}
+                          value={deliveryContactDesignation}
+                          aria-invalid={
+                            delContactDesignationTouched && !delContactDesignationValidation.valid
+                              ? true
+                              : undefined
+                          }
+                          onChange={(e) => {
+                            setDeliveryContactDesignation(e.target.value);
+                            setDelContactDesignationTouched(true);
+                          }}
+                          onBlur={() => {
+                            setDelContactDesignationTouched(true);
+                            if (deliveryContactDesignation.trim()) {
+                              setDeliveryContactDesignation((prev) =>
+                                prev.trim().replace(/\s+/g, ' ')
+                              );
+                            }
+                          }}
+                          placeholder={
+                            isRtl
+                              ? 'مثال: مدير المستودع أو مشرف الموقع'
+                              : 'e.g. Warehouse Manager or Site Supervisor'
+                          }
+                          className={`w-full min-h-[44px] px-3 py-2.5 text-sm bg-white border rounded-md focus:ring-2 focus:outline-none transition-shadow ${
+                            delContactDesignationTouched && delContactDesignationValidation.error
+                              ? 'border-rose-500 focus:ring-rose-200'
+                              : 'border-slate-300 focus:ring-[#D6A83E] focus:border-[#D6A83E]'
+                          }`}
+                        />
+                        {delContactDesignationTouched && delContactDesignationValidation.error && (
+                          <p role="alert" className="mt-1 text-xs text-rose-600">
+                            {delContactDesignationValidation.error}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
 
                   {/* 4. Interactive Staggered Truck Selection Cards */}
                   <BookingTruckCards

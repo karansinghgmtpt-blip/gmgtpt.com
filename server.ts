@@ -55,6 +55,9 @@ import {
   payments,
   quotations,
   recordPersistentFailedAttempt,
+  saveOrBumpLocation,
+  savedLocations,
+  searchSavedLocations,
   settings,
   siteContent,
   syncAuthorizedAdminEmailsCache,
@@ -192,9 +195,13 @@ import {
   resolveSeoForPath,
 } from './src/lib/seoMeta.ts';
 import {
+  formatDeliveryContactSummary,
   validateAddressField,
   validateContainerCount,
   validateContainerDimensions,
+  validateDeliveryContactDesignation,
+  validateDeliveryContactName,
+  validateDeliveryContactPhone,
   validatePreferredDate,
 } from './src/lib/quoteValidation.ts';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
@@ -457,8 +464,8 @@ async function notifyBookingSubscribers(params: {
         bookingRef: booking.bookingRef,
         statusTitle: params.statusTitle,
         statusDetail: params.statusDetail,
-        pickupLocation: booking.pickupLocation,
-        deliveryLocation: booking.deliveryLocation,
+        pickupLocation: booking.pickupLocationName || booking.pickupLocation,
+        deliveryLocation: booking.deliveryLocationName || booking.deliveryLocation,
         tripRef: params.tripRef,
         containerNumber: params.containerNumber,
         trackingUrl,
@@ -758,7 +765,10 @@ async function startServer() {
         return res.status(403).json({ error: 'Forbidden: Cross-origin request denied.' });
       }
 
-      if (matchedCors) {
+      if (matchedCors || isSameOrigin) {
+        if (!matchedCors && isSameOrigin) {
+          res.setHeader('Access-Control-Allow-Origin', origin);
+        }
         res.setHeader('Vary', 'Origin');
         res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
         res.setHeader('Access-Control-Allow-Credentials', 'true');
@@ -850,6 +860,48 @@ async function startServer() {
     } catch (error: any) {
       console.warn('Serving fallback public site payload because DB is unavailable:', error?.message || error);
       return res.json(buildPayload(getDefaultPublicSiteData(), false));
+    }
+  });
+
+  // Saved & quick-pick locations autocomplete API
+  app.get('/api/locations', async (req, res) => {
+    try {
+      const q = cleanSingleLineString(req.query.q, 160);
+      const rawLimit = Number(req.query.limit ?? 25);
+      const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.round(rawLimit), 1), 50) : 25;
+      const rows = await searchSavedLocations(q, limit);
+      res.json({ locations: rows });
+    } catch (error) {
+      console.error('Search saved locations failed:', error);
+      res.status(500).json({ error: 'Unable to load locations.' });
+    }
+  });
+
+  app.post('/api/locations', publicWriteRateLimiter, async (req, res) => {
+    try {
+      const rawName = cleanSingleLineString(req.body?.name, 250);
+      const check = validateAddressField(rawName, 'pickup');
+      if (!check.valid) {
+        return res.status(400).json({ error: check.error || 'Location name must be at least 3 characters.' });
+      }
+      const address = cleanSingleLineString(req.body?.address, 320) || check.normalized;
+      const latNum = req.body?.lat !== undefined && req.body?.lat !== null && req.body?.lat !== '' ? Number(req.body.lat) : null;
+      const lngNum = req.body?.lng !== undefined && req.body?.lng !== null && req.body?.lng !== '' ? Number(req.body.lng) : null;
+
+      const saved = await saveOrBumpLocation({
+        name: check.normalized,
+        address,
+        lat: latNum !== null && Number.isFinite(latNum) ? latNum : null,
+        lng: lngNum !== null && Number.isFinite(lngNum) ? lngNum : null,
+      });
+
+      if (!saved) {
+        return res.status(500).json({ error: 'Unable to save location.' });
+      }
+      res.status(201).json({ location: saved });
+    } catch (error) {
+      console.error('Save location failed:', error);
+      res.status(500).json({ error: 'Unable to save location.' });
     }
   });
 
@@ -961,13 +1013,19 @@ async function startServer() {
         const companyName = cleanString(req.body.companyName, 160);
         const email = cleanString(req.body.email, 160).toLowerCase();
         const phone = cleanString(req.body.phone, 40);
-        const pickupLocation = cleanString(req.body.pickupLocation, 250);
-        const deliveryLocation = cleanString(req.body.deliveryLocation, 250);
+        const rawPickupLocation = cleanString(req.body.pickupLocationName || req.body.pickupLocation, 250);
+        const rawDeliveryLocation = cleanString(req.body.deliveryLocationName || req.body.deliveryLocation, 250);
         const containerSize = cleanString(req.body.containerSize, 40);
         const truckType = cleanString(req.body.truckType, 80);
         const loadingDate = cleanString(req.body.loadingDate, 40);
         const loadingTime = cleanString(req.body.loadingTime || req.body.timeSlot, 60);
         const jobNumber = cleanSingleLineString(req.body.jobNumber, 80);
+        const rawDeliveryContactName = cleanSingleLineString(req.body.deliveryContactName, 120);
+        const rawDeliveryContactPhone = cleanSingleLineString(req.body.deliveryContactPhone, 40);
+        const rawDeliveryContactDesignation = cleanSingleLineString(
+          req.body.deliveryContactDesignation,
+          120
+        );
         const additionalInstructions = cleanString(req.body.additionalInstructions, 1200);
 
         if (
@@ -975,8 +1033,8 @@ async function startServer() {
           !companyName ||
           !isValidEmail(email) ||
           !phone ||
-          !pickupLocation ||
-          !deliveryLocation ||
+          !rawPickupLocation ||
+          !rawDeliveryLocation ||
           !containerSize ||
           !truckType ||
           !loadingDate
@@ -986,6 +1044,41 @@ async function startServer() {
             error: 'Please complete all required booking fields with a valid email address.',
           });
         }
+
+        const pickupCheck = validateAddressField(rawPickupLocation, 'pickup', rawDeliveryLocation);
+        if (!pickupCheck.valid) {
+          cleanupUploadedFiles();
+          return res.status(400).json({ error: pickupCheck.error });
+        }
+        const deliveryCheck = validateAddressField(rawDeliveryLocation, 'delivery', pickupCheck.normalized);
+        if (!deliveryCheck.valid) {
+          cleanupUploadedFiles();
+          return res.status(400).json({ error: deliveryCheck.error });
+        }
+
+        const deliveryContactNameCheck = validateDeliveryContactName(rawDeliveryContactName);
+        if (!deliveryContactNameCheck.valid) {
+          cleanupUploadedFiles();
+          return res.status(400).json({ error: deliveryContactNameCheck.error });
+        }
+        const deliveryContactPhoneCheck = validateDeliveryContactPhone(rawDeliveryContactPhone);
+        if (!deliveryContactPhoneCheck.valid) {
+          cleanupUploadedFiles();
+          return res.status(400).json({ error: deliveryContactPhoneCheck.error });
+        }
+        const deliveryContactDesignationCheck = validateDeliveryContactDesignation(
+          rawDeliveryContactDesignation
+        );
+        if (!deliveryContactDesignationCheck.valid) {
+          cleanupUploadedFiles();
+          return res.status(400).json({ error: deliveryContactDesignationCheck.error });
+        }
+
+        const pickupLocation = pickupCheck.normalized;
+        const deliveryLocation = deliveryCheck.normalized;
+        const deliveryContactName = deliveryContactNameCheck.normalized;
+        const deliveryContactPhone = deliveryContactPhoneCheck.normalized;
+        const deliveryContactDesignation = deliveryContactDesignationCheck.normalized || null;
 
         const pickupLat = req.body.pickupLat ? Number(req.body.pickupLat) : null;
         const pickupLng = req.body.pickupLng ? Number(req.body.pickupLng) : null;
@@ -1015,11 +1108,16 @@ async function startServer() {
             email,
             phone,
             pickupLocation,
+            pickupLocationName: pickupLocation,
             pickupLat: Number.isFinite(pickupLat) ? pickupLat : null,
             pickupLng: Number.isFinite(pickupLng) ? pickupLng : null,
             deliveryLocation,
+            deliveryLocationName: deliveryLocation,
             deliveryLat: Number.isFinite(deliveryLat) ? deliveryLat : null,
             deliveryLng: Number.isFinite(deliveryLng) ? deliveryLng : null,
+            deliveryContactName,
+            deliveryContactPhone,
+            deliveryContactDesignation,
             estimatedDistanceKm: Number.isFinite(estimatedDistanceKm) ? estimatedDistanceKm : null,
             estimatedDurationMin: Number.isFinite(estimatedDurationMin) ? estimatedDurationMin : null,
             containerSize,
@@ -1033,6 +1131,19 @@ async function startServer() {
             status: 'pending',
           })
           .returning();
+
+        void Promise.all([
+          saveOrBumpLocation({
+            name: pickupLocation,
+            lat: Number.isFinite(pickupLat) ? pickupLat : null,
+            lng: Number.isFinite(pickupLng) ? pickupLng : null,
+          }),
+          saveOrBumpLocation({
+            name: deliveryLocation,
+            lat: Number.isFinite(deliveryLat) ? deliveryLat : null,
+            lng: Number.isFinite(deliveryLng) ? deliveryLng : null,
+          }),
+        ]);
 
         const insertedDocs =
           inspectedDocs.length > 0
@@ -1066,17 +1177,25 @@ async function startServer() {
           jobNumber: jobNumber || null,
           pickupLocation,
           deliveryLocation,
+          deliveryContactName,
+          deliveryContactPhone,
+          deliveryContactDesignation,
           containerSize,
           loadingDate,
         });
 
+        const deliverySummary = formatDeliveryContactSummary(
+          deliveryContactName,
+          deliveryContactPhone,
+          deliveryContactDesignation
+        );
         await logAudit({
           actorEmail: email,
           actorRole: req.user?.role || 'guest',
           action: 'CREATE_BOOKING_REQUEST',
           entityType: 'booking',
           entityId: bookingRef,
-          details: `${pickupLocation} -> ${deliveryLocation} (${containerSize})${insertedDocs.length ? ` [${insertedDocs.length} doc(s)]` : ''}`,
+          details: `${pickupLocation} -> ${deliveryLocation} (${containerSize})${deliverySummary ? ` [Delivery Contact: ${deliverySummary}]` : ''}${insertedDocs.length ? ` [${insertedDocs.length} doc(s)]` : ''}`,
           ipAddress: req.ip,
         });
 
@@ -1134,8 +1253,10 @@ async function startServer() {
         booking: {
           bookingRef: found.bookingRef,
           jobNumber: found.jobNumber,
-          pickupLocation: found.pickupLocation,
-          deliveryLocation: found.deliveryLocation,
+          pickupLocation: found.pickupLocationName || found.pickupLocation,
+          pickupLocationName: found.pickupLocationName || found.pickupLocation,
+          deliveryLocation: found.deliveryLocationName || found.deliveryLocation,
+          deliveryLocationName: found.deliveryLocationName || found.deliveryLocation,
           containerSize: found.containerSize,
           truckType: found.truckType,
           loadingDate: found.loadingDate,
@@ -1211,8 +1332,8 @@ async function startServer() {
           email,
           bookingRef: found.bookingRef,
           currentStatus: found.status,
-          pickupLocation: found.pickupLocation,
-          deliveryLocation: found.deliveryLocation,
+          pickupLocation: found.pickupLocationName || found.pickupLocation,
+          deliveryLocation: found.deliveryLocationName || found.deliveryLocation,
           trackingUrl,
           unsubscribeUrl: `${baseUrl}/api/bookings/track/unsubscribe?token=${encodeURIComponent(
             newToken
@@ -1259,8 +1380,8 @@ async function startServer() {
         email,
         bookingRef: found.bookingRef,
         currentStatus: found.status,
-        pickupLocation: found.pickupLocation,
-        deliveryLocation: found.deliveryLocation,
+        pickupLocation: found.pickupLocationName || found.pickupLocation,
+        deliveryLocation: found.deliveryLocationName || found.deliveryLocation,
         trackingUrl,
         unsubscribeUrl: `${baseUrl}/api/bookings/track/unsubscribe?token=${encodeURIComponent(
           unsubscribeToken
@@ -1356,8 +1477,16 @@ async function startServer() {
       const email = cleanString(req.body.email, 160).toLowerCase();
       const phone = cleanString(req.body.phone, 40);
       const serviceType = cleanString(req.body.serviceType, 120);
-      let pickupLocation = cleanString(req.body.pickupLocation, 250);
-      let deliveryLocation = cleanString(req.body.deliveryLocation, 250);
+      let pickupLocation = cleanString(req.body.pickupLocationName || req.body.pickupLocation, 250);
+      let deliveryLocation = cleanString(req.body.deliveryLocationName || req.body.deliveryLocation, 250);
+      const pickupLatRaw = req.body.pickupLat !== undefined && req.body.pickupLat !== null && req.body.pickupLat !== '' ? Number(req.body.pickupLat) : null;
+      const pickupLngRaw = req.body.pickupLng !== undefined && req.body.pickupLng !== null && req.body.pickupLng !== '' ? Number(req.body.pickupLng) : null;
+      const deliveryLatRaw = req.body.deliveryLat !== undefined && req.body.deliveryLat !== null && req.body.deliveryLat !== '' ? Number(req.body.deliveryLat) : null;
+      const deliveryLngRaw = req.body.deliveryLng !== undefined && req.body.deliveryLng !== null && req.body.deliveryLng !== '' ? Number(req.body.deliveryLng) : null;
+      const pickupLat = pickupLatRaw !== null && Number.isFinite(pickupLatRaw) ? pickupLatRaw : null;
+      const pickupLng = pickupLngRaw !== null && Number.isFinite(pickupLngRaw) ? pickupLngRaw : null;
+      const deliveryLat = deliveryLatRaw !== null && Number.isFinite(deliveryLatRaw) ? deliveryLatRaw : null;
+      const deliveryLng = deliveryLngRaw !== null && Number.isFinite(deliveryLngRaw) ? deliveryLngRaw : null;
       let containerSize = cleanString(req.body.containerSize, 80);
       const rawDimensions = cleanString(req.body.containerDimensions, 80);
       const rawCount = req.body.containerCount;
@@ -1395,7 +1524,7 @@ async function startServer() {
         if (!pickupCheck.valid) {
           return res.status(400).json({ error: pickupCheck.error });
         }
-        const deliveryCheck = validateAddressField(deliveryLocation, 'delivery', pickupLocation);
+        const deliveryCheck = validateAddressField(deliveryLocation, 'delivery', pickupCheck.normalized);
         if (!deliveryCheck.valid) {
           return res.status(400).json({ error: deliveryCheck.error });
         }
@@ -1428,7 +1557,13 @@ async function startServer() {
           phone,
           serviceType: serviceType || null,
           pickupLocation: pickupLocation || null,
+          pickupLocationName: pickupLocation || null,
+          pickupLat,
+          pickupLng,
           deliveryLocation: deliveryLocation || null,
+          deliveryLocationName: deliveryLocation || null,
+          deliveryLat,
+          deliveryLng,
           containerSize: containerSize || null,
           containerCount,
           preferredDate,
@@ -1436,6 +1571,13 @@ async function startServer() {
           status: 'New',
         })
         .returning();
+
+      if (pickupLocation && pickupLocation.length >= 3) {
+        void saveOrBumpLocation({ name: pickupLocation, lat: pickupLat, lng: pickupLng });
+      }
+      if (deliveryLocation && deliveryLocation.length >= 3) {
+        void saveOrBumpLocation({ name: deliveryLocation, lat: deliveryLat, lng: deliveryLng });
+      }
 
       const adminEmail = await getSettingValue(
         'admin_notification_email',
@@ -3926,7 +4068,9 @@ DETERMINISTIC PRE-CHECK REFERENCE:
                   tripRef: trips.tripRef,
                   bookingId: trips.bookingId,
                   pickupLocation: trips.pickupLocation,
+                  pickupLocationName: trips.pickupLocationName,
                   deliveryLocation: trips.deliveryLocation,
+                  deliveryLocationName: trips.deliveryLocationName,
                   containerSize: trips.containerSize,
                   containerNumber: trips.containerNumber,
                   scheduledDate: trips.scheduledDate,
@@ -3942,12 +4086,17 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         ]);
 
         const enrichedCustBookings = await attachDocumentsToBookings(custBookings);
+        const coalesceLoc = <T extends { pickupLocation: string; pickupLocationName?: string | null; deliveryLocation: string; deliveryLocationName?: string | null }>(row: T) => {
+          const p = row.pickupLocationName?.trim() || row.pickupLocation;
+          const d = row.deliveryLocationName?.trim() || row.deliveryLocation;
+          return { ...row, pickupLocation: p, pickupLocationName: p, deliveryLocation: d, deliveryLocationName: d };
+        };
 
         res.json({
           bookings: enrichedCustBookings,
-          quotations: custQuotes,
-          invoices: custInvoices,
-          trips: custTrips,
+          quotations: custQuotes.map(coalesceLoc),
+          invoices: custInvoices.map(coalesceLoc),
+          trips: custTrips.map(coalesceLoc),
         });
       } catch (error) {
         console.error('Customer dashboard fetch failed:', error);
@@ -5026,9 +5175,11 @@ DETERMINISTIC PRE-CHECK REFERENCE:
           tripRef: trips.tripRef,
           customerName: trips.customerName,
           pickupLocation: trips.pickupLocation,
+          pickupLocationName: trips.pickupLocationName,
           pickupLat: trips.pickupLat,
           pickupLng: trips.pickupLng,
           deliveryLocation: trips.deliveryLocation,
+          deliveryLocationName: trips.deliveryLocationName,
           deliveryLat: trips.deliveryLat,
           deliveryLng: trips.deliveryLng,
           containerSize: trips.containerSize,
@@ -6125,8 +6276,8 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         const driverId = Number(req.body.driverId);
         const fleetId = req.body.fleetId ? Number(req.body.fleetId) : null;
         const customerName = cleanString(req.body.customerName, 120);
-        const pickupLocation = cleanString(req.body.pickupLocation, 250);
-        const deliveryLocation = cleanString(req.body.deliveryLocation, 250);
+        const rawPickupLocation = cleanString(req.body.pickupLocationName || req.body.pickupLocation, 250);
+        const rawDeliveryLocation = cleanString(req.body.deliveryLocationName || req.body.deliveryLocation, 250);
         const containerSize = cleanString(req.body.containerSize, 40);
         const containerNumber = cleanString(req.body.containerNumber, 60);
         const scheduledDate = cleanString(req.body.scheduledDate, 40);
@@ -6150,10 +6301,23 @@ DETERMINISTIC PRE-CHECK REFERENCE:
           .toUpperCase()
           .replace(/[^A-Z0-9_-]+/g, '-');
 
-        if (!driverId || !customerName || !pickupLocation || !deliveryLocation || !scheduledDate) {
+        if (!driverId || !customerName || !rawPickupLocation || !rawDeliveryLocation || !scheduledDate) {
           cleanupTripFiles();
           return res.status(400).json({ error: 'Driver, customer, locations, and date are required.' });
         }
+
+        const pickupCheck = validateAddressField(rawPickupLocation, 'pickup', rawDeliveryLocation);
+        if (!pickupCheck.valid) {
+          cleanupTripFiles();
+          return res.status(400).json({ error: pickupCheck.error });
+        }
+        const deliveryCheck = validateAddressField(rawDeliveryLocation, 'delivery', pickupCheck.normalized);
+        if (!deliveryCheck.valid) {
+          cleanupTripFiles();
+          return res.status(400).json({ error: deliveryCheck.error });
+        }
+        const pickupLocation = pickupCheck.normalized;
+        const deliveryLocation = deliveryCheck.normalized;
 
         const [driverRows, fleetRows] = await Promise.all([
           db.select().from(drivers).where(eq(drivers.id, driverId)).limit(1),
@@ -6331,6 +6495,15 @@ DETERMINISTIC PRE-CHECK REFERENCE:
           scheduledTime: scheduledTime || undefined,
         });
 
+        const pickupLatNum = req.body.pickupLat ? Number(req.body.pickupLat) : null;
+        const pickupLngNum = req.body.pickupLng ? Number(req.body.pickupLng) : null;
+        const deliveryLatNum = req.body.deliveryLat ? Number(req.body.deliveryLat) : null;
+        const deliveryLngNum = req.body.deliveryLng ? Number(req.body.deliveryLng) : null;
+        const tripPickupLat = pickupLatNum !== null && Number.isFinite(pickupLatNum) ? pickupLatNum : null;
+        const tripPickupLng = pickupLngNum !== null && Number.isFinite(pickupLngNum) ? pickupLngNum : null;
+        const tripDeliveryLat = deliveryLatNum !== null && Number.isFinite(deliveryLatNum) ? deliveryLatNum : null;
+        const tripDeliveryLng = deliveryLngNum !== null && Number.isFinite(deliveryLngNum) ? deliveryLngNum : null;
+
         const [created] = await db
           .insert(trips)
           .values({
@@ -6340,11 +6513,13 @@ DETERMINISTIC PRE-CHECK REFERENCE:
             fleetId,
             customerName,
             pickupLocation,
-            pickupLat: req.body.pickupLat ? Number(req.body.pickupLat) : null,
-            pickupLng: req.body.pickupLng ? Number(req.body.pickupLng) : null,
+            pickupLocationName: pickupLocation,
+            pickupLat: tripPickupLat,
+            pickupLng: tripPickupLng,
             deliveryLocation,
-            deliveryLat: req.body.deliveryLat ? Number(req.body.deliveryLat) : null,
-            deliveryLng: req.body.deliveryLng ? Number(req.body.deliveryLng) : null,
+            deliveryLocationName: deliveryLocation,
+            deliveryLat: tripDeliveryLat,
+            deliveryLng: tripDeliveryLng,
             containerSize: containerSize || '40ft',
             containerNumber: containerNumber || null,
             scheduledDate,
@@ -6363,6 +6538,11 @@ DETERMINISTIC PRE-CHECK REFERENCE:
             status: 'Assigned',
           })
           .returning();
+
+        void Promise.all([
+          saveOrBumpLocation({ name: pickupLocation, lat: tripPickupLat, lng: tripPickupLng }),
+          saveOrBumpLocation({ name: deliveryLocation, lat: tripDeliveryLat, lng: tripDeliveryLng }),
+        ]);
 
         const insertedDocs =
           preparedDocs.length > 0
@@ -6554,7 +6734,13 @@ DETERMINISTIC PRE-CHECK REFERENCE:
   app.get('/api/admin/quotations', async (_req, res) => {
     try {
       const rows = await db.select().from(quotations).orderBy(desc(quotations.createdAt));
-      res.json({ quotations: rows });
+      res.json({
+        quotations: rows.map((q) => {
+          const p = q.pickupLocationName?.trim() || q.pickupLocation;
+          const d = q.deliveryLocationName?.trim() || q.deliveryLocation;
+          return { ...q, pickupLocation: p, pickupLocationName: p, deliveryLocation: d, deliveryLocationName: d };
+        }),
+      });
     } catch {
       res.status(500).json({ error: 'Failed to load quotations.' });
     }
@@ -6569,8 +6755,8 @@ DETERMINISTIC PRE-CHECK REFERENCE:
       const customerName = cleanString(req.body.customerName, 120);
       const companyName = cleanString(req.body.companyName, 160);
       const customerEmail = cleanString(req.body.customerEmail, 160).toLowerCase();
-      const pickupLocation = cleanString(req.body.pickupLocation, 250);
-      const deliveryLocation = cleanString(req.body.deliveryLocation, 250);
+      const rawPickupLocation = cleanString(req.body.pickupLocationName || req.body.pickupLocation, 250);
+      const rawDeliveryLocation = cleanString(req.body.deliveryLocationName || req.body.deliveryLocation, 250);
       const serviceDescription = cleanString(req.body.serviceDescription, 600);
       const validUntil = cleanString(req.body.validUntil, 40);
 
@@ -6578,13 +6764,29 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         !customerName ||
         !companyName ||
         !isValidEmail(customerEmail) ||
-        !pickupLocation ||
-        !deliveryLocation ||
+        !rawPickupLocation ||
+        !rawDeliveryLocation ||
         !serviceDescription ||
         !validUntil
       ) {
         return res.status(400).json({ error: 'Please complete all required quotation fields.' });
       }
+
+      const pickupCheck = validateAddressField(rawPickupLocation, 'pickup', rawDeliveryLocation);
+      if (!pickupCheck.valid) {
+        return res.status(400).json({ error: pickupCheck.error });
+      }
+      const deliveryCheck = validateAddressField(rawDeliveryLocation, 'delivery', pickupCheck.normalized);
+      if (!deliveryCheck.valid) {
+        return res.status(400).json({ error: deliveryCheck.error });
+      }
+
+      const pickupLocation = pickupCheck.normalized;
+      const deliveryLocation = deliveryCheck.normalized;
+      const qPickupLat = req.body.pickupLat !== undefined && req.body.pickupLat !== null && req.body.pickupLat !== '' && Number.isFinite(Number(req.body.pickupLat)) ? Number(req.body.pickupLat) : null;
+      const qPickupLng = req.body.pickupLng !== undefined && req.body.pickupLng !== null && req.body.pickupLng !== '' && Number.isFinite(Number(req.body.pickupLng)) ? Number(req.body.pickupLng) : null;
+      const qDeliveryLat = req.body.deliveryLat !== undefined && req.body.deliveryLat !== null && req.body.deliveryLat !== '' && Number.isFinite(Number(req.body.deliveryLat)) ? Number(req.body.deliveryLat) : null;
+      const qDeliveryLng = req.body.deliveryLng !== undefined && req.body.deliveryLng !== null && req.body.deliveryLng !== '' && Number.isFinite(Number(req.body.deliveryLng)) ? Number(req.body.deliveryLng) : null;
 
       const baseChargeAed = Number(req.body.baseChargeAed ?? 0);
       const additionalChargesAed = Number(req.body.additionalChargesAed ?? 0);
@@ -6622,7 +6824,13 @@ DETERMINISTIC PRE-CHECK REFERENCE:
           customerEmail,
           customerPhone: cleanString(req.body.customerPhone, 40) || null,
           pickupLocation,
+          pickupLocationName: pickupLocation,
+          pickupLat: qPickupLat,
+          pickupLng: qPickupLng,
           deliveryLocation,
+          deliveryLocationName: deliveryLocation,
+          deliveryLat: qDeliveryLat,
+          deliveryLng: qDeliveryLng,
           serviceDescription,
           baseChargeAed,
           additionalChargesAed,
@@ -6635,6 +6843,11 @@ DETERMINISTIC PRE-CHECK REFERENCE:
           notes: cleanString(req.body.notes, 1000) || null,
         })
         .returning();
+
+      void Promise.all([
+        saveOrBumpLocation({ name: pickupLocation, lat: qPickupLat, lng: qPickupLng }),
+        saveOrBumpLocation({ name: deliveryLocation, lat: qDeliveryLat, lng: qDeliveryLng }),
+      ]);
 
       if (created.bookingId) {
         const [quotedBooking] = await db
@@ -6686,6 +6899,9 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         cleanString(req.body.dueDate, 40) ||
         new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10);
 
+      const resolvedPickup = q.pickupLocationName?.trim() || q.pickupLocation;
+      const resolvedDelivery = q.deliveryLocationName?.trim() || q.deliveryLocation;
+
       const subtotalAed = Number((q.baseChargeAed + q.additionalChargesAed).toFixed(2));
       const [inv] = await db
         .insert(invoices)
@@ -6696,8 +6912,14 @@ DETERMINISTIC PRE-CHECK REFERENCE:
           customerName: q.customerName,
           companyName: q.companyName,
           customerEmail: q.customerEmail,
-          pickupLocation: q.pickupLocation,
-          deliveryLocation: q.deliveryLocation,
+          pickupLocation: resolvedPickup,
+          pickupLocationName: resolvedPickup,
+          pickupLat: q.pickupLat ?? null,
+          pickupLng: q.pickupLng ?? null,
+          deliveryLocation: resolvedDelivery,
+          deliveryLocationName: resolvedDelivery,
+          deliveryLat: q.deliveryLat ?? null,
+          deliveryLng: q.deliveryLng ?? null,
           serviceDescription: q.serviceDescription,
           subtotalAed,
           vatAmountAed: q.vatAmountAed,
@@ -6745,7 +6967,14 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         db.select().from(invoices).orderBy(desc(invoices.createdAt)),
         db.select().from(payments).orderBy(desc(payments.createdAt)),
       ]);
-      res.json({ invoices: invRows, payments: payRows });
+      res.json({
+        invoices: invRows.map((inv) => {
+          const p = inv.pickupLocationName?.trim() || inv.pickupLocation;
+          const d = inv.deliveryLocationName?.trim() || inv.deliveryLocation;
+          return { ...inv, pickupLocation: p, pickupLocationName: p, deliveryLocation: d, deliveryLocationName: d };
+        }),
+        payments: payRows,
+      });
     } catch {
       res.status(500).json({ error: 'Failed to load invoices.' });
     }
@@ -6760,8 +6989,8 @@ DETERMINISTIC PRE-CHECK REFERENCE:
       const customerName = cleanString(req.body.customerName, 120);
       const companyName = cleanString(req.body.companyName, 160);
       const customerEmail = cleanString(req.body.customerEmail, 160).toLowerCase();
-      const pickupLocation = cleanString(req.body.pickupLocation, 250);
-      const deliveryLocation = cleanString(req.body.deliveryLocation, 250);
+      const rawPickupLocation = cleanString(req.body.pickupLocationName || req.body.pickupLocation, 250);
+      const rawDeliveryLocation = cleanString(req.body.deliveryLocationName || req.body.deliveryLocation, 250);
       const serviceDescription = cleanString(req.body.serviceDescription, 600);
       const dueDate = cleanString(req.body.dueDate, 40);
 
@@ -6769,13 +6998,29 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         !customerName ||
         !companyName ||
         !isValidEmail(customerEmail) ||
-        !pickupLocation ||
-        !deliveryLocation ||
+        !rawPickupLocation ||
+        !rawDeliveryLocation ||
         !serviceDescription ||
         !dueDate
       ) {
         return res.status(400).json({ error: 'Please complete all required invoice fields.' });
       }
+
+      const pickupCheck = validateAddressField(rawPickupLocation, 'pickup', rawDeliveryLocation);
+      if (!pickupCheck.valid) {
+        return res.status(400).json({ error: pickupCheck.error });
+      }
+      const deliveryCheck = validateAddressField(rawDeliveryLocation, 'delivery', pickupCheck.normalized);
+      if (!deliveryCheck.valid) {
+        return res.status(400).json({ error: deliveryCheck.error });
+      }
+
+      const pickupLocation = pickupCheck.normalized;
+      const deliveryLocation = deliveryCheck.normalized;
+      const invPickupLat = req.body.pickupLat !== undefined && req.body.pickupLat !== null && req.body.pickupLat !== '' && Number.isFinite(Number(req.body.pickupLat)) ? Number(req.body.pickupLat) : null;
+      const invPickupLng = req.body.pickupLng !== undefined && req.body.pickupLng !== null && req.body.pickupLng !== '' && Number.isFinite(Number(req.body.pickupLng)) ? Number(req.body.pickupLng) : null;
+      const invDeliveryLat = req.body.deliveryLat !== undefined && req.body.deliveryLat !== null && req.body.deliveryLat !== '' && Number.isFinite(Number(req.body.deliveryLat)) ? Number(req.body.deliveryLat) : null;
+      const invDeliveryLng = req.body.deliveryLng !== undefined && req.body.deliveryLng !== null && req.body.deliveryLng !== '' && Number.isFinite(Number(req.body.deliveryLng)) ? Number(req.body.deliveryLng) : null;
 
       const subtotalAed = Number(req.body.subtotalAed ?? 0);
       if (!Number.isFinite(subtotalAed) || subtotalAed < 0) {
@@ -6795,7 +7040,13 @@ DETERMINISTIC PRE-CHECK REFERENCE:
           companyName,
           customerEmail,
           pickupLocation,
+          pickupLocationName: pickupLocation,
+          pickupLat: invPickupLat,
+          pickupLng: invPickupLng,
           deliveryLocation,
+          deliveryLocationName: deliveryLocation,
+          deliveryLat: invDeliveryLat,
+          deliveryLng: invDeliveryLng,
           serviceDescription,
           subtotalAed,
           vatAmountAed,
@@ -6805,6 +7056,11 @@ DETERMINISTIC PRE-CHECK REFERENCE:
           status: 'Unpaid',
         })
         .returning();
+
+      void Promise.all([
+        saveOrBumpLocation({ name: pickupLocation, lat: invPickupLat, lng: invPickupLng }),
+        saveOrBumpLocation({ name: deliveryLocation, lat: invDeliveryLat, lng: invDeliveryLng }),
+      ]);
 
       if (created) {
         void syncRelatedEntitiesByIds({ bookingId: created.bookingId }).then((rel) =>
@@ -6942,7 +7198,13 @@ DETERMINISTIC PRE-CHECK REFERENCE:
   app.get('/api/admin/enquiries', async (_req, res) => {
     try {
       const rows = await db.select().from(enquiries).orderBy(desc(enquiries.createdAt));
-      res.json({ enquiries: rows });
+      res.json({
+        enquiries: rows.map((e) => {
+          const p = e.pickupLocationName?.trim() || e.pickupLocation || null;
+          const d = e.deliveryLocationName?.trim() || e.deliveryLocation || null;
+          return { ...e, pickupLocation: p, pickupLocationName: p, deliveryLocation: d, deliveryLocationName: d };
+        }),
+      });
     } catch {
       res.status(500).json({ error: 'Failed to load enquiries.' });
     }

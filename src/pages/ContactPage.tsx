@@ -17,24 +17,28 @@ import { UAEHubsMap } from '../components/UAEHubsMap';
 import { TurnstileWidget, resetTurnstileWidgets } from '../components/TurnstileWidget';
 import { SilkRibbon } from '../components/SilkRibbon';
 import {
+  LocationAutocompleteInput,
+  type QuickPickShortcut,
+} from '../components/LocationAutocompleteInput';
+import {
   defaultDimensionsForSize,
   validateQuoteForm,
 } from '../lib/quoteValidation';
 
-const PICKUP_PRESETS = [
-  'Jebel Ali Port, Dubai, UAE',
-  'Dubai Industrial City, Dubai, UAE',
-  'Al Quoz Industrial Area, Dubai, UAE',
-  'KIZAD, Abu Dhabi, UAE',
+const PICKUP_PRESETS: QuickPickShortcut[] = [
+  { label: 'Jebel Ali Port, Dubai, UAE', lat: 25.0044, lng: 55.0605 },
+  { label: 'Dubai Industrial City, Dubai, UAE', lat: 24.8533, lng: 55.0706 },
+  { label: 'Al Quoz Industrial Area, Dubai, UAE', lat: 25.1342, lng: 55.2314 },
+  { label: 'KIZAD, Abu Dhabi, UAE', lat: 24.7694, lng: 54.6852 },
 ];
 
-const DESTINATION_PORT_PRESETS = [
-  'Muscat Port, Oman',
-  'Salalah Port, Oman',
-  'Sohar Port, Oman',
-  'Duqm Port, Oman',
-  'Jebel Ali Port, Dubai, UAE',
-  'Khalifa Port (KIZAD), Abu Dhabi, UAE',
+const DESTINATION_PORT_PRESETS: QuickPickShortcut[] = [
+  { label: 'Muscat Port, Oman', lat: 23.6267, lng: 58.5698 },
+  { label: 'Salalah Port, Oman', lat: 16.9531, lng: 54.0067 },
+  { label: 'Sohar Port, Oman', lat: 24.5131, lng: 56.6094 },
+  { label: 'Duqm Port, Oman', lat: 19.6712, lng: 57.7058 },
+  { label: 'Jebel Ali Port, Dubai, UAE', lat: 25.0044, lng: 55.0605 },
+  { label: 'Khalifa Port (KIZAD), Abu Dhabi, UAE', lat: 24.7694, lng: 54.6852 },
 ];
 
 export function ContactPage() {
@@ -45,7 +49,14 @@ export function ContactPage() {
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [pickupLocation, setPickupLocation] = useState('');
+  const [pickupLat, setPickupLat] = useState<number | null>(null);
+  const [pickupLng, setPickupLng] = useState<number | null>(null);
   const [deliveryLocation, setDeliveryLocation] = useState('');
+  const [deliveryLat, setDeliveryLat] = useState<number | null>(null);
+  const [deliveryLng, setDeliveryLng] = useState<number | null>(null);
+  const [pickupTouched, setPickupTouched] = useState(false);
+  const [deliveryTouched, setDeliveryTouched] = useState(false);
+  const [submitAttempted, setSubmitAttempted] = useState(false);
   const [containerSize, setContainerSize] = useState<'20ft' | '40ft'>('40ft');
   const [containerCount, setContainerCount] = useState('1');
   const [preferredDate, setPreferredDate] = useState('');
@@ -103,6 +114,7 @@ export function ContactPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSubmitAttempted(true);
     setError(null);
 
     if (enquiryMode === 'container') {
@@ -143,7 +155,13 @@ export function ContactPage() {
               phone: phone.trim(),
               serviceType: 'Dubai to Oman Cross-Border Container Transport',
               pickupLocation: containerValidation.pickupMeta.normalized,
+              pickupLocationName: containerValidation.pickupMeta.normalized,
+              pickupLat,
+              pickupLng,
               deliveryLocation: containerValidation.deliveryMeta.normalized,
+              deliveryLocationName: containerValidation.deliveryMeta.normalized,
+              deliveryLat,
+              deliveryLng,
               containerSize: `${containerSize} (${defaultDimensionsForSize(containerSize)})`,
               containerCount: containerValidation.countMeta.count,
               preferredDate: containerValidation.dateMeta.normalized,
@@ -315,6 +333,9 @@ export function ContactPage() {
                     setSubmitted(false);
                     setAutoReplySent(false);
                     setSubmittedSnapshot(null);
+                    setSubmitAttempted(false);
+                    setPickupTouched(false);
+                    setDeliveryTouched(false);
                     setMessage('');
                     setPreferredDate('');
                     setCfTurnstileToken('');
@@ -455,73 +476,47 @@ export function ContactPage() {
                 {enquiryMode === 'container' && (
                   <>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div>
-                        <label
-                          htmlFor="contact-pickup"
-                          className="block text-xs font-semibold text-[#10243A] mb-1.5"
-                        >
-                          Pickup Location *
-                        </label>
-                        <input
-                          id="contact-pickup"
-                          type="text"
-                          required
-                          value={pickupLocation}
-                          onChange={(e) => setPickupLocation(e.target.value)}
-                          placeholder="e.g. Jebel Ali Port, Dubai"
-                          className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-md focus:ring-2 focus:ring-[#D6A83E] focus:outline-none"
-                        />
-                        <div className="mt-1.5 flex flex-wrap gap-1">
-                          {PICKUP_PRESETS.map((hub) => (
-                            <button
-                              key={hub}
-                              type="button"
-                              onClick={() => setPickupLocation(hub)}
-                              className={`px-2 py-0.5 rounded text-[10px] font-medium border cursor-pointer ${
-                                pickupLocation === hub
-                                  ? 'bg-[#10243A] text-[#D6A83E] border-[#10243A]'
-                                  : 'bg-[#F2F5F8] text-slate-700 border-slate-200 hover:border-[#D6A83E]'
-                              }`}
-                            >
-                              {hub.split(',')[0]}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
+                      <LocationAutocompleteInput
+                        id="contact-pickup"
+                        label="Pickup Location *"
+                        value={pickupLocation}
+                        placeholder="Enter pickup location"
+                        error={
+                          submitAttempted || pickupTouched
+                            ? containerValidation.errors.pickupLocation
+                            : null
+                        }
+                        isValid={containerValidation.pickupMeta.valid}
+                        quickPicks={PICKUP_PRESETS}
+                        onBlur={() => setPickupTouched(true)}
+                        onChange={(txt, lat, lng) => {
+                          setPickupLocation(txt);
+                          setPickupLat(lat);
+                          setPickupLng(lng);
+                          if (txt.length > 0) setPickupTouched(true);
+                        }}
+                      />
 
-                      <div>
-                        <label
-                          htmlFor="contact-destination"
-                          className="block text-xs font-semibold text-[#10243A] mb-1.5"
-                        >
-                          Destination Port *
-                        </label>
-                        <input
-                          id="contact-destination"
-                          type="text"
-                          required
-                          value={deliveryLocation}
-                          onChange={(e) => setDeliveryLocation(e.target.value)}
-                          placeholder="e.g. Muscat Port, Oman"
-                          className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-md focus:ring-2 focus:ring-[#D6A83E] focus:outline-none"
-                        />
-                        <div className="mt-1.5 flex flex-wrap gap-1">
-                          {DESTINATION_PORT_PRESETS.map((port) => (
-                            <button
-                              key={port}
-                              type="button"
-                              onClick={() => setDeliveryLocation(port)}
-                              className={`px-2 py-0.5 rounded text-[10px] font-medium border cursor-pointer ${
-                                deliveryLocation === port
-                                  ? 'bg-[#10243A] text-[#D6A83E] border-[#10243A]'
-                                  : 'bg-[#F2F5F8] text-slate-700 border-slate-200 hover:border-[#D6A83E]'
-                              }`}
-                            >
-                              {port.split(',')[0]}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
+                      <LocationAutocompleteInput
+                        id="contact-destination"
+                        label="Destination Port / Delivery Location *"
+                        value={deliveryLocation}
+                        placeholder="Enter delivery location"
+                        error={
+                          submitAttempted || deliveryTouched
+                            ? containerValidation.errors.deliveryLocation
+                            : null
+                        }
+                        isValid={containerValidation.deliveryMeta.valid}
+                        quickPicks={DESTINATION_PORT_PRESETS}
+                        onBlur={() => setDeliveryTouched(true)}
+                        onChange={(txt, lat, lng) => {
+                          setDeliveryLocation(txt);
+                          setDeliveryLat(lat);
+                          setDeliveryLng(lng);
+                          if (txt.length > 0) setDeliveryTouched(true);
+                        }}
+                      />
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
