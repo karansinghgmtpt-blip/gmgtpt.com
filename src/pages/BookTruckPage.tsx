@@ -1,12 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { FileUp, Globe, Truck } from 'lucide-react';
+import { Globe, Truck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useSite } from '../context/SiteContext';
-import { safeParseJson } from '../lib/http';
+import { auth } from '../lib/firebase';
+import { resolveApiUrl } from '../lib/http';
 import { MapsRoutePicker, type RouteSelection } from '../components/MapsRoutePicker';
 import { TrackMyBooking } from '../components/TrackMyBooking';
 import { TurnstileWidget, resetTurnstileWidgets } from '../components/TurnstileWidget';
+import {
+  BookingDocumentsUploader,
+  type StagedBookingDocument,
+} from '../components/BookingDocumentsUploader';
 import {
   BOOKING_TIMING,
   EASE_OUT,
@@ -15,7 +20,6 @@ import {
   makeSectionStaggerVariants,
 } from '../config/bookingAnimations';
 import {
-  AnimatedAedCounter,
   AnimatedBookingButton,
   BookingAmbientBackdrop,
   BookingCargoControls,
@@ -40,8 +44,8 @@ interface BookingDraft {
   loadingDate?: string;
   timeSlot?: string;
   weightTons?: number;
-  helpers?: number;
   cargoType?: string;
+  jobNumber?: string;
   additionalInstructions?: string;
   route?: RouteSelection;
 }
@@ -56,7 +60,7 @@ function readBookingDraft(): BookingDraft | null {
 }
 
 export function BookTruckPage() {
-  const { user, apiFetch } = useAuth();
+  const { user, token } = useAuth();
   const { getWhatsAppUrl } = useSite();
   const reducedMotion = Boolean(useReducedMotion());
   const [initialDraft] = useState<BookingDraft | null>(() =>
@@ -94,14 +98,17 @@ export function BookTruckPage() {
   const [loadingDate, setLoadingDate] = useState(() => initialDraft?.loadingDate || '');
   const [timeSlot, setTimeSlot] = useState(() => initialDraft?.timeSlot || TIME_SLOTS[1]);
   const [weightTons, setWeightTons] = useState(() => initialDraft?.weightTons ?? 18);
-  const [helpers, setHelpers] = useState(() => initialDraft?.helpers ?? 0);
   const [cargoType, setCargoType] = useState<string>(
     () => initialDraft?.cargoType || CARGO_TYPES[0].id
+  );
+  const [jobNumber, setJobNumber] = useState(
+    () => initialDraft?.jobNumber || ''
   );
   const [additionalInstructions, setAdditionalInstructions] = useState(
     () => initialDraft?.additionalInstructions || ''
   );
-  const [documentFile, setDocumentFile] = useState<File | null>(null);
+  const [documents, setDocuments] = useState<StagedBookingDocument[]>([]);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [route, setRoute] = useState<RouteSelection>(
     () =>
       initialDraft?.route || {
@@ -121,6 +128,7 @@ export function BookTruckPage() {
   const [justSubmitted, setJustSubmitted] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmedRef, setConfirmedRef] = useState<string | null>(null);
+  const [confirmedDocsCount, setConfirmedDocsCount] = useState(0);
   const [cfTurnstileToken, setCfTurnstileToken] = useState('');
 
   // Persist booking form draft so a proxy session refresh never loses user input
@@ -137,8 +145,8 @@ export function BookTruckPage() {
         loadingDate,
         timeSlot,
         weightTons,
-        helpers,
         cargoType,
+        jobNumber,
         additionalInstructions,
         route,
       };
@@ -154,7 +162,7 @@ export function BookTruckPage() {
     containerSize,
     customerName,
     email,
-    helpers,
+    jobNumber,
     loadingDate,
     phone,
     route,
@@ -169,16 +177,6 @@ export function BookTruckPage() {
     [truckType]
   );
 
-  // Live AED Price Estimate based on truck type, route distance, weight, and loaders
-  const estimatedPriceAed = useMemo(() => {
-    const distanceCharge = (route.estimatedDistanceKm ?? 42) * selectedTruckSpec.perKmAed;
-    const weightSurcharge = weightTons > 15 ? (weightTons - 15) * 14 : 0;
-    const helperCharge = helpers * 90;
-    return Math.round(
-      (selectedTruckSpec.baseRateAed + distanceCharge + weightSurcharge + helperCharge) / 5
-    ) * 5;
-  }, [helpers, route.estimatedDistanceKm, selectedTruckSpec, weightTons]);
-
   const selectedCargoObj =
     CARGO_TYPES.find((c) => c.id === cargoType) || CARGO_TYPES[0];
   const cargoLabel = isRtl ? selectedCargoObj.labelAr : selectedCargoObj.labelEn;
@@ -189,6 +187,89 @@ export function BookTruckPage() {
     if (weightTons > truck.capacityTons) {
       setWeightTons(truck.capacityTons);
     }
+  };
+
+  const submitBookingFormWithProgress = async (
+    formData: FormData,
+    hasAttachments: boolean
+  ): Promise<any> => {
+    let activeToken = token;
+    if (auth.currentUser && (!activeToken || !activeToken.startsWith('gmg.'))) {
+      activeToken = await auth.currentUser.getIdToken();
+    }
+
+    const targetUrl = String(resolveApiUrl('/api/bookings'));
+
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', targetUrl, true);
+      xhr.withCredentials = true;
+      xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+      if (activeToken) {
+        xhr.setRequestHeader('Authorization', `Bearer ${activeToken}`);
+      }
+      if (cfTurnstileToken) {
+        xhr.setRequestHeader('x-turnstile-token', cfTurnstileToken);
+      }
+
+      if (hasAttachments) {
+        setUploadProgress(5);
+        xhr.upload.onprogress = (evt) => {
+          if (evt.lengthComputable && evt.total > 0) {
+            const pct = Math.min(99, Math.max(5, Math.round((evt.loaded / evt.total) * 100)));
+            setUploadProgress(pct);
+          }
+        };
+      }
+
+      xhr.onload = () => {
+        if (hasAttachments) setUploadProgress(100);
+        const text = xhr.responseText || '';
+        const trimmed = text.trimStart();
+        if (
+          trimmed.startsWith('<!doctype') ||
+          trimmed.startsWith('<!DOCTYPE') ||
+          trimmed.startsWith('<html') ||
+          trimmed.startsWith('<HTML')
+        ) {
+          reject(
+            new Error(
+              xhr.status === 401 || xhr.status === 403
+                ? 'Your preview session expired or was interrupted. Please refresh the page and try again.'
+                : `Server returned an unexpected response (HTTP ${xhr.status}). Please try again.`
+            )
+          );
+          return;
+        }
+        let parsed: any = {};
+        try {
+          parsed = text ? JSON.parse(text) : {};
+        } catch {
+          reject(new Error(`Invalid response received from server (HTTP ${xhr.status}).`));
+          return;
+        }
+        if (xhr.status < 200 || xhr.status >= 300) {
+          if (
+            parsed?.turnstileResetRequired === true ||
+            (typeof parsed?.error === 'string' &&
+              /bot verification|human verification|security verification|turnstile/i.test(
+                parsed.error
+              ))
+          ) {
+            window.dispatchEvent(new CustomEvent('gmg:turnstile-reset'));
+          }
+          reject(new Error(parsed?.error || 'Booking submission failed.'));
+          return;
+        }
+        resolve(parsed);
+      };
+
+      xhr.onerror = () => {
+        reject(new Error('Network error while submitting booking request. Please try again.'));
+      };
+
+      xhr.send(formData);
+    });
   };
 
   const handleSubmitBooking = async (e: React.FormEvent) => {
@@ -213,7 +294,7 @@ export function BookTruckPage() {
 
     setSubmitting(true);
     try {
-      const cargoSummary = `[Dispatch Window: ${timeSlot} | Cargo: ${selectedCargoObj.labelEn} | Weight: ${weightTons}T | Helpers: ${helpers} | Est: AED ${estimatedPriceAed}]`;
+      const cargoSummary = `[Dispatch Window: ${timeSlot} | Cargo: ${selectedCargoObj.labelEn} | Weight: ${weightTons}T]`;
       const combinedInstructions = additionalInstructions.trim()
         ? `${additionalInstructions.trim()}\n${cargoSummary}`
         : cargoSummary;
@@ -239,18 +320,16 @@ export function BookTruckPage() {
       formData.append('truckType', truckType);
       formData.append('loadingDate', loadingDate);
       formData.append('loadingTime', timeSlot);
+      if (jobNumber.trim()) formData.append('jobNumber', jobNumber.trim());
       formData.append('additionalInstructions', combinedInstructions);
       if (cfTurnstileToken) formData.append('cfTurnstileToken', cfTurnstileToken);
-      if (documentFile) formData.append('document', documentFile);
+      for (const doc of documents) {
+        formData.append('documents', doc.file);
+      }
 
-      const res = await apiFetch('/api/bookings', {
-        method: 'POST',
-        headers: cfTurnstileToken ? { 'x-turnstile-token': cfTurnstileToken } : undefined,
-        body: formData,
-      });
-      const data = await safeParseJson(res);
-      if (!res.ok) throw new Error(data.error || 'Booking submission failed.');
+      const data = await submitBookingFormWithProgress(formData, documents.length > 0);
 
+      setConfirmedDocsCount(documents.length);
       setJustSubmitted(true);
       try {
         window.sessionStorage.removeItem(BOOKING_DRAFT_KEY);
@@ -260,10 +339,12 @@ export function BookTruckPage() {
       window.setTimeout(() => {
         setConfirmedRef(data.booking.bookingRef);
         setJustSubmitted(false);
+        setUploadProgress(null);
       }, 280);
     } catch (err: any) {
       if (cfTurnstileToken) resetTurnstileWidgets();
-      setError(err.message);
+      setUploadProgress(null);
+      setError(err.message || 'Unable to submit booking request.');
     } finally {
       setSubmitting(false);
     }
@@ -275,7 +356,7 @@ export function BookTruckPage() {
   const headingTruckVariants = makeHeadingTruckVariants(reducedMotion, isRtl, isCompact);
 
   const whatsappConfirmUrl = getWhatsAppUrl(
-    `Hello GMG TRANSPORT LLC, confirming booking request ${confirmedRef || ''} (${route.pickupLocation} -> ${route.deliveryLocation}, ${truckType}, ${loadingDate} ${timeSlot}, Est. AED ${estimatedPriceAed}).`
+    `Hello GMG TRANSPORT LLC, confirming booking request ${confirmedRef || ''} (${route.pickupLocation} -> ${route.deliveryLocation}, ${truckType}, ${loadingDate} ${timeSlot}).`
   );
 
   return (
@@ -327,7 +408,7 @@ export function BookTruckPage() {
 
           <motion.p variants={entranceItem} className="text-slate-300 text-sm sm:text-base max-w-2xl">
             {isRtl
-              ? 'أرسل طلب النقل أدناه للحصول على رقم مرجعي فوري وتقدير تكلفة بالدرهم الإماراتي عبر جميع إمارات الدولة.'
+              ? 'أرسل طلب النقل أدناه للحصول على رقم مرجعي فوري عبر جميع إمارات الدولة.'
               : 'Submit your dispatch request below. Requests receive a unique reference number and are reviewed by our operations team prior to truck confirmation.'}
           </motion.p>
         </motion.div>
@@ -349,6 +430,7 @@ export function BookTruckPage() {
                 <BookingSuccessCard
                   key="booking-success"
                   bookingRef={confirmedRef}
+                  jobNumber={jobNumber}
                   pickupLocation={route.pickupLocation}
                   deliveryLocation={route.deliveryLocation}
                   loadingDate={loadingDate}
@@ -356,14 +438,16 @@ export function BookTruckPage() {
                   truckType={truckType}
                   cargoLabel={cargoLabel}
                   weightTons={weightTons}
-                  helpers={helpers}
-                  estimatedAed={estimatedPriceAed}
+                  documentsCount={confirmedDocsCount}
                   whatsappHref={whatsappConfirmUrl}
                   isRtl={isRtl}
                   onReset={() => {
                     setConfirmedRef(null);
+                    setConfirmedDocsCount(0);
+                    setJobNumber('');
                     setAdditionalInstructions('');
-                    setDocumentFile(null);
+                    setDocuments([]);
+                    setUploadProgress(null);
                   }}
                 />
               ) : (
@@ -488,76 +572,57 @@ export function BookTruckPage() {
                     </div>
                   </div>
 
-                  {/* 5. Cargo Details (Weight Slider, Helpers Stepper, Cargo Category Chips) */}
+                  {/* 5. Cargo Details (Weight Slider, Cargo Category Chips) */}
                   <BookingCargoControls
                     weightTons={weightTons}
-                    helpers={helpers}
                     cargoType={cargoType}
                     maxTons={selectedTruckSpec.capacityTons}
                     onChangeWeight={setWeightTons}
-                    onChangeHelpers={setHelpers}
                     onChangeCargoType={setCargoType}
                     isRtl={isRtl}
                   />
 
-                  {/* Additional Notes & Optional Gate Document Upload */}
-                  <div>
-                    <label className="block text-xs font-semibold text-[#10243A] mb-1.5">
-                      {isRtl ? 'تعليمات إضافية' : 'Additional Instructions'}
-                    </label>
-                    <textarea
-                      rows={2}
-                      value={additionalInstructions}
-                      onChange={(e) => setAdditionalInstructions(e.target.value)}
-                      placeholder={
-                        isRtl
-                          ? 'تفاصيل إذن التسليم، تصريح الدخول، رقم مسؤول المستودع...'
-                          : 'Delivery Order (DO) timing, gate pass notes, warehouse contact person...'
-                      }
-                      className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-md focus:ring-2 focus:ring-[#D6A83E] focus:border-[#D6A83E] focus:outline-none"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-[#10243A] mb-1.5">
-                      {isRtl
-                        ? 'إرفاق مستندات (أمر التسليم، تصريح البوابة — PDF/JPG/PNG حد أقصى 10MB)'
-                        : 'Upload Documents (Delivery Order, Gate Pass, Packing List — PDF/JPG/PNG, max 10MB)'}
-                    </label>
-                    <label className="min-h-[44px] flex items-center gap-3 px-4 py-3 border border-dashed border-slate-300 rounded-md bg-[#F2F5F8] cursor-pointer hover:border-[#10243A] transition-colors">
-                      <FileUp className="w-4 h-4 text-[#10243A]" />
-                      <span className="text-xs text-slate-700">
-                        {documentFile
-                          ? documentFile.name
-                          : isRtl
-                          ? 'اختر ملفاً للإرفاق (اختياري)'
-                          : 'Choose file to attach (optional)'}
-                      </span>
-                      <input
-                        type="file"
-                        accept=".pdf,.jpg,.jpeg,.png,.webp"
-                        onChange={(e) => setDocumentFile(e.target.files?.[0] || null)}
-                        className="hidden"
-                      />
-                    </label>
-                  </div>
-
-                  {/* 6. Live AED Price Estimate Summary Strip */}
-                  <div className="p-4 bg-[#10243A] text-white rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  {/* Job / Order Number & Additional Notes */}
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                     <div>
-                      <p className="text-[11px] font-semibold uppercase tracking-wider text-[#F3D48B]">
-                        {isRtl ? 'التكلفة التقديرية الفورية' : 'Estimated Dispatch Rate'}
-                      </p>
-                      <p className="text-xs text-slate-300 mt-0.5">
-                        {isRtl
-                          ? `${selectedTruckSpec.titleAr} · ${weightTons} طن · ${helpers} عمال`
-                          : `${selectedTruckSpec.titleEn} · ${weightTons}T · ${helpers} helpers`}
-                      </p>
+                      <label className="block text-xs font-semibold text-[#10243A] mb-1.5">
+                        {isRtl ? 'رقم العمل / الطلب (اختياري)' : 'Job / Order Number (Optional)'}
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={80}
+                        value={jobNumber}
+                        onChange={(e) => setJobNumber(e.target.value)}
+                        placeholder={isRtl ? 'مثال: JOB-2026-0412' : 'e.g. JOB-2026-0412'}
+                        className="w-full min-h-[44px] px-3 py-2.5 text-sm font-mono border border-slate-300 rounded-md focus:ring-2 focus:ring-[#D6A83E] focus:border-[#D6A83E] focus:outline-none transition-shadow"
+                      />
                     </div>
-                    <div className="text-2xl text-[#F3D48B]">
-                      <AnimatedAedCounter value={estimatedPriceAed} isRtl={isRtl} />
+                    <div className="md:col-span-2">
+                      <label className="block text-xs font-semibold text-[#10243A] mb-1.5">
+                        {isRtl ? 'تعليمات إضافية' : 'Additional Instructions'}
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={additionalInstructions}
+                        onChange={(e) => setAdditionalInstructions(e.target.value)}
+                        placeholder={
+                          isRtl
+                            ? 'تفاصيل إذن التسليم، تصريح الدخول، رقم مسؤول المستودع...'
+                            : 'Delivery Order (DO) timing, gate pass notes, warehouse contact person...'
+                        }
+                        className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-md focus:ring-2 focus:ring-[#D6A83E] focus:border-[#D6A83E] focus:outline-none"
+                      />
                     </div>
                   </div>
+
+                  {/* Optional Upload Documents (up to 12 files: PDF, JPG, PNG, DOCX, max 10MB each) */}
+                  <BookingDocumentsUploader
+                    documents={documents}
+                    onChange={setDocuments}
+                    submitting={submitting}
+                    uploadProgress={uploadProgress}
+                    isRtl={isRtl}
+                  />
 
                   <div className="p-3.5 bg-[#F2F5F8] border border-slate-200 rounded-md text-xs text-slate-600">
                     {isRtl ? (

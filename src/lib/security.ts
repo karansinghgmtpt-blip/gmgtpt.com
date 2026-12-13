@@ -619,10 +619,98 @@ const SUSPICIOUS_PDF_PATTERNS = [
 const EICAR_TEST_SIGNATURE =
   'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*';
 
+const BLOCKED_DOCX_ENTRY_PATTERNS = [
+  /vbaProject\.bin/i,
+  /vbaData\.xml/i,
+  /\.(exe|dll|bat|cmd|ps1|vbs|vbe|js|jse|wsf|wsh|scr|jar|msi|sh|php|html?|svg|activeX)$/i,
+];
+
+function inspectDocxZipBuffer(buf: Buffer): { valid: boolean; reason?: string } {
+  if (buf.length < 22) {
+    return { valid: false, reason: 'Invalid DOCX archive structure.' };
+  }
+  const minOffset = Math.max(0, buf.length - 65557);
+  let eocdOffset = -1;
+  for (let i = buf.length - 22; i >= minOffset; i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset === -1) {
+    return { valid: false, reason: 'DOCX file is missing ZIP central directory footer.' };
+  }
+
+  const totalEntries = buf.readUInt16LE(eocdOffset + 10);
+  const cdSize = buf.readUInt32LE(eocdOffset + 12);
+  const cdOffset = buf.readUInt32LE(eocdOffset + 16);
+
+  if (totalEntries === 0 || totalEntries > 5000 || cdOffset + cdSize > eocdOffset) {
+    return { valid: false, reason: 'DOCX file structure failed archive bounds verification.' };
+  }
+
+  let offset = cdOffset;
+  let hasContentTypes = false;
+  let hasWordDocument = false;
+  let totalUncompressedBytes = 0;
+
+  for (let idx = 0; idx < totalEntries; idx++) {
+    if (offset + 46 > eocdOffset || buf.readUInt32LE(offset) !== 0x02014b50) {
+      return { valid: false, reason: 'DOCX central directory header is malformed.' };
+    }
+    const uncompressedSize = buf.readUInt32LE(offset + 24);
+    const nameLen = buf.readUInt16LE(offset + 28);
+    const extraLen = buf.readUInt16LE(offset + 30);
+    const commentLen = buf.readUInt16LE(offset + 32);
+    const headerEnd = offset + 46 + nameLen + extraLen + commentLen;
+    if (headerEnd > eocdOffset) {
+      return { valid: false, reason: 'DOCX archive entry exceeds directory boundary.' };
+    }
+
+    totalUncompressedBytes += uncompressedSize;
+    if (totalUncompressedBytes > 100 * 1024 * 1024) {
+      return { valid: false, reason: 'DOCX uncompressed content exceeds safety threshold.' };
+    }
+
+    const entryName = buf.subarray(offset + 46, offset + 46 + nameLen).toString('utf8');
+    if (
+      !entryName ||
+      entryName.includes('\0') ||
+      entryName.startsWith('/') ||
+      entryName.startsWith('\\') ||
+      entryName.includes('..') ||
+      /^[a-zA-Z]:/.test(entryName)
+    ) {
+      return { valid: false, reason: 'DOCX archive contains unsafe entry path.' };
+    }
+
+    for (const rx of BLOCKED_DOCX_ENTRY_PATTERNS) {
+      if (rx.test(entryName)) {
+        return { valid: false, reason: 'DOCX archive contains blocked macro or executable content.' };
+      }
+    }
+
+    if (entryName === '[Content_Types].xml') hasContentTypes = true;
+    if (entryName === 'word/document.xml') hasWordDocument = true;
+
+    offset = headerEnd;
+  }
+
+  if (!hasContentTypes || !hasWordDocument) {
+    return {
+      valid: false,
+      reason: 'File signature does not match a valid Microsoft Word (.docx) document.',
+    };
+  }
+
+  return { valid: true };
+}
+
 export function inspectUploadedBuffer(
   buf: Buffer,
   originalFilename: string,
-  allowPdf: boolean
+  allowPdf: boolean,
+  options?: { allowDocx?: boolean }
 ): FileInspectionResult {
   if (!buf || buf.length === 0) {
     return { safe: false, reason: 'Empty file uploaded.' };
@@ -634,14 +722,40 @@ export function inspectUploadedBuffer(
     return { safe: false, reason: 'Malware test signature (EICAR) detected and blocked.' };
   }
 
+  const ext = path.extname(originalFilename || '').toLowerCase();
+  const isZipMagic =
+    buf.length >= 4 &&
+    buf[0] === 0x50 &&
+    buf[1] === 0x4b &&
+    buf[2] === 0x03 &&
+    buf[3] === 0x04;
+
   // Block known executable & archive binary headers immediately (PE/MZ, ELF, Mach-O, Shebang, ZIP/JAR/DOCM)
   if (
     (buf[0] === 0x4d && buf[1] === 0x5a) || // MZ (EXE/DLL)
     (buf[0] === 0x7f && buf[1] === 0x45 && buf[2] === 0x4c && buf[3] === 0x46) || // ELF
     (buf[0] === 0x23 && buf[1] === 0x21) || // #! script
-    (buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04) // ZIP/APK/JAR
+    (isZipMagic && !(options?.allowDocx && ext === '.docx'))
   ) {
     return { safe: false, reason: 'Executable or archive payload rejected by malware scanner.' };
+  }
+
+  if (options?.allowDocx && ext === '.docx') {
+    if (!isZipMagic) {
+      return {
+        safe: false,
+        reason: 'File signature does not match a valid DOCX document.',
+      };
+    }
+    const docxCheck = inspectDocxZipBuffer(buf);
+    if (!docxCheck.valid) {
+      return { safe: false, reason: docxCheck.reason || 'Invalid or unsafe DOCX document.' };
+    }
+    return {
+      safe: true,
+      detectedMime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      detectedExt: '.docx',
+    };
   }
 
   let detectedMime: string | null = null;
@@ -679,12 +793,13 @@ export function inspectUploadedBuffer(
     return {
       safe: false,
       reason: allowPdf
-        ? 'File signature does not match a valid PDF, JPG, PNG, or WEBP file.'
+        ? options?.allowDocx
+          ? 'File signature does not match a valid PDF, JPG, PNG, or DOCX file.'
+          : 'File signature does not match a valid PDF, JPG, PNG, or WEBP file.'
         : 'File signature does not match a valid JPG, PNG, or WEBP image.',
     };
   }
 
-  const ext = path.extname(originalFilename || '').toLowerCase();
   if (ext && !validExts.includes(ext)) {
     return {
       safe: false,
@@ -724,11 +839,12 @@ export function inspectUploadedBuffer(
 export function inspectUploadedFileOnDisk(
   filePath: string,
   originalFilename: string,
-  allowPdf: boolean
+  allowPdf: boolean,
+  options?: { allowDocx?: boolean }
 ): FileInspectionResult {
   try {
     const buf = fs.readFileSync(filePath);
-    return inspectUploadedBuffer(buf, originalFilename, allowPdf);
+    return inspectUploadedBuffer(buf, originalFilename, allowPdf, options);
   } catch {
     return { safe: false, reason: 'Unable to read uploaded file for security verification.' };
   }

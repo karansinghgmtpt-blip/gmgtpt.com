@@ -1,5 +1,16 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Camera, CheckCircle2, KeyRound, LogOut, MapPin, Truck, User } from 'lucide-react';
+import {
+  Camera,
+  CheckCircle2,
+  Download,
+  FileText,
+  KeyRound,
+  LogOut,
+  MapPin,
+  Phone,
+  Truck,
+  User,
+} from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { safeParseJson } from '../lib/http';
 import { SecurityCredentialsPanel } from '../components/SecurityCredentialsPanel';
@@ -128,6 +139,40 @@ export function DriverDashboard({ onNavigate }: { onNavigate: (path: string) => 
       a.download = filename;
       a.click();
       URL.revokeObjectURL(url);
+    }
+  };
+
+  const downloadTripDocument = async (storedFilename: string, downloadName: string) => {
+    setError(null);
+    const res = await apiFetch(`/api/uploads/trips/${encodeURIComponent(storedFilename)}`);
+    if (!res.ok) {
+      const data = await safeParseJson(res).catch(() => null);
+      setError(data?.error || 'Unable to download attached document.');
+      return;
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = downloadName || storedFilename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const confirmJob = async (tripId: number) => {
+    setError(null);
+    setUpdatingId(tripId);
+    try {
+      const res = await apiFetch(`/api/driver/trips/${tripId}/confirm`, {
+        method: 'POST',
+      });
+      const data = await safeParseJson(res);
+      if (!res.ok) throw new Error(data?.error || 'Failed to confirm job.');
+      await loadData();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setUpdatingId(null);
     }
   };
 
@@ -307,13 +352,35 @@ export function DriverDashboard({ onNavigate }: { onNavigate: (path: string) => 
                             {trip.tripRef}
                           </span>
                           <p className="text-xs text-slate-500 mt-0.5">
-                            Scheduled: <span className="font-mono">{trip.scheduledDate}</span> ·
-                            Customer: {trip.customerName}
+                            Scheduled:{' '}
+                            <span className="font-mono">
+                              {trip.scheduledDate}
+                              {trip.scheduledTime ? `, ${trip.scheduledTime}` : ''}
+                            </span>{' '}
+                            · Customer: {trip.customerName}
                           </p>
                         </div>
-                        <span className="text-xs font-semibold px-3 py-1 rounded bg-[#F2F5F8] text-[#10243A] border border-slate-200">
-                          {trip.status}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {trip.driverConfirmedAt ? (
+                            <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              CONFIRMED
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={updatingId === trip.id}
+                              onClick={() => void confirmJob(trip.id)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded cursor-pointer disabled:opacity-60"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              {updatingId === trip.id ? 'Confirming...' : 'Confirm Job (CONFIRMED)'}
+                            </button>
+                          )}
+                          <span className="text-xs font-semibold px-3 py-1 rounded bg-[#F2F5F8] text-[#10243A] border border-slate-200">
+                            {trip.status}
+                          </span>
+                        </div>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
@@ -323,13 +390,23 @@ export function DriverDashboard({ onNavigate }: { onNavigate: (path: string) => 
                             Pickup Location
                           </p>
                           <p className="text-slate-700">{trip.pickupLocation}</p>
+                          {trip.pickupContact && (
+                            <p className="text-[11px] text-slate-500">
+                              Contact: {trip.pickupContact}
+                            </p>
+                          )}
                         </div>
                         <div className="p-3.5 bg-[#F2F5F8] rounded-md space-y-1">
                           <p className="font-semibold text-[#10243A] flex items-center gap-1.5">
                             <MapPin className="w-3.5 h-3.5 text-emerald-700" />
-                            Delivery Location
+                            Drop-off Location
                           </p>
                           <p className="text-slate-700">{trip.deliveryLocation}</p>
+                          {trip.dropoffContact && (
+                            <p className="text-[11px] text-slate-500">
+                              Contact: {trip.dropoffContact}
+                            </p>
+                          )}
                         </div>
                       </div>
 
@@ -343,7 +420,58 @@ export function DriverDashboard({ onNavigate }: { onNavigate: (path: string) => 
                             <span className="font-mono">{trip.containerNumber}</span>
                           </span>
                         )}
+                        {trip.cargoDescription && (
+                          <span>
+                            <strong>Cargo:</strong> {trip.cargoDescription}
+                          </span>
+                        )}
+                        {(trip.vehicleRequired || trip.vehiclePlate) && (
+                          <span>
+                            <strong>Vehicle:</strong>{' '}
+                            {[trip.vehicleRequired, trip.vehiclePlate].filter(Boolean).join(' · ')}
+                          </span>
+                        )}
+                        {trip.dispatcherPhone && (
+                          <span className="inline-flex items-center gap-1">
+                            <Phone className="w-3 h-3 text-[#10243A]" />
+                            <strong>Dispatch:</strong> {trip.dispatcherPhone}
+                          </span>
+                        )}
                       </div>
+
+                      {trip.documents && trip.documents.length > 0 && (
+                        <div className="p-3.5 bg-[#F2F5F8] border border-slate-200 rounded-md space-y-2">
+                          <p className="text-xs font-semibold text-[#10243A] flex items-center gap-1.5">
+                            <FileText className="w-3.5 h-3.5 text-[#D6A83E]" />
+                            Job Documents ({trip.documents.length})
+                          </p>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {trip.documents.map((doc) => (
+                              <button
+                                key={doc.id}
+                                type="button"
+                                onClick={() =>
+                                  void downloadTripDocument(
+                                    doc.storedFilename,
+                                    doc.attachmentFilename || doc.originalName
+                                  )
+                                }
+                                className="flex items-center justify-between gap-2 px-3 py-2 bg-white border border-slate-200 rounded text-left text-xs hover:border-[#10243A] cursor-pointer"
+                              >
+                                <div className="min-w-0">
+                                  <p className="font-mono font-semibold text-[#10243A] truncate">
+                                    {doc.attachmentFilename || doc.originalName}
+                                  </p>
+                                  <p className="text-[11px] text-slate-500 truncate">
+                                    {doc.docCategory}
+                                  </p>
+                                </div>
+                                <Download className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
 
                       <div className="grid grid-cols-5 gap-1.5">
                         {TRIP_FLOW.map((step, i) => {

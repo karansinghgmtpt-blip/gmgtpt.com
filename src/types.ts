@@ -54,9 +54,20 @@ export interface FleetUnit {
   notes: string | null;
 }
 
+export interface BookingDocumentRecord {
+  id: number;
+  bookingId: number;
+  originalName: string;
+  storedFilename: string;
+  mimeType: string;
+  sizeBytes: number;
+  createdAt: string;
+}
+
 export interface BookingRecord {
   id: number;
   bookingRef: string;
+  jobNumber?: string | null;
   customerName: string;
   companyName: string;
   email: string;
@@ -79,6 +90,7 @@ export interface BookingRecord {
   additionalInstructions: string | null;
   documentName: string | null;
   documentPath: string | null;
+  documents?: BookingDocumentRecord[];
   status: string;
   createdAt: string;
 }
@@ -104,6 +116,22 @@ export interface DriverRecord {
   assignedTruckId: number | null;
   status: string;
   notes: string | null;
+  licenseNumber?: string | null;
+  vehicleType?: string | null;
+  vehicleNumber?: string | null;
+}
+
+export interface TripDocumentRecord {
+  id: number;
+  tripId: number;
+  docCategory: string;
+  originalName: string;
+  attachmentFilename: string;
+  storedFilename: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256?: string;
+  createdAt: string | Date;
 }
 
 export interface TripRecord {
@@ -122,6 +150,20 @@ export interface TripRecord {
   containerSize: string;
   containerNumber: string | null;
   scheduledDate: string;
+  scheduledTime?: string | null;
+  pickupContact?: string | null;
+  dropoffContact?: string | null;
+  cargoDescription?: string | null;
+  vehicleRequired?: string | null;
+  vehiclePlate?: string | null;
+  messageLanguage?: string | null;
+  ccEmail?: string | null;
+  dispatcherName?: string | null;
+  dispatcherPhone?: string | null;
+  dispatchLogSummary?: string | null;
+  documentsSentVia?: string | null;
+  driverConfirmedAt?: string | null;
+  documents?: TripDocumentRecord[];
   status: 'Assigned' | 'Reached Pickup' | 'Loaded' | 'In Transit' | 'Delivered';
   podPhotoPath: string | null;
   podNotes: string | null;

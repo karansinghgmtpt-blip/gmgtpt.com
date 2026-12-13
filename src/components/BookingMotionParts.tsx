@@ -9,10 +9,7 @@ import {
   Loader2,
   MapPin,
   MessageCircle,
-  Minus,
-  Plus,
   Truck,
-  Users,
   Weight,
 } from 'lucide-react';
 import {
@@ -37,8 +34,6 @@ export interface TruckOptionSpec {
   capacityTons: number;
   loadRatio: number; // 0.15 - 1.0 visual load bar ratio
   dimensions: string;
-  baseRateAed: number;
-  perKmAed: number;
 }
 
 export const UAE_TRUCK_OPTIONS: TruckOptionSpec[] = [
@@ -53,8 +48,6 @@ export const UAE_TRUCK_OPTIONS: TruckOptionSpec[] = [
     capacityTons: 22,
     loadRatio: 0.68,
     dimensions: '6.1m × 2.4m',
-    baseRateAed: 520,
-    perKmAed: 4.5,
   },
   {
     id: '40ft-container',
@@ -67,8 +60,6 @@ export const UAE_TRUCK_OPTIONS: TruckOptionSpec[] = [
     capacityTons: 30,
     loadRatio: 0.88,
     dimensions: '12.2m × 2.4m',
-    baseRateAed: 680,
-    perKmAed: 5.5,
   },
   {
     id: 'flatbed-trailer',
@@ -81,8 +72,6 @@ export const UAE_TRUCK_OPTIONS: TruckOptionSpec[] = [
     capacityTons: 35,
     loadRatio: 1.0,
     dimensions: '13.6m × 2.5m',
-    baseRateAed: 780,
-    perKmAed: 6.2,
   },
   {
     id: 'empty-chassis',
@@ -95,8 +84,6 @@ export const UAE_TRUCK_OPTIONS: TruckOptionSpec[] = [
     capacityTons: 12,
     loadRatio: 0.42,
     dimensions: '12.2m Extendable',
-    baseRateAed: 410,
-    perKmAed: 3.8,
   },
   {
     id: '7-ton-reefer',
@@ -109,8 +96,6 @@ export const UAE_TRUCK_OPTIONS: TruckOptionSpec[] = [
     capacityTons: 7,
     loadRatio: 0.34,
     dimensions: '5.8m × 2.2m',
-    baseRateAed: 440,
-    perKmAed: 3.6,
   },
   {
     id: '3-ton-pickup',
@@ -123,8 +108,6 @@ export const UAE_TRUCK_OPTIONS: TruckOptionSpec[] = [
     capacityTons: 3,
     loadRatio: 0.22,
     dimensions: '4.2m × 2.0m',
-    baseRateAed: 260,
-    perKmAed: 2.8,
   },
 ];
 
@@ -144,63 +127,6 @@ export const TIME_SLOTS = [
   '05:00 PM',
   '08:00 PM',
 ];
-
-/* ---------------------------------------------------------------------------
-   Animated AED Price Counter (tweened smoothly on any option change)
-   --------------------------------------------------------------------------- */
-export function AnimatedAedCounter({
-  value,
-  isRtl = false,
-}: {
-  value: number;
-  isRtl?: boolean;
-}) {
-  const reduced = Boolean(useReducedMotion());
-  const [displayValue, setDisplayValue] = useState(value);
-  const currentRef = useRef(value);
-
-  useEffect(() => {
-    if (reduced) {
-      currentRef.current = value;
-      setDisplayValue(value);
-      return;
-    }
-
-    const startVal = currentRef.current;
-    const diff = value - startVal;
-    if (Math.abs(diff) < 1) {
-      currentRef.current = value;
-      setDisplayValue(value);
-      return;
-    }
-
-    const durationMs = 360;
-    const startTime = performance.now();
-    let rafId = 0;
-
-    const tick = (now: number) => {
-      const elapsed = now - startTime;
-      const progress = Math.min(1, elapsed / durationMs);
-      // easeOutCubic
-      const eased = 1 - Math.pow(1 - progress, 3);
-      const next = Math.round(startVal + diff * eased);
-      currentRef.current = next;
-      setDisplayValue(next);
-      if (progress < 1) {
-        rafId = window.requestAnimationFrame(tick);
-      }
-    };
-
-    rafId = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(rafId);
-  }, [value, reduced]);
-
-  return (
-    <span className="font-mono font-bold tabular-nums tracking-tight">
-      {isRtl ? `${displayValue.toLocaleString()} د.إ` : `AED ${displayValue.toLocaleString()}`}
-    </span>
-  );
-}
 
 /* ---------------------------------------------------------------------------
    Animated Route SVG Line with Travelling Truck (2. Location Route Connector)
@@ -686,7 +612,7 @@ export function BookingTruckCards({
                     </motion.div>
                   ) : (
                     <p className="text-[10px] font-mono text-slate-400 tabular-nums">
-                      Max {truck.capacityTons}T · AED {truck.baseRateAed}+
+                      Max {truck.capacityTons}T · {truck.dimensions}
                     </p>
                   )}
                 </AnimatePresence>
@@ -700,127 +626,61 @@ export function BookingTruckCards({
 }
 
 /* ---------------------------------------------------------------------------
-   5. Cargo Details Controls (Weight Slider, Helpers Counter, Cargo Chips)
+   5. Cargo Details Controls (Weight Slider, Cargo Chips)
    --------------------------------------------------------------------------- */
 export function BookingCargoControls({
   weightTons,
-  helpers,
   cargoType,
   maxTons,
   onChangeWeight,
-  onChangeHelpers,
   onChangeCargoType,
   isRtl = false,
 }: {
   weightTons: number;
-  helpers: number;
   cargoType: string;
   maxTons: number;
   onChangeWeight: (next: number) => void;
-  onChangeHelpers: (next: number) => void;
   onChangeCargoType: (next: string) => void;
   isRtl?: boolean;
 }) {
   const reduced = Boolean(useReducedMotion());
-  const [helperDir, setHelperDir] = useState<1 | -1>(1);
-
-  const stepHelpers = (delta: 1 | -1) => {
-    const next = Math.max(0, Math.min(8, helpers + delta));
-    if (next !== helpers) {
-      setHelperDir(delta);
-      onChangeHelpers(next);
-    }
-  };
 
   return (
     <div className="rounded-lg border border-slate-200 bg-[#F2F5F8] p-4 space-y-4">
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-center">
-        {/* Weight Slider with animated badge */}
-        <div>
-          <div className="flex items-center justify-between mb-2">
-            <label
-              htmlFor="gmg-cargo-weight"
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#10243A]"
-            >
-              <Weight className="w-3.5 h-3.5 text-[#D6A83E]" />
-              {isRtl ? 'وزن الشحنة التقديري' : 'Estimated Cargo Weight'}
-            </label>
-            <motion.span
-              key={weightTons}
-              initial={reduced ? undefined : { scale: 0.9 }}
-              animate={{ scale: 1 }}
-              transition={SPRING_CONTROL}
-              className="px-2.5 py-0.5 rounded-md bg-[#10243A] text-[#F3D48B] font-mono text-xs font-bold tabular-nums"
-            >
-              {weightTons} {isRtl ? 'طن' : 'Tons'}
-            </motion.span>
-          </div>
-          <input
-            id="gmg-cargo-weight"
-            type="range"
-            min={1}
-            max={Math.max(10, maxTons)}
-            step={1}
-            value={Math.min(weightTons, Math.max(10, maxTons))}
-            onChange={(e) => onChangeWeight(Number(e.target.value))}
-            className="w-full h-2 accent-[#D6A83E] bg-slate-300 rounded-lg cursor-pointer"
-          />
-          <div className="flex justify-between text-[10px] font-mono text-slate-500 mt-1 tabular-nums">
-            <span>1T</span>
-            <span>{Math.round(Math.max(10, maxTons) / 2)}T</span>
-            <span>{Math.max(10, maxTons)}T Max</span>
-          </div>
+      {/* Weight Slider with animated badge */}
+      <div>
+        <div className="flex items-center justify-between mb-2">
+          <label
+            htmlFor="gmg-cargo-weight"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#10243A]"
+          >
+            <Weight className="w-3.5 h-3.5 text-[#D6A83E]" />
+            {isRtl ? 'وزن الشحنة التقديري' : 'Estimated Cargo Weight'}
+          </label>
+          <motion.span
+            key={weightTons}
+            initial={reduced ? undefined : { scale: 0.9 }}
+            animate={{ scale: 1 }}
+            transition={SPRING_CONTROL}
+            className="px-2.5 py-0.5 rounded-md bg-[#10243A] text-[#F3D48B] font-mono text-xs font-bold tabular-nums"
+          >
+            {weightTons} {isRtl ? 'طن' : 'Tons'}
+          </motion.span>
         </div>
-
-        {/* Helpers Stepper Counter with vertical digit slide */}
-        <div className="flex items-center justify-between gap-3 bg-white border border-slate-200 rounded-lg px-3.5 py-2.5">
-          <div className="flex items-center gap-2">
-            <Users className="w-4 h-4 text-[#D6A83E]" />
-            <div>
-              <p className="text-xs font-semibold text-[#10243A]">
-                {isRtl ? 'عمال التحميل' : 'Loaders / Helpers'}
-              </p>
-              <p className="text-[11px] text-slate-500 tabular-nums">
-                {isRtl ? '+90 د.إ لكل عامل' : '+AED 90 per helper'}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => stepHelpers(-1)}
-              aria-label="Decrease helpers"
-              className="w-11 h-11 rounded-md border border-slate-300 bg-[#F2F5F8] hover:bg-slate-200 text-[#10243A] flex items-center justify-center cursor-pointer transition-colors"
-            >
-              <Minus className="w-4 h-4" />
-            </button>
-
-            <div className="w-8 h-8 overflow-hidden relative flex items-center justify-center">
-              <AnimatePresence mode="popLayout" initial={false} custom={helperDir}>
-                <motion.span
-                  key={helpers}
-                  custom={helperDir}
-                  initial={reduced ? { opacity: 1 } : { y: helperDir * 14, opacity: 0 }}
-                  animate={{ y: 0, opacity: 1 }}
-                  exit={reduced ? { opacity: 0 } : { y: helperDir * -14, opacity: 0 }}
-                  transition={{ duration: 0.2, ease: EASE_OUT }}
-                  className="font-mono font-bold text-base text-[#10243A] tabular-nums"
-                >
-                  {helpers}
-                </motion.span>
-              </AnimatePresence>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => stepHelpers(1)}
-              aria-label="Increase helpers"
-              className="w-11 h-11 rounded-md border border-slate-300 bg-[#F2F5F8] hover:bg-slate-200 text-[#10243A] flex items-center justify-center cursor-pointer transition-colors"
-            >
-              <Plus className="w-4 h-4" />
-            </button>
-          </div>
+        <input
+          id="gmg-cargo-weight"
+          type="range"
+          min={1}
+          max={Math.max(10, maxTons)}
+          step={1}
+          value={Math.min(weightTons, Math.max(10, maxTons))}
+          onChange={(e) => onChangeWeight(Number(e.target.value))}
+          className="w-full h-2 accent-[#D6A83E] bg-slate-300 rounded-lg cursor-pointer"
+        />
+        <div className="flex justify-between text-[10px] font-mono text-slate-500 mt-1 tabular-nums">
+          <span>1T</span>
+          <span>{Math.round(Math.max(10, maxTons) / 2)}T</span>
+          <span>{Math.max(10, maxTons)}T Max</span>
         </div>
       </div>
 
@@ -933,6 +793,7 @@ const CONFETTI_BURST = [
 
 export function BookingSuccessCard({
   bookingRef,
+  jobNumber,
   pickupLocation,
   deliveryLocation,
   loadingDate,
@@ -940,13 +801,13 @@ export function BookingSuccessCard({
   truckType,
   cargoLabel,
   weightTons,
-  helpers,
-  estimatedAed,
+  documentsCount = 0,
   whatsappHref,
   onReset,
   isRtl = false,
 }: {
   bookingRef: string;
+  jobNumber?: string;
   pickupLocation: string;
   deliveryLocation: string;
   loadingDate: string;
@@ -954,8 +815,7 @@ export function BookingSuccessCard({
   truckType: string;
   cargoLabel: string;
   weightTons: number;
-  helpers: number;
-  estimatedAed: number;
+  documentsCount?: number;
   whatsappHref: string;
   onReset: () => void;
   isRtl?: boolean;
@@ -972,17 +832,29 @@ export function BookingSuccessCard({
   };
 
   const summaryRows = [
+    ...(jobNumber?.trim()
+      ? [
+          {
+            label: isRtl ? 'رقم العمل / الطلب' : 'Job / Order No.',
+            value: jobNumber.trim(),
+          },
+        ]
+      : []),
     { label: isRtl ? 'المسار' : 'Route', value: `${pickupLocation} → ${deliveryLocation}` },
     { label: isRtl ? 'تاريخ ووقت التحميل' : 'Schedule', value: `${loadingDate} · ${timeSlot}` },
     { label: isRtl ? 'نوع الشاحنة' : 'Fleet Unit', value: truckType },
     {
       label: isRtl ? 'تفاصيل البضاعة' : 'Cargo Specs',
-      value: `${cargoLabel} · ${weightTons}T · ${helpers} ${isRtl ? 'عمال' : 'Helpers'}`,
+      value: `${cargoLabel} · ${weightTons}T`,
     },
-    {
-      label: isRtl ? 'السعر التقديري' : 'Estimated Rate',
-      value: isRtl ? `${estimatedAed.toLocaleString()} د.إ` : `AED ${estimatedAed.toLocaleString()}`,
-    },
+    ...(documentsCount > 0
+      ? [
+          {
+            label: isRtl ? 'المستندات المرفقة' : 'Documents',
+            value: isRtl ? `${documentsCount} مستندات` : `${documentsCount} attached`,
+          },
+        ]
+      : []),
   ];
 
   return (

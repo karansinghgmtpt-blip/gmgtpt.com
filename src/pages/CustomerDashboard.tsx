@@ -536,15 +536,32 @@ export function CustomerDashboard({ onNavigate }: { onNavigate: (path: string) =
                               >
                                 Details
                               </button>
-                              {b.documentPath && (
-                                <button
-                                  type="button"
-                                  onClick={() => void viewAuthorizedFile('bookings', b.documentPath!)}
-                                  className="text-[#10243A] underline cursor-pointer"
-                                >
-                                  Doc
-                                </button>
-                              )}
+                              {(() => {
+                                const docsCount =
+                                  b.documents && b.documents.length > 0
+                                    ? b.documents.length
+                                    : b.documentPath
+                                    ? 1
+                                    : 0;
+                                if (docsCount === 0) return null;
+                                const firstPath =
+                                  b.documents?.[0]?.storedFilename || b.documentPath!;
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (docsCount > 1) {
+                                        setSelectedBooking(b);
+                                      } else {
+                                        void viewAuthorizedFile('bookings', firstPath);
+                                      }
+                                    }}
+                                    className="text-[#10243A] underline cursor-pointer"
+                                  >
+                                    {docsCount > 1 ? `Docs (${docsCount})` : 'Doc'}
+                                  </button>
+                                );
+                              })()}
                             </td>
                           </tr>
                         );
@@ -1033,17 +1050,33 @@ export function CustomerDashboard({ onNavigate }: { onNavigate: (path: string) =
               )}
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200">
-                <div className="flex items-center gap-2">
-                  {selectedBooking.documentPath && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {(selectedBooking.documents && selectedBooking.documents.length > 0
+                    ? selectedBooking.documents
+                    : selectedBooking.documentPath
+                    ? [
+                        {
+                          id: -selectedBooking.id,
+                          bookingId: selectedBooking.id,
+                          originalName: selectedBooking.documentName || 'Attachment',
+                          storedFilename: selectedBooking.documentPath,
+                          mimeType: 'application/octet-stream',
+                          sizeBytes: 0,
+                          createdAt: selectedBooking.createdAt,
+                        },
+                      ]
+                    : []
+                  ).map((doc) => (
                     <button
+                      key={`${doc.id}-${doc.storedFilename}`}
                       type="button"
-                      onClick={() => void viewAuthorizedFile('bookings', selectedBooking.documentPath!)}
+                      onClick={() => void viewAuthorizedFile('bookings', doc.storedFilename)}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 rounded font-semibold text-[#10243A] hover:bg-slate-50 cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      Download Attachment
+                      {doc.originalName}
                     </button>
-                  )}
+                  ))}
                   {['pending', 'pending review', 'accepted', 'quoted'].includes(
                     (selectedBooking.status || '').toLowerCase()
                   ) && (

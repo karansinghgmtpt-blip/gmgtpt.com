@@ -220,15 +220,31 @@ export function CustomerDocumentCenter({
     }> = [];
 
     for (const b of bookings) {
-      if (b.documentPath) {
+      const bookingDocs =
+        b.documents && b.documents.length > 0
+          ? b.documents
+          : b.documentPath
+          ? [
+              {
+                id: -b.id,
+                bookingId: b.id,
+                originalName: b.documentName || `${b.bookingRef} Attachment`,
+                storedFilename: b.documentPath,
+                mimeType: 'application/octet-stream',
+                sizeBytes: 0,
+                createdAt: b.createdAt,
+              },
+            ]
+          : [];
+      for (const doc of bookingDocs) {
         items.push({
-          id: `bk-${b.id}`,
-          title: b.documentName || `${b.bookingRef} Attachment`,
+          id: `bk-${b.id}-${doc.id}`,
+          title: doc.originalName,
           kind: 'Booking Attachment',
           refCode: b.bookingRef,
           subtitle: `${b.pickupLocation} → ${b.deliveryLocation}`,
           date: b.loadingDate,
-          action: () => void onDownloadAuthorizedFile('bookings', b.documentPath!),
+          action: () => void onDownloadAuthorizedFile('bookings', doc.storedFilename),
         });
       }
     }

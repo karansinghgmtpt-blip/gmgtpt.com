@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import fs from 'fs';
 import nodemailer from 'nodemailer';
 
 export type SmtpFailureCategory =
@@ -720,19 +721,44 @@ function sanitizeHeader(input: string): string {
   return String(input).replace(/[\r\n]+/g, ' ').trim();
 }
 
+export interface MailAttachment {
+  filename: string;
+  path?: string;
+  content?: Buffer;
+  contentType?: string;
+}
+
 async function sendViaResendApi(params: {
   from: string;
   replyTo?: string;
   to: string;
+  cc?: string;
   subject: string;
   text: string;
   html: string;
+  attachments?: MailAttachment[];
 }): Promise<{ ok: boolean; error?: string; statusCode?: number }> {
   const apiKey = getResendApiKey();
   if (!apiKey) return { ok: false, error: 'RESEND_API_KEY not configured' };
 
+  const resendAttachments = (params.attachments || [])
+    .map((att) => {
+      try {
+        const buf =
+          att.content || (att.path && fs.existsSync(att.path) ? fs.readFileSync(att.path) : null);
+        if (!buf) return null;
+        return {
+          filename: att.filename,
+          content: buf.toString('base64'),
+        };
+      } catch {
+        return null;
+      }
+    })
+    .filter((x): x is { filename: string; content: string } => Boolean(x));
+
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 6000);
+  const timer = setTimeout(() => controller.abort(), 12000);
   try {
     const resp = await fetch('https://api.resend.com/emails', {
       method: 'POST',
@@ -744,9 +770,11 @@ async function sendViaResendApi(params: {
         from: formatResendFromHeader(params.from),
         ...(params.replyTo ? { reply_to: params.replyTo } : {}),
         to: [params.to],
+        ...(params.cc ? { cc: [params.cc] } : {}),
         subject: params.subject,
         text: params.text,
         html: params.html,
+        ...(resendAttachments.length > 0 ? { attachments: resendAttachments } : {}),
       }),
       signal: controller.signal,
     });
@@ -768,11 +796,13 @@ async function sendViaResendApi(params: {
 
 export async function sendMail(params: {
   to: string;
+  cc?: string;
   subject: string;
   text: string;
   html: string;
   flow?: string;
   replyTo?: string;
+  attachments?: MailAttachment[];
 }): Promise<EmailResult> {
   const started = Date.now();
   const flow = params.flow || 'GENERAL_EMAIL';
@@ -781,6 +811,7 @@ export async function sendMail(params: {
     readCleanMailerEnv('SMTP_FROM') || cfg.user || 'dispatch@gmgtransport.ae'
   );
   const resendKey = getResendApiKey();
+  const cleanCc = params.cc ? sanitizeHeader(params.cc) : undefined;
 
   // If RESEND_API_KEY is configured, deliver exclusively over HTTPS (port 443) without falling back to blocked SMTP ports
   if (resendKey) {
@@ -791,9 +822,11 @@ export async function sendMail(params: {
       from: resendFrom,
       replyTo,
       to: sanitizeHeader(params.to),
+      cc: cleanCc,
       subject: sanitizeHeader(params.subject),
       text: params.text,
       html: params.html,
+      attachments: params.attachments,
     });
     if (resendResult.ok) {
       const entry: EmailDiagnosticEntry = {
@@ -872,10 +905,12 @@ export async function sendMail(params: {
   const mailOptions = {
     from: `GMG TRANSPORT LLC <${from}>`,
     to: sanitizeHeader(params.to),
+    ...(cleanCc ? { cc: cleanCc } : {}),
     ...(params.replyTo ? { replyTo: sanitizeHeader(params.replyTo) } : {}),
     subject: sanitizeHeader(params.subject),
     text: params.text,
     html: params.html,
+    ...(params.attachments?.length ? { attachments: params.attachments } : {}),
   };
 
   try {
@@ -967,31 +1002,35 @@ export async function sendBookingEmails(params: {
   customerEmail: string;
   customerName: string;
   bookingRef: string;
+  jobNumber?: string | null;
   pickupLocation: string;
   deliveryLocation: string;
   containerSize: string;
   loadingDate: string;
 }) {
   const safeRef = escapeHtml(params.bookingRef);
+  const safeJob = params.jobNumber ? escapeHtml(params.jobNumber) : '';
   const safeName = escapeHtml(params.customerName);
   const safeEmail = escapeHtml(params.customerEmail);
   const safePickup = escapeHtml(params.pickupLocation);
   const safeDelivery = escapeHtml(params.deliveryLocation);
   const safeSize = escapeHtml(params.containerSize);
   const safeDate = escapeHtml(params.loadingDate);
+  const jobText = params.jobNumber ? ` | Job No.: ${params.jobNumber}` : '';
+  const jobHtml = params.jobNumber ? `<p><strong>Job / Order No.:</strong> ${safeJob}</p>` : '';
 
   await sendMail({
     to: params.adminEmail,
-    subject: `New Truck Booking Request: ${params.bookingRef}`,
-    text: `New booking request ${params.bookingRef} from ${params.customerName} (${params.customerEmail}). Route: ${params.pickupLocation} -> ${params.deliveryLocation}. Container: ${params.containerSize}. Loading date: ${params.loadingDate}. Status: Pending Review.`,
-    html: `<div style="font-family:sans-serif;color:#10243A"><h2>New Booking Request (${safeRef})</h2><p><strong>Customer:</strong> ${safeName} (${safeEmail})</p><p><strong>Route:</strong> ${safePickup} &rarr; ${safeDelivery}</p><p><strong>Equipment:</strong> ${safeSize} | <strong>Loading Date:</strong> ${safeDate}</p><p><strong>Status:</strong> Pending Review (requires dispatcher confirmation)</p></div>`,
+    subject: `New Truck Booking Request: ${params.bookingRef}${params.jobNumber ? ` (${params.jobNumber})` : ''}`,
+    text: `New booking request ${params.bookingRef}${jobText} from ${params.customerName} (${params.customerEmail}). Route: ${params.pickupLocation} -> ${params.deliveryLocation}. Container: ${params.containerSize}. Loading date: ${params.loadingDate}. Status: Pending Review.`,
+    html: `<div style="font-family:sans-serif;color:#10243A"><h2>New Booking Request (${safeRef})</h2>${jobHtml}<p><strong>Customer:</strong> ${safeName} (${safeEmail})</p><p><strong>Route:</strong> ${safePickup} &rarr; ${safeDelivery}</p><p><strong>Equipment:</strong> ${safeSize} | <strong>Loading Date:</strong> ${safeDate}</p><p><strong>Status:</strong> Pending Review (requires dispatcher confirmation)</p></div>`,
   });
 
   await sendMail({
     to: params.customerEmail,
     subject: `GMG TRANSPORT LLC – Booking Request Received (${params.bookingRef})`,
-    text: `Dear ${params.customerName},\n\nThank you for submitting your transport request (${params.bookingRef}). Our UAE dispatch team will review truck availability and confirm your booking shortly.\n\nRoute: ${params.pickupLocation} -> ${params.deliveryLocation}\nLoading Date: ${params.loadingDate}\n\nNote: This request is pending review and is not a confirmed dispatch until approved by our operations desk.\n\nGMG TRANSPORT LLC`,
-    html: `<div style="font-family:sans-serif;color:#10243A"><h2>Booking Request Received</h2><p>Dear ${safeName},</p><p>Your booking reference is <strong>${safeRef}</strong>.</p><p><strong>Route:</strong> ${safePickup} &rarr; ${safeDelivery}<br/><strong>Container:</strong> ${safeSize}<br/><strong>Requested Loading Date:</strong> ${safeDate}</p><p>Status: <strong>Pending Review</strong>. Our dispatch team will review fleet availability and confirm shortly.</p></div>`,
+    text: `Dear ${params.customerName},\n\nThank you for submitting your transport request (${params.bookingRef}${jobText}). Our UAE dispatch team will review truck availability and confirm your booking shortly.\n\nRoute: ${params.pickupLocation} -> ${params.deliveryLocation}\nLoading Date: ${params.loadingDate}\n\nNote: This request is pending review and is not a confirmed dispatch until approved by our operations desk.\n\nGMG TRANSPORT LLC`,
+    html: `<div style="font-family:sans-serif;color:#10243A"><h2>Booking Request Received</h2><p>Dear ${safeName},</p><p>Your booking reference is <strong>${safeRef}</strong>.</p>${jobHtml}<p><strong>Route:</strong> ${safePickup} &rarr; ${safeDelivery}<br/><strong>Container:</strong> ${safeSize}<br/><strong>Requested Loading Date:</strong> ${safeDate}</p><p>Status: <strong>Pending Review</strong>. Our dispatch team will review fleet availability and confirm shortly.</p></div>`,
   });
 }
 
@@ -1213,6 +1252,11 @@ export async function sendDriverAssignmentEmail(params: {
   pickupLocation: string;
   deliveryLocation: string;
   scheduledDate: string;
+  ccEmail?: string;
+  subject?: string;
+  text?: string;
+  html?: string;
+  attachments?: MailAttachment[];
 }) {
   const safeDriver = escapeHtml(params.driverName);
   const safeTrip = escapeHtml(params.tripRef);
@@ -1222,9 +1266,16 @@ export async function sendDriverAssignmentEmail(params: {
 
   return sendMail({
     to: params.driverEmail,
-    subject: `Trip Assigned: ${params.tripRef} (${params.scheduledDate})`,
-    text: `Hello ${params.driverName}, trip ${params.tripRef} has been assigned to you for ${params.scheduledDate}. Pickup: ${params.pickupLocation}. Delivery: ${params.deliveryLocation}. Please log in to the GMG Driver Portal to update trip milestones.`,
-    html: `<div style="font-family:sans-serif;color:#10243A"><h2>New Trip Assignment (${safeTrip})</h2><p>Hello ${safeDriver},</p><p><strong>Scheduled Date:</strong> ${safeDate}</p><p><strong>Pickup:</strong> ${safePickup}</p><p><strong>Delivery:</strong> ${safeDelivery}</p></div>`,
+    cc: params.ccEmail || undefined,
+    subject: params.subject || `Trip Assigned: ${params.tripRef} (${params.scheduledDate})`,
+    text:
+      params.text ||
+      `Hello ${params.driverName}, trip ${params.tripRef} has been assigned to you for ${params.scheduledDate}. Pickup: ${params.pickupLocation}. Delivery: ${params.deliveryLocation}. Please log in to the GMG Driver Portal to update trip milestones.`,
+    html:
+      params.html ||
+      `<div style="font-family:sans-serif;color:#10243A"><h2>New Trip Assignment (${safeTrip})</h2><p>Hello ${safeDriver},</p><p><strong>Scheduled Date:</strong> ${safeDate}</p><p><strong>Pickup:</strong> ${safePickup}</p><p><strong>Delivery:</strong> ${safeDelivery}</p></div>`,
+    attachments: params.attachments,
+    flow: 'DRIVER_JOB_ASSIGNMENT',
   });
 }
 

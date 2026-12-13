@@ -161,6 +161,7 @@ export const bookings = pgTable(
   {
     id: serial('id').primaryKey(),
     bookingRef: text('booking_ref').notNull().unique(),
+    jobNumber: text('job_number'),
     customerUserId: integer('customer_user_id').references(() => users.id),
     customerName: text('customer_name').notNull(),
     companyName: text('company_name').notNull(),
@@ -212,6 +213,19 @@ export const trips = pgTable(
     containerSize: text('container_size').notNull(),
     containerNumber: text('container_number'),
     scheduledDate: text('scheduled_date').notNull(),
+    scheduledTime: text('scheduled_time'),
+    pickupContact: text('pickup_contact'),
+    dropoffContact: text('dropoff_contact'),
+    cargoDescription: text('cargo_description'),
+    vehicleRequired: text('vehicle_required'),
+    vehiclePlate: text('vehicle_plate'),
+    messageLanguage: text('message_language'),
+    ccEmail: text('cc_email'),
+    dispatcherName: text('dispatcher_name'),
+    dispatcherPhone: text('dispatcher_phone'),
+    dispatchLogSummary: text('dispatch_log_summary'),
+    documentsSentVia: text('documents_sent_via'),
+    driverConfirmedAt: timestamp('driver_confirmed_at'),
     status: text('status').notNull().default('Assigned'), // 'Assigned' | 'Reached Pickup' | 'Loaded' | 'In Transit' | 'Delivered'
     podPhotoPath: text('pod_photo_path'),
     podNotes: text('pod_notes'),
@@ -520,4 +534,35 @@ export const deviceTokens = pgTable(
   },
   () => [appRlsPolicy('rls_device_tokens_app')]
 );
+
+export const bookingDocuments = pgTable(
+  'booking_documents',
+  {
+    id: serial('id').primaryKey(),
+    bookingId: integer('booking_id')
+      .references(() => bookings.id, { onDelete: 'cascade' })
+      .notNull(),
+    originalName: text('original_name').notNull(),
+    storedFilename: text('stored_filename').notNull().unique(),
+    mimeType: text('mime_type').notNull(),
+    sizeBytes: integer('size_bytes').notNull(),
+    sha256: text('sha256').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  }
+);
+
+export const tripDocuments = pgTable('trip_documents', {
+  id: serial('id').primaryKey(),
+  tripId: integer('trip_id')
+    .references(() => trips.id, { onDelete: 'cascade' })
+    .notNull(),
+  docCategory: text('doc_category').notNull(),
+  originalName: text('original_name').notNull(),
+  attachmentFilename: text('attachment_filename').notNull(),
+  storedFilename: text('stored_filename').notNull().unique(),
+  mimeType: text('mime_type').notNull(),
+  sizeBytes: integer('size_bytes').notNull(),
+  sha256: text('sha256').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
 

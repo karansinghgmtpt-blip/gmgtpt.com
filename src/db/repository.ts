@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, lt, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, lt, ne, sql } from 'drizzle-orm';
 import crypto from 'crypto';
 import { db, hasDatabaseConfig, pool } from './index.ts';
 import { hashPassword, readCleanEnvSecret } from '../lib/security.ts';
@@ -19,6 +19,7 @@ import {
   auditLogs,
   authLockouts,
   bookingAlerts,
+  bookingDocuments,
   bookings,
   companyLicenses,
   customerDocuments,
@@ -39,6 +40,7 @@ import {
   quotations,
   settings,
   siteContent,
+  tripDocuments,
   trips,
   users,
   webauthnCredentials,
@@ -182,6 +184,7 @@ CREATE TABLE IF NOT EXISTS bookings (
 );
 
 ALTER TABLE bookings ADD COLUMN IF NOT EXISTS loading_time TEXT;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS job_number TEXT;
 ALTER TABLE bookings ADD COLUMN IF NOT EXISTS provider_name TEXT;
 ALTER TABLE bookings ADD COLUMN IF NOT EXISTS accepted_at TIMESTAMP;
 ALTER TABLE bookings ADD COLUMN IF NOT EXISTS accepted_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL;
@@ -203,6 +206,19 @@ CREATE TABLE IF NOT EXISTS trips (
   container_size TEXT NOT NULL,
   container_number TEXT,
   scheduled_date TEXT NOT NULL,
+  scheduled_time TEXT,
+  pickup_contact TEXT,
+  dropoff_contact TEXT,
+  cargo_description TEXT,
+  vehicle_required TEXT,
+  vehicle_plate TEXT,
+  message_language TEXT,
+  cc_email TEXT,
+  dispatcher_name TEXT,
+  dispatcher_phone TEXT,
+  dispatch_log_summary TEXT,
+  documents_sent_via TEXT,
+  driver_confirmed_at TIMESTAMP,
   status TEXT NOT NULL DEFAULT 'Assigned',
   pod_photo_path TEXT,
   pod_notes TEXT,
@@ -210,6 +226,20 @@ CREATE TABLE IF NOT EXISTS trips (
   created_at TIMESTAMP NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS scheduled_time TEXT;
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS pickup_contact TEXT;
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS dropoff_contact TEXT;
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS cargo_description TEXT;
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS vehicle_required TEXT;
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS vehicle_plate TEXT;
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS message_language TEXT;
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS cc_email TEXT;
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS dispatcher_name TEXT;
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS dispatcher_phone TEXT;
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS dispatch_log_summary TEXT;
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS documents_sent_via TEXT;
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS driver_confirmed_at TIMESTAMP;
 
 CREATE TABLE IF NOT EXISTS quotations (
   id SERIAL PRIMARY KEY,
@@ -457,6 +487,30 @@ CREATE TABLE IF NOT EXISTS device_tokens (
   created_at TIMESTAMP NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS booking_documents (
+  id SERIAL PRIMARY KEY,
+  booking_id INTEGER NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+  original_name TEXT NOT NULL,
+  stored_filename TEXT NOT NULL UNIQUE,
+  mime_type TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  sha256 TEXT NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS trip_documents (
+  id SERIAL PRIMARY KEY,
+  trip_id INTEGER NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+  doc_category TEXT NOT NULL,
+  original_name TEXT NOT NULL,
+  attachment_filename TEXT NOT NULL,
+  stored_filename TEXT NOT NULL UNIQUE,
+  mime_type TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  sha256 TEXT NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
 `;
 
 async function ensureSchemaBootstrap(): Promise<void> {
@@ -471,7 +525,11 @@ async function ensureSchemaBootstrap(): Promise<void> {
     c: string | null;
     n: string | null;
     dt: string | null;
+    bd: string | null;
+    td: string | null;
     col: number | null;
+    jobCol: number | null;
+    trpCol: number | null;
     enqCol: number | null;
     pubDrvCol: number | null;
   }>(
@@ -481,7 +539,11 @@ async function ensureSchemaBootstrap(): Promise<void> {
        to_regclass('public.company_licenses') AS c,
        to_regclass('public.notifications') AS n,
        to_regclass('public.device_tokens') AS dt,
+       to_regclass('public.booking_documents') AS bd,
+       to_regclass('public.trip_documents') AS td,
        (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'bookings' AND column_name = 'loading_time' LIMIT 1) AS col,
+       (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'bookings' AND column_name = 'job_number' LIMIT 1) AS "jobCol",
+       (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'trips' AND column_name = 'dispatch_log_summary' LIMIT 1) AS "trpCol",
        (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'enquiries' AND column_name = 'preferred_date' LIMIT 1) AS "enqCol",
        (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'public_drivers' AND column_name = 'license_number' LIMIT 1) AS "pubDrvCol"`
   );
@@ -492,7 +554,11 @@ async function ensureSchemaBootstrap(): Promise<void> {
     row?.c &&
     row?.n &&
     row?.dt &&
+    row?.bd &&
+    row?.td &&
     row?.col === 1 &&
+    row?.jobCol === 1 &&
+    row?.trpCol === 1 &&
     row?.enqCol === 1 &&
     row?.pubDrvCol === 1
   ) {
@@ -1815,6 +1881,73 @@ export async function getAdminOverviewStats() {
   }
 }
 
+export async function attachDocumentsToBookings<
+  T extends { id: number; documentName?: string | null; documentPath?: string | null; createdAt?: Date | string }
+>(rows: T[]) {
+  if (rows.length === 0) {
+    return rows.map((r) => ({ ...r, documents: [] as Array<typeof bookingDocuments.$inferSelect> }));
+  }
+  const ids = rows.map((r) => r.id);
+  const docRows = await db
+    .select()
+    .from(bookingDocuments)
+    .where(inArray(bookingDocuments.bookingId, ids))
+    .orderBy(asc(bookingDocuments.id));
+
+  const byBooking = new Map<number, Array<typeof bookingDocuments.$inferSelect>>();
+  for (const doc of docRows) {
+    const arr = byBooking.get(doc.bookingId) || [];
+    arr.push(doc);
+    byBooking.set(doc.bookingId, arr);
+  }
+
+  return rows.map((b) => {
+    const docs = byBooking.get(b.id) || [];
+    if (docs.length === 0 && b.documentPath) {
+      return {
+        ...b,
+        documents: [
+          {
+            id: -b.id,
+            bookingId: b.id,
+            originalName: b.documentName || b.documentPath,
+            storedFilename: b.documentPath,
+            mimeType: 'application/octet-stream',
+            sizeBytes: 0,
+            sha256: '',
+            createdAt: b.createdAt instanceof Date ? b.createdAt : new Date(b.createdAt || Date.now()),
+          },
+        ],
+      };
+    }
+    return { ...b, documents: docs };
+  });
+}
+
+export async function attachDocumentsToTrips<T extends { id: number }>(rows: T[]) {
+  if (rows.length === 0) {
+    return rows.map((r) => ({ ...r, documents: [] as Array<typeof tripDocuments.$inferSelect> }));
+  }
+  const ids = rows.map((r) => r.id);
+  const docRows = await db
+    .select()
+    .from(tripDocuments)
+    .where(inArray(tripDocuments.tripId, ids))
+    .orderBy(asc(tripDocuments.id));
+
+  const byTrip = new Map<number, Array<typeof tripDocuments.$inferSelect>>();
+  for (const doc of docRows) {
+    const arr = byTrip.get(doc.tripId) || [];
+    arr.push(doc);
+    byTrip.set(doc.tripId, arr);
+  }
+
+  return rows.map((t) => ({
+    ...t,
+    documents: byTrip.get(t.id) || [],
+  }));
+}
+
 export {
   db,
   users,
@@ -1824,7 +1957,9 @@ export {
   passwordResets,
   authLockouts,
   bookings,
+  bookingDocuments,
   trips,
+  tripDocuments,
   quotations,
   invoices,
   payments,

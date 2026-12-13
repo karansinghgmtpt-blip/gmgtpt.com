@@ -52,6 +52,7 @@ import { GmailWorkspace } from '../components/GmailWorkspace';
 import { FormsWorkspace } from '../components/FormsWorkspace';
 import { DocsWorkspace } from '../components/DocsWorkspace';
 import { FirestoreErrorBoundary } from '../components/FirestoreErrorBoundary';
+import { AdminDispatchPanel, type NewTripDraft } from '../components/AdminDispatchPanel';
 import { ForbiddenPage } from './ForbiddenPage';
 import type {
   AuditLogRecord,
@@ -218,16 +219,28 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
     assignedTruckId: '',
     notes: '',
   });
-  const [newTrip, setNewTrip] = useState({
+  const [newTrip, setNewTrip] = useState<NewTripDraft>({
     bookingId: '',
+    tripRef: '',
     driverId: '',
     fleetId: '',
     customerName: '',
     pickupLocation: '',
+    pickupContact: '',
     deliveryLocation: '',
+    dropoffContact: '',
+    cargoDescription: '',
     containerSize: '40ft',
     containerNumber: '',
+    vehicleRequired: '',
+    vehiclePlate: '',
     scheduledDate: new Date().toISOString().slice(0, 10),
+    scheduledTime: '09:00',
+    messageLanguage: 'English',
+    ccEmail: '',
+    dispatcherName: '',
+    dispatcherPhone: '+971 50 272 8715',
+    bookingDocumentIds: [],
   });
   const [newQuote, setNewQuote] = useState({
     bookingId: '',
@@ -1033,6 +1046,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                       <th className="py-3 px-4">Customer</th>
                       <th className="py-3 px-4">Route & Distance</th>
                       <th className="py-3 px-4">Equipment / Date</th>
+                      <th className="py-3 px-4">Documents</th>
                       <th className="py-3 px-4">Status</th>
                       <th className="py-3 px-4">Actions</th>
                     </tr>
@@ -1040,28 +1054,37 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                   <tbody className="divide-y divide-slate-200">
                     {bookingsList.length === 0 ? (
                       <tr>
-                        <td colSpan={6} className="py-8 text-center text-slate-500">
+                        <td colSpan={7} className="py-8 text-center text-slate-500">
                           No booking requests submitted yet.
                         </td>
                       </tr>
                     ) : (
-                      bookingsList.map((b) => (
+                      bookingsList.map((b) => {
+                        const attachedDocs =
+                          b.documents && b.documents.length > 0
+                            ? b.documents
+                            : b.documentPath
+                            ? [
+                                {
+                                  id: -b.id,
+                                  bookingId: b.id,
+                                  originalName: b.documentName || b.documentPath,
+                                  storedFilename: b.documentPath,
+                                  mimeType: 'application/octet-stream',
+                                  sizeBytes: 0,
+                                  createdAt: b.createdAt,
+                                },
+                              ]
+                            : [];
+
+                        return (
                         <tr key={b.id} className="align-top">
                           <td className="py-3 px-4 font-mono font-semibold text-[#10243A]">
-                            {b.bookingRef}
-                            {b.documentPath && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void downloadFileAuth(
-                                    `/api/uploads/bookings/${encodeURIComponent(b.documentPath!)}`,
-                                    b.documentName || b.documentPath!
-                                  )
-                                }
-                                className="block mt-1 text-[11px] text-blue-700 underline cursor-pointer"
-                              >
-                                Doc: {b.documentName || 'File'}
-                              </button>
+                            <p>{b.bookingRef}</p>
+                            {b.jobNumber && (
+                              <span className="inline-block mt-1 px-1.5 py-0.5 bg-amber-50 border border-amber-200 text-amber-900 rounded text-[10px]">
+                                Job: {b.jobNumber}
+                              </span>
                             )}
                           </td>
                           <td className="py-3 px-4">
@@ -1090,6 +1113,44 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                             <p className="font-mono mt-1">{b.loadingDate}</p>
                             {b.loadingTime && (
                               <p className="text-[11px] text-slate-500 font-mono">{b.loadingTime}</p>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 max-w-[220px]">
+                            {attachedDocs.length === 0 ? (
+                              <span className="text-slate-400">No documents attached</span>
+                            ) : (
+                              <div className="space-y-1">
+                                {attachedDocs.map((doc) => {
+                                  const sizeLabel =
+                                    doc.sizeBytes > 0
+                                      ? doc.sizeBytes < 1024 * 1024
+                                        ? `${Math.max(1, Math.round(doc.sizeBytes / 1024))} KB`
+                                        : `${(doc.sizeBytes / (1024 * 1024)).toFixed(2)} MB`
+                                      : null;
+                                  return (
+                                    <button
+                                      key={`${doc.id}-${doc.storedFilename}`}
+                                      type="button"
+                                      onClick={() =>
+                                        void downloadFileAuth(
+                                          `/api/uploads/bookings/${encodeURIComponent(doc.storedFilename)}`,
+                                          doc.originalName
+                                        )
+                                      }
+                                      className="flex items-center gap-1.5 text-left text-[11px] text-blue-700 hover:text-blue-900 underline cursor-pointer max-w-full"
+                                      title={`Download ${doc.originalName}`}
+                                    >
+                                      <Download className="w-3 h-3 shrink-0" />
+                                      <span className="truncate">{doc.originalName}</span>
+                                      {sizeLabel && (
+                                        <span className="text-slate-500 no-underline shrink-0 tabular-nums">
+                                          ({sizeLabel})
+                                        </span>
+                                      )}
+                                    </button>
+                                  );
+                                })}
+                              </div>
                             )}
                           </td>
                           <td className="py-3 px-4 space-y-2">
@@ -1185,11 +1246,16 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                                 setNewTrip((t) => ({
                                   ...t,
                                   bookingId: String(b.id),
+                                  tripRef: b.jobNumber || '',
                                   customerName: b.companyName,
                                   pickupLocation: b.pickupLocation,
+                                  pickupContact: `${b.customerName} (${b.phone})`,
                                   deliveryLocation: b.deliveryLocation,
                                   containerSize: b.containerSize,
+                                  vehicleRequired: b.truckType || '',
                                   scheduledDate: b.loadingDate,
+                                  scheduledTime: b.loadingTime || '09:00',
+                                  bookingDocumentIds: (b.documents || []).map((d) => d.id),
                                 }));
                                 setActive('trips');
                               }}
@@ -1199,7 +1265,8 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                             </button>
                           </td>
                         </tr>
-                      ))
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
@@ -1891,171 +1958,22 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
               </div>
             )}
 
-            {/* 7. TRIP MANAGEMENT */}
+            {/* 7. TRIP MANAGEMENT & DISPATCH ASSISTANT */}
             {active === 'trips' && (
-              <div className="space-y-6">
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    const res = await apiFetch('/api/admin/trips', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({
-                        ...newTrip,
-                        bookingId: newTrip.bookingId ? Number(newTrip.bookingId) : null,
-                        driverId: Number(newTrip.driverId),
-                        fleetId: newTrip.fleetId ? Number(newTrip.fleetId) : null,
-                      }),
-                    });
-                    const data = await safeParseJson(res);
-                    if (!res.ok) {
-                      setError(data.error || 'Failed to assign trip.');
-                      return;
-                    }
-                    flash(`Trip ${data.trip.tripRef} dispatched & driver notified.`);
-                    await loadAll();
-                  }}
-                  className="bg-white border border-slate-200 rounded-lg p-6 space-y-4"
-                >
-                  <h2 className="font-display font-bold text-base text-[#10243A]">
-                    Dispatch & Assign Trip
-                  </h2>
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-                    <select
-                      required
-                      value={newTrip.driverId}
-                      onChange={(e) => setNewTrip({ ...newTrip, driverId: e.target.value })}
-                      className="px-3 py-2 border border-slate-300 rounded-md bg-white"
-                    >
-                      <option value="">Select Driver *</option>
-                      {driversList.map((d) => (
-                        <option key={d.id} value={d.id}>
-                          {d.fullName} ({d.status})
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      value={newTrip.fleetId}
-                      onChange={(e) => setNewTrip({ ...newTrip, fleetId: e.target.value })}
-                      className="px-3 py-2 border border-slate-300 rounded-md bg-white"
-                    >
-                      <option value="">Select Truck Unit</option>
-                      {fleetList.map((f) => (
-                        <option key={f.id} value={f.id}>
-                          {f.unitCode} — {f.truckType} ({f.status})
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="text"
-                      required
-                      placeholder="Customer / Company *"
-                      value={newTrip.customerName}
-                      onChange={(e) => setNewTrip({ ...newTrip, customerName: e.target.value })}
-                      className="px-3 py-2 border border-slate-300 rounded-md"
-                    />
-                    <input
-                      type="text"
-                      required
-                      placeholder="Pickup Location *"
-                      value={newTrip.pickupLocation}
-                      onChange={(e) => setNewTrip({ ...newTrip, pickupLocation: e.target.value })}
-                      className="px-3 py-2 border border-slate-300 rounded-md"
-                    />
-                    <input
-                      type="text"
-                      required
-                      placeholder="Delivery Location *"
-                      value={newTrip.deliveryLocation}
-                      onChange={(e) =>
-                        setNewTrip({ ...newTrip, deliveryLocation: e.target.value })
-                      }
-                      className="px-3 py-2 border border-slate-300 rounded-md"
-                    />
-                    <input
-                      type="text"
-                      placeholder="Container No. (Optional)"
-                      value={newTrip.containerNumber}
-                      onChange={(e) =>
-                        setNewTrip({ ...newTrip, containerNumber: e.target.value })
-                      }
-                      className="px-3 py-2 border border-slate-300 rounded-md font-mono"
-                    />
-                    <input
-                      type="text"
-                      required
-                      placeholder="Container Size (20ft/40ft)"
-                      value={newTrip.containerSize}
-                      onChange={(e) => setNewTrip({ ...newTrip, containerSize: e.target.value })}
-                      className="px-3 py-2 border border-slate-300 rounded-md"
-                    />
-                    <input
-                      type="date"
-                      required
-                      value={newTrip.scheduledDate}
-                      onChange={(e) => setNewTrip({ ...newTrip, scheduledDate: e.target.value })}
-                      className="px-3 py-2 border border-slate-300 rounded-md"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#10243A] text-white text-xs font-semibold rounded-md cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    Dispatch Trip
-                  </button>
-                </form>
-
-                <div className="bg-white border border-slate-200 rounded-lg overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-[#F2F5F8] border-b border-slate-200 text-slate-600">
-                      <tr>
-                        <th className="py-3 px-4">Trip #</th>
-                        <th className="py-3 px-4">Customer</th>
-                        <th className="py-3 px-4">Route</th>
-                        <th className="py-3 px-4">Date / Container</th>
-                        <th className="py-3 px-4">Status</th>
-                        <th className="py-3 px-4">POD</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200">
-                      {tripsList.map((t) => (
-                        <tr key={t.id}>
-                          <td className="py-3 px-4 font-mono font-semibold text-[#10243A]">
-                            {t.tripRef}
-                          </td>
-                          <td className="py-3 px-4">{t.customerName}</td>
-                          <td className="py-3 px-4">
-                            {t.pickupLocation} → {t.deliveryLocation}
-                          </td>
-                          <td className="py-3 px-4 font-mono">
-                            {t.scheduledDate} · {t.containerSize}
-                          </td>
-                          <td className="py-3 px-4 font-semibold text-[#10243A]">{t.status}</td>
-                          <td className="py-3 px-4">
-                            {t.podPhotoPath ? (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void downloadFileAuth(
-                                    `/api/uploads/pod/${encodeURIComponent(t.podPhotoPath!)}`,
-                                    t.podPhotoPath!
-                                  )
-                                }
-                                className="text-emerald-700 underline cursor-pointer"
-                              >
-                                View POD
-                              </button>
-                            ) : (
-                              'Pending'
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
+              <AdminDispatchPanel
+                newTrip={newTrip}
+                setNewTrip={setNewTrip}
+                driversList={driversList}
+                fleetList={fleetList}
+                bookingsList={bookingsList}
+                tripsList={tripsList}
+                apiFetch={apiFetch}
+                loadAll={loadAll}
+                flash={flash}
+                setError={setError}
+                downloadFileAuth={downloadFileAuth}
+                defaultDispatcherName={user.name}
+              />
             )}
 
             {/* 8. INVOICE MANAGEMENT */}

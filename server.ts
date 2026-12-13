@@ -18,8 +18,11 @@ import {
 import * as OTPAuth from 'otpauth';
 import QRCode from 'qrcode';
 import {
+  attachDocumentsToBookings,
+  attachDocumentsToTrips,
   auditLogs,
   bookingAlerts,
+  bookingDocuments,
   bookings,
   checkPersistentAccountLockout,
   clearPersistentAccountLockout,
@@ -55,6 +58,7 @@ import {
   settings,
   siteContent,
   syncAuthorizedAdminEmailsCache,
+  tripDocuments,
   trips,
   users,
   webauthnCredentials,
@@ -206,10 +210,18 @@ import {
   registerNotificationSseClient,
   rejectBookingAtomic,
 } from './src/lib/notifications.ts';
+import {
+  buildDispatchLogEntry,
+  buildDriverDispatchEmail,
+  buildDriverWhatsAppMessage,
+  buildWhatsAppDirectUrl,
+  formatJobAttachmentFilename,
+} from './src/lib/dispatchAssistant.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const UPLOAD_ROOT = path.resolve(process.cwd(), 'uploads');
 const BOOKING_UPLOAD_DIR = path.join(UPLOAD_ROOT, 'bookings');
+const TRIP_UPLOAD_DIR = path.join(UPLOAD_ROOT, 'trips');
 const POD_UPLOAD_DIR = path.join(UPLOAD_ROOT, 'pod');
 const CUSTOMER_DOC_UPLOAD_DIR = path.join(UPLOAD_ROOT, 'documents');
 
@@ -468,6 +480,7 @@ async function notifyBookingSubscribers(params: {
 }
 
 fs.mkdirSync(BOOKING_UPLOAD_DIR, { recursive: true });
+fs.mkdirSync(TRIP_UPLOAD_DIR, { recursive: true });
 fs.mkdirSync(POD_UPLOAD_DIR, { recursive: true });
 fs.mkdirSync(CUSTOMER_DOC_UPLOAD_DIR, { recursive: true });
 
@@ -501,9 +514,63 @@ function makeMulter(destDir: string, allowedMimes: Set<string>) {
   });
 }
 
-const bookingUpload = makeMulter(BOOKING_UPLOAD_DIR, ALLOWED_DOC_MIMES);
+const BOOKING_ALLOWED_EXTS = new Set(['.pdf', '.jpg', '.jpeg', '.png', '.docx']);
+const BOOKING_ALLOWED_MIMES = new Set([
+  'application/pdf',
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+]);
+
+const bookingUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, BOOKING_UPLOAD_DIR),
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname).toLowerCase().replace(/[^a-z0-9.]/g, '');
+      const safeExt = ext || '.bin';
+      cb(null, `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${safeExt}`);
+    },
+  }),
+  limits: { fileSize: 10 * 1024 * 1024, files: 12 },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const mime = (file.mimetype || '').toLowerCase();
+    const isDocxGenericMime =
+      ext === '.docx' &&
+      (!mime || mime === 'application/octet-stream' || mime === 'application/zip');
+    if (BOOKING_ALLOWED_EXTS.has(ext) && (BOOKING_ALLOWED_MIMES.has(mime) || isDocxGenericMime)) {
+      cb(null, true);
+    } else {
+      cb(new Error('Unsupported file type. Allowed formats: PDF, JPG, PNG, and DOCX.'));
+    }
+  },
+});
 const podUpload = makeMulter(POD_UPLOAD_DIR, ALLOWED_IMG_MIMES);
 const customerDocUpload = makeMulter(CUSTOMER_DOC_UPLOAD_DIR, ALLOWED_DOC_MIMES);
+const tripUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, TRIP_UPLOAD_DIR),
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname).toLowerCase().replace(/[^a-z0-9.]/g, '');
+      const safeExt = ext || '.pdf';
+      cb(null, `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${safeExt}`);
+    },
+  }),
+  limits: { fileSize: 10 * 1024 * 1024, files: 12 },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const mime = (file.mimetype || '').toLowerCase();
+    const isDocxGenericMime =
+      ext === '.docx' &&
+      (!mime || mime === 'application/octet-stream' || mime === 'application/zip');
+    if (BOOKING_ALLOWED_EXTS.has(ext) && (BOOKING_ALLOWED_MIMES.has(mime) || isDocxGenericMime)) {
+      cb(null, true);
+    } else {
+      cb(new Error('Unsupported file type. Allowed formats: PDF, JPG, PNG, and DOCX.'));
+    }
+  },
+});
 
 async function startServer() {
   const app = express();
@@ -787,47 +854,88 @@ async function startServer() {
   });
 
   // Public booking submission (defaults strictly to 'Pending Review')
+  const extractBookingFiles = (req: AuthRequest): Express.Multer.File[] => {
+    const collected: Express.Multer.File[] = [];
+    if (req.file) collected.push(req.file);
+    const filesMap = req.files as Record<string, Express.Multer.File[]> | undefined;
+    if (filesMap && typeof filesMap === 'object') {
+      if (Array.isArray(filesMap.documents)) collected.push(...filesMap.documents);
+      if (Array.isArray(filesMap.document)) collected.push(...filesMap.document);
+    }
+    return collected;
+  };
+
   app.post(
     '/api/bookings',
     publicWriteRateLimiter,
     optionalAuth,
     (req, res, next) => {
-      bookingUpload.single('document')(req, res, (err) => {
+      bookingUpload.fields([
+        { name: 'documents', maxCount: 12 },
+        { name: 'document', maxCount: 1 },
+      ])(req, res, (err: any) => {
         if (err) {
-          return res.status(400).json({ error: err.message || 'Invalid file upload' });
+          if (err instanceof multer.MulterError) {
+            if (err.code === 'LIMIT_FILE_SIZE') {
+              return res.status(400).json({ error: 'Each file must be 10 MB or smaller.' });
+            }
+            if (err.code === 'LIMIT_FILE_COUNT' || err.code === 'LIMIT_UNEXPECTED_FILE') {
+              return res.status(400).json({ error: 'You can upload up to 12 documents per booking.' });
+            }
+          }
+          return res.status(400).json({ error: err.message || 'Invalid file upload.' });
         }
         next();
       });
     },
-    async (req, res, next) => {
+    async (req: AuthRequest, res, next) => {
       await verifyTurnstile(req, res, next);
-      if (res.headersSent && req.file?.path && fs.existsSync(req.file.path)) {
-        try {
-          fs.unlinkSync(req.file.path);
-        } catch {
-          // Ignore cleanup failure
+      if (res.headersSent) {
+        for (const file of extractBookingFiles(req)) {
+          if (file?.path && fs.existsSync(file.path)) {
+            try {
+              fs.unlinkSync(file.path);
+            } catch {
+              // Ignore cleanup failure
+            }
+          }
         }
       }
     },
     async (req: AuthRequest, res) => {
-      const cleanupUploadedFile = () => {
-        if (req.file?.path && fs.existsSync(req.file.path)) {
-          try {
-            fs.unlinkSync(req.file.path);
-          } catch {
-            // Ignore cleanup failure
+      const uploadedFiles = extractBookingFiles(req);
+      const cleanupUploadedFiles = () => {
+        for (const file of uploadedFiles) {
+          if (file?.path && fs.existsSync(file.path)) {
+            try {
+              fs.unlinkSync(file.path);
+            } catch {
+              // Ignore cleanup failure
+            }
           }
         }
       };
 
       try {
         await ensureInitialSeed();
-        if (req.file) {
-          const inspection = inspectUploadedFileOnDisk(req.file.path, req.file.originalname, true);
-          const avScan = inspection.safe ? await scanFileWithClamAv(req.file.path) : { clean: true, scanned: false };
+        if (uploadedFiles.length > 12) {
+          cleanupUploadedFiles();
+          return res.status(400).json({ error: 'You can upload up to 12 documents per booking.' });
+        }
+
+        const inspectedDocs: Array<{ file: Express.Multer.File; detectedMime: string; sha256: string }> = [];
+        for (const file of uploadedFiles) {
+          const inspection = inspectUploadedFileOnDisk(file.path, file.originalname, true, {
+            allowDocx: true,
+          });
+          const avScan = inspection.safe
+            ? await scanFileWithClamAv(file.path)
+            : { clean: true, scanned: false };
           if (!inspection.safe || !avScan.clean) {
-            cleanupUploadedFile();
-            const blockReason = (!inspection.safe ? inspection.reason : avScan.reason) || 'File failed security inspection';
+            cleanupUploadedFiles();
+            const blockReason =
+              (!inspection.safe ? inspection.reason : avScan.reason) ||
+              'File failed security inspection.';
             await recordSecurityEvent({
               severity: 'high',
               category: 'MALICIOUS_UPLOAD',
@@ -835,12 +943,18 @@ async function startServer() {
               actorEmail: req.user?.email || cleanString(req.body?.email, 160) || 'guest',
               actorRole: req.user?.role || 'guest',
               entityType: 'upload',
-              entityId: req.file.originalname.slice(0, 80),
+              entityId: file.originalname.slice(0, 80),
               details: blockReason,
               ipAddress: req.ip,
             });
             return res.status(400).json({ error: blockReason });
           }
+          const fileSha = sha256Hex(fs.readFileSync(file.path));
+          inspectedDocs.push({
+            file,
+            detectedMime: inspection.detectedMime || file.mimetype || 'application/octet-stream',
+            sha256: fileSha,
+          });
         }
 
         const customerName = cleanString(req.body.customerName, 120);
@@ -853,6 +967,7 @@ async function startServer() {
         const truckType = cleanString(req.body.truckType, 80);
         const loadingDate = cleanString(req.body.loadingDate, 40);
         const loadingTime = cleanString(req.body.loadingTime || req.body.timeSlot, 60);
+        const jobNumber = cleanSingleLineString(req.body.jobNumber, 80);
         const additionalInstructions = cleanString(req.body.additionalInstructions, 1200);
 
         if (
@@ -866,7 +981,7 @@ async function startServer() {
           !truckType ||
           !loadingDate
         ) {
-          cleanupUploadedFile();
+          cleanupUploadedFiles();
           return res.status(400).json({
             error: 'Please complete all required booking fields with a valid email address.',
           });
@@ -887,10 +1002,13 @@ async function startServer() {
         const randomCode = crypto.randomInt(1000, 9999);
         const bookingRef = `GMG-BK-${year}-${randomCode}`;
 
+        const firstDoc = inspectedDocs[0]?.file ?? null;
+
         const [created] = await db
           .insert(bookings)
           .values({
             bookingRef,
+            jobNumber: jobNumber || null,
             customerUserId: req.user?.id ?? null,
             customerName,
             companyName,
@@ -910,11 +1028,30 @@ async function startServer() {
             loadingTime: loadingTime || null,
             providerName: 'GMG TRANSPORT LLC',
             additionalInstructions: additionalInstructions || null,
-            documentName: req.file ? req.file.originalname : null,
-            documentPath: req.file ? req.file.filename : null,
+            documentName: firstDoc ? cleanSingleLineString(path.basename(firstDoc.originalname), 255) : null,
+            documentPath: firstDoc ? firstDoc.filename : null,
             status: 'pending',
           })
           .returning();
+
+        const insertedDocs =
+          inspectedDocs.length > 0
+            ? await db
+                .insert(bookingDocuments)
+                .values(
+                  inspectedDocs.map((item, idx) => ({
+                    bookingId: created.id,
+                    originalName:
+                      cleanSingleLineString(path.basename(item.file.originalname || `document-${idx + 1}`), 255) ||
+                      `document-${idx + 1}`,
+                    storedFilename: item.file.filename,
+                    mimeType: item.detectedMime,
+                    sizeBytes: item.file.size,
+                    sha256: item.sha256,
+                  }))
+                )
+                .returning()
+            : [];
 
         const adminEmail = await getSettingValue(
           'admin_notification_email',
@@ -926,6 +1063,7 @@ async function startServer() {
           customerEmail: email,
           customerName,
           bookingRef,
+          jobNumber: jobNumber || null,
           pickupLocation,
           deliveryLocation,
           containerSize,
@@ -938,19 +1076,19 @@ async function startServer() {
           action: 'CREATE_BOOKING_REQUEST',
           entityType: 'booking',
           entityId: bookingRef,
-          details: `${pickupLocation} -> ${deliveryLocation} (${containerSize})`,
+          details: `${pickupLocation} -> ${deliveryLocation} (${containerSize})${insertedDocs.length ? ` [${insertedDocs.length} doc(s)]` : ''}`,
           ipAddress: req.ip,
         });
 
         void syncBookingToSupabase(created);
 
         res.status(201).json({
-          booking: created,
+          booking: { ...created, documents: insertedDocs },
           message:
             'Your truck request has been submitted for dispatch review. It is not a confirmed booking until approved by GMG TRANSPORT LLC.',
         });
       } catch (error: any) {
-        cleanupUploadedFile();
+        cleanupUploadedFiles();
         console.error('Create booking failed:', error);
         res.status(500).json({ error: 'Unable to submit booking request. Please try again.' });
       }
@@ -995,6 +1133,7 @@ async function startServer() {
       res.json({
         booking: {
           bookingRef: found.bookingRef,
+          jobNumber: found.jobNumber,
           pickupLocation: found.pickupLocation,
           deliveryLocation: found.deliveryLocation,
           containerSize: found.containerSize,
@@ -3802,8 +3941,10 @@ DETERMINISTIC PRE-CHECK REFERENCE:
             : Promise.resolve([]),
         ]);
 
+        const enrichedCustBookings = await attachDocumentsToBookings(custBookings);
+
         res.json({
-          bookings: custBookings,
+          bookings: enrichedCustBookings,
           quotations: custQuotes,
           invoices: custInvoices,
           trips: custTrips,
@@ -4893,6 +5034,15 @@ DETERMINISTIC PRE-CHECK REFERENCE:
           containerSize: trips.containerSize,
           containerNumber: trips.containerNumber,
           scheduledDate: trips.scheduledDate,
+          scheduledTime: trips.scheduledTime,
+          pickupContact: trips.pickupContact,
+          dropoffContact: trips.dropoffContact,
+          cargoDescription: trips.cargoDescription,
+          vehicleRequired: trips.vehicleRequired,
+          vehiclePlate: trips.vehiclePlate,
+          dispatcherName: trips.dispatcherName,
+          dispatcherPhone: trips.dispatcherPhone,
+          driverConfirmedAt: trips.driverConfirmedAt,
           status: trips.status,
           podPhotoPath: trips.podPhotoPath,
           podNotes: trips.podNotes,
@@ -4902,6 +5052,8 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         .where(eq(trips.driverId, driver.id))
         .orderBy(desc(trips.createdAt));
 
+      const enrichedTrips = await attachDocumentsToTrips(driverTrips);
+
       res.json({
         driver: {
           id: driver.id,
@@ -4910,13 +5062,61 @@ DETERMINISTIC PRE-CHECK REFERENCE:
           status: driver.status,
         },
         driverProfile: profileRows[0] || null,
-        trips: driverTrips,
+        trips: enrichedTrips,
       });
     } catch (error) {
       console.error('Driver trips error:', error);
       res.status(500).json({ error: 'Unable to load assigned trips.' });
     }
   });
+
+  // Driver confirms acceptance ("CONFIRMED") for an assigned trip
+  app.post(
+    '/api/driver/trips/:id/confirm',
+    requireAuth,
+    requireRole('driver'),
+    async (req: AuthRequest, res) => {
+      try {
+        const tripId = parsePositiveId(req.params.id);
+        if (!tripId) return res.status(400).json({ error: 'Invalid trip ID.' });
+
+        const driverRows = await db
+          .select()
+          .from(drivers)
+          .where(eq(drivers.userId, req.user!.id))
+          .limit(1);
+        const driver = driverRows[0];
+        if (!driver) return res.status(404).json({ error: 'Driver profile not found.' });
+
+        const [tripRow] = await db.select().from(trips).where(eq(trips.id, tripId)).limit(1);
+        if (!tripRow || tripRow.driverId !== driver.id) {
+          return res.status(404).json({ error: 'Assigned trip not found.' });
+        }
+
+        const confirmedAt = tripRow.driverConfirmedAt || new Date();
+        const [updated] = await db
+          .update(trips)
+          .set({ driverConfirmedAt: confirmedAt, updatedAt: new Date() })
+          .where(eq(trips.id, tripId))
+          .returning();
+
+        await logAudit({
+          actorEmail: req.user!.email,
+          actorRole: 'driver',
+          action: 'DRIVER_CONFIRMED_JOB',
+          entityType: 'trip',
+          entityId: tripRow.tripRef,
+          details: 'Driver replied CONFIRMED',
+          ipAddress: req.ip,
+        });
+
+        res.json({ trip: updated });
+      } catch (error) {
+        console.error('Confirm trip error:', error);
+        res.status(500).json({ error: 'Unable to confirm job.' });
+      }
+    }
+  );
 
   // Driver updates trip status and submits POD photo + notes
   app.patch(
@@ -5112,45 +5312,84 @@ DETERMINISTIC PRE-CHECK REFERENCE:
     }
   );
 
-  // Authorized file downloads (booking docs & POD photos)
+  // Authorized file downloads (booking docs, trip dispatch docs, & POD photos)
   app.get('/api/uploads/:folder/:filename', requireAuth, async (req: AuthRequest, res) => {
     try {
       const folder = req.params.folder;
       const filename = req.params.filename;
-      if (folder !== 'bookings' && folder !== 'pod') {
+      if (folder !== 'bookings' && folder !== 'trips' && folder !== 'pod') {
         return res.status(400).json({ error: 'Invalid folder' });
       }
 
-      const baseDir = folder === 'bookings' ? BOOKING_UPLOAD_DIR : POD_UPLOAD_DIR;
+      const baseDir =
+        folder === 'bookings'
+          ? BOOKING_UPLOAD_DIR
+          : folder === 'trips'
+          ? TRIP_UPLOAD_DIR
+          : POD_UPLOAD_DIR;
       const safePath = resolveSafeUploadPath(baseDir, filename);
       if (!safePath || !fs.existsSync(safePath)) {
         return res.status(404).json({ error: 'File not found' });
       }
 
-      const sendHardenedFile = () => {
+      const sendHardenedFile = (downloadFilename?: string) => {
         res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+        const targetName = path.basename(downloadFilename || filename).replace(/[^a-zA-Z0-9._-]/g, '_') || 'document';
         res.setHeader(
           'Content-Disposition',
-          `attachment; filename="${path.basename(filename).replace(/[^a-zA-Z0-9._-]/g, '_')}"`
+          `attachment; filename="${targetName}"`
         );
         return res.sendFile(safePath);
       };
 
-      if (isOwnerUser(req.user)) {
-        return sendHardenedFile();
+      if (folder === 'trips') {
+        const [tripDoc] = await db
+          .select()
+          .from(tripDocuments)
+          .where(eq(tripDocuments.storedFilename, filename))
+          .limit(1);
+        const preferredFilename = tripDoc?.attachmentFilename || tripDoc?.originalName || filename;
+        if (isOwnerUser(req.user)) {
+          return sendHardenedFile(preferredFilename);
+        }
+        if (req.user!.role === 'driver' && tripDoc) {
+          const [drv] = await db
+            .select()
+            .from(drivers)
+            .where(eq(drivers.userId, req.user!.id))
+            .limit(1);
+          const [tripRow] = await db
+            .select()
+            .from(trips)
+            .where(eq(trips.id, tripDoc.tripId))
+            .limit(1);
+          if (drv && tripRow && tripRow.driverId === drv.id) {
+            return sendHardenedFile(preferredFilename);
+          }
+        }
+        return res.status(403).json({ error: 'Forbidden' });
       }
 
-      const dbUser = await getUserById(req.user!.id);
-      const isEmailVerified = Boolean(dbUser?.emailVerified);
-
       if (folder === 'bookings') {
-        const rows = await db
+        const docRows = await db
           .select()
-          .from(bookings)
-          .where(eq(bookings.documentPath, filename))
+          .from(bookingDocuments)
+          .where(eq(bookingDocuments.storedFilename, filename))
           .limit(1);
-        const b = rows[0];
+        const docRow = docRows[0];
+        const bRows = docRow
+          ? await db.select().from(bookings).where(eq(bookings.id, docRow.bookingId)).limit(1)
+          : await db.select().from(bookings).where(eq(bookings.documentPath, filename)).limit(1);
+        const b = bRows[0];
+        const preferredFilename = docRow?.originalName || b?.documentName || filename;
+
+        if (isOwnerUser(req.user)) {
+          return sendHardenedFile(preferredFilename);
+        }
+
+        const dbUser = await getUserById(req.user!.id);
+        const isEmailVerified = Boolean(dbUser?.emailVerified);
         const ownsBooking =
           b &&
           (b.customerUserId === req.user!.id ||
@@ -5158,8 +5397,15 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         if (!ownsBooking) {
           return res.status(403).json({ error: 'Forbidden' });
         }
+        return sendHardenedFile(preferredFilename);
+      }
+
+      if (isOwnerUser(req.user)) {
         return sendHardenedFile();
       }
+
+      const dbUser = await getUserById(req.user!.id);
+      const isEmailVerified = Boolean(dbUser?.emailVerified);
 
       // POD photo: check if driver or owning customer
       const tripRows = await db
@@ -5226,7 +5472,12 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         a.month.localeCompare(b.month)
       );
 
-      res.json({ stats, recentBookings, recentLogs, financialSeries });
+      res.json({
+        stats,
+        recentBookings: await attachDocumentsToBookings(recentBookings),
+        recentLogs,
+        financialSeries,
+      });
     } catch (error: any) {
       res.status(500).json({ error: error.message || 'Failed to load overview.' });
     }
@@ -5265,7 +5516,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
   app.get('/api/admin/bookings', async (_req, res) => {
     try {
       const rows = await db.select().from(bookings).orderBy(desc(bookings.createdAt));
-      res.json({ bookings: rows });
+      res.json({ bookings: await attachDocumentsToBookings(rows) });
     } catch {
       res.status(500).json({ error: 'Failed to load bookings.' });
     }
@@ -5633,8 +5884,21 @@ DETERMINISTIC PRE-CHECK REFERENCE:
   // Driver Management (also provisions driver login credentials safely with scrypt)
   app.get('/api/admin/drivers', async (_req, res) => {
     try {
-      const rows = await db.select().from(drivers).orderBy(desc(drivers.createdAt));
-      res.json({ drivers: rows });
+      const [rows, profiles] = await Promise.all([
+        db.select().from(drivers).orderBy(desc(drivers.createdAt)),
+        db.select().from(driversProfile),
+      ]);
+      const profileByUserId = new Map(profiles.map((p) => [p.userId, p]));
+      const enriched = rows.map((d) => {
+        const p = d.userId ? profileByUserId.get(d.userId) : undefined;
+        return {
+          ...d,
+          licenseNumber: p?.licenseNumber || null,
+          vehicleType: p?.vehicleType || null,
+          vehicleNumber: p?.vehicleNumber || null,
+        };
+      });
+      res.json({ drivers: enriched });
     } catch {
       res.status(500).json({ error: 'Failed to load drivers.' });
     }
@@ -5800,134 +6064,430 @@ DETERMINISTIC PRE-CHECK REFERENCE:
   app.get('/api/admin/trips', async (_req, res) => {
     try {
       const rows = await db.select().from(trips).orderBy(desc(trips.createdAt));
-      res.json({ trips: rows });
+      res.json({ trips: await attachDocumentsToTrips(rows) });
     } catch {
       res.status(500).json({ error: 'Failed to load trips.' });
     }
   });
 
-  app.post('/api/admin/trips', async (req: AuthRequest, res) => {
-    try {
-      const bookingId = req.body.bookingId ? Number(req.body.bookingId) : null;
-      const driverId = Number(req.body.driverId);
-      const fleetId = req.body.fleetId ? Number(req.body.fleetId) : null;
-      const customerName = cleanString(req.body.customerName, 120);
-      const pickupLocation = cleanString(req.body.pickupLocation, 250);
-      const deliveryLocation = cleanString(req.body.deliveryLocation, 250);
-      const containerSize = cleanString(req.body.containerSize, 40);
-      const containerNumber = cleanString(req.body.containerNumber, 60);
-      const scheduledDate = cleanString(req.body.scheduledDate, 40);
-
-      if (!driverId || !customerName || !pickupLocation || !deliveryLocation || !scheduledDate) {
-        return res.status(400).json({ error: 'Driver, customer, locations, and date are required.' });
+  app.post(
+    '/api/admin/trips',
+    (req, res, next) => {
+      const ct = String(req.headers['content-type'] || '').toLowerCase();
+      if (!ct.includes('multipart/form-data')) {
+        return next();
       }
+      tripUpload.fields([{ name: 'documents', maxCount: 12 }])(req, res, (err: any) => {
+        if (err) {
+          if (err instanceof multer.MulterError) {
+            if (err.code === 'LIMIT_FILE_SIZE') {
+              return res.status(400).json({ error: 'Each dispatch document must be 10 MB or smaller.' });
+            }
+            if (err.code === 'LIMIT_FILE_COUNT' || err.code === 'LIMIT_UNEXPECTED_FILE') {
+              return res.status(400).json({ error: 'You can attach up to 12 dispatch documents per job.' });
+            }
+          }
+          return res.status(400).json({ error: err.message || 'Invalid dispatch document upload.' });
+        }
+        next();
+      });
+    },
+    async (req: AuthRequest, res) => {
+      const filesMap = req.files as Record<string, Express.Multer.File[]> | undefined;
+      const uploadedFiles: Express.Multer.File[] = Array.isArray(filesMap?.documents)
+        ? filesMap.documents
+        : [];
+      const createdCopiedPaths: string[] = [];
 
-      const driverRows = await db.select().from(drivers).where(eq(drivers.id, driverId)).limit(1);
-      const driver = driverRows[0];
-      if (!driver) return res.status(404).json({ error: 'Selected driver not found.' });
+      const cleanupTripFiles = () => {
+        for (const f of uploadedFiles) {
+          if (f?.path && fs.existsSync(f.path)) {
+            try {
+              fs.unlinkSync(f.path);
+            } catch {
+              // Ignore cleanup failure
+            }
+          }
+        }
+        for (const p of createdCopiedPaths) {
+          if (p && fs.existsSync(p)) {
+            try {
+              fs.unlinkSync(p);
+            } catch {
+              // Ignore cleanup failure
+            }
+          }
+        }
+      };
 
-      const tripRef = `GMG-TRP-${crypto.randomInt(1000, 9999)}`;
-      const [created] = await db
-        .insert(trips)
-        .values({
-          tripRef,
-          bookingId,
-          driverId,
-          fleetId,
-          customerName,
-          pickupLocation,
-          pickupLat: req.body.pickupLat ? Number(req.body.pickupLat) : null,
-          pickupLng: req.body.pickupLng ? Number(req.body.pickupLng) : null,
-          deliveryLocation,
-          deliveryLat: req.body.deliveryLat ? Number(req.body.deliveryLat) : null,
-          deliveryLng: req.body.deliveryLng ? Number(req.body.deliveryLng) : null,
-          containerSize: containerSize || '40ft',
-          containerNumber: containerNumber || null,
+      try {
+        const bookingId = req.body.bookingId ? Number(req.body.bookingId) : null;
+        const driverId = Number(req.body.driverId);
+        const fleetId = req.body.fleetId ? Number(req.body.fleetId) : null;
+        const customerName = cleanString(req.body.customerName, 120);
+        const pickupLocation = cleanString(req.body.pickupLocation, 250);
+        const deliveryLocation = cleanString(req.body.deliveryLocation, 250);
+        const containerSize = cleanString(req.body.containerSize, 40);
+        const containerNumber = cleanString(req.body.containerNumber, 60);
+        const scheduledDate = cleanString(req.body.scheduledDate, 40);
+        const scheduledTime = cleanSingleLineString(req.body.scheduledTime, 40);
+        const pickupContact = cleanSingleLineString(req.body.pickupContact, 160);
+        const dropoffContact = cleanSingleLineString(req.body.dropoffContact, 160);
+        const cargoDescription = cleanString(req.body.cargoDescription, 400);
+        const vehicleRequired = cleanSingleLineString(req.body.vehicleRequired, 120);
+        const vehiclePlate = cleanSingleLineString(req.body.vehiclePlate, 60).toUpperCase();
+        const rawLang = cleanSingleLineString(req.body.messageLanguage, 20);
+        const messageLanguage = ['English', 'Arabic', 'Hindi', 'Urdu'].includes(rawLang)
+          ? rawLang
+          : 'English';
+        const rawCcEmail = cleanSingleLineString(req.body.ccEmail, 160).toLowerCase();
+        const ccEmail = rawCcEmail && isValidEmail(rawCcEmail) ? rawCcEmail : '';
+        const dispatcherName =
+          cleanSingleLineString(req.body.dispatcherName, 120) || req.user?.name || 'Dispatch Desk';
+        const dispatcherPhone =
+          cleanSingleLineString(req.body.dispatcherPhone, 40) || '+971 50 272 8715';
+        const requestedJobNo = cleanSingleLineString(req.body.tripRef || req.body.jobNumber, 60)
+          .toUpperCase()
+          .replace(/[^A-Z0-9_-]+/g, '-');
+
+        if (!driverId || !customerName || !pickupLocation || !deliveryLocation || !scheduledDate) {
+          cleanupTripFiles();
+          return res.status(400).json({ error: 'Driver, customer, locations, and date are required.' });
+        }
+
+        const [driverRows, fleetRows] = await Promise.all([
+          db.select().from(drivers).where(eq(drivers.id, driverId)).limit(1),
+          fleetId ? db.select().from(fleet).where(eq(fleet.id, fleetId)).limit(1) : Promise.resolve([]),
+        ]);
+        const driver = driverRows[0];
+        if (!driver) {
+          cleanupTripFiles();
+          return res.status(404).json({ error: 'Selected driver not found.' });
+        }
+        const profileRows = driver.userId
+          ? await db.select().from(driversProfile).where(eq(driversProfile.userId, driver.userId)).limit(1)
+          : [];
+        const driverProfile = profileRows[0];
+        const selectedFleet = fleetRows[0] || null;
+        const resolvedVehicleRequired =
+          vehicleRequired || selectedFleet?.truckType || driverProfile?.vehicleType || containerSize || 'Container Truck';
+        const resolvedVehiclePlate =
+          vehiclePlate || driverProfile?.vehicleNumber || selectedFleet?.unitCode || '';
+
+        const tripRef = requestedJobNo || `GMG-TRP-${crypto.randomInt(1000, 9999)}`;
+
+        let docCategories: string[] = [];
+        try {
+          if (typeof req.body.docCategories === 'string' && req.body.docCategories.trim()) {
+            const parsed = JSON.parse(req.body.docCategories);
+            if (Array.isArray(parsed)) docCategories = parsed.map((x) => cleanSingleLineString(String(x), 80));
+          } else if (Array.isArray(req.body.docCategories)) {
+            docCategories = req.body.docCategories.map((x: any) => cleanSingleLineString(String(x), 80));
+          }
+        } catch {
+          docCategories = [];
+        }
+
+        let bookingDocIds: number[] = [];
+        try {
+          const rawIds =
+            typeof req.body.bookingDocumentIds === 'string' && req.body.bookingDocumentIds.trim()
+              ? JSON.parse(req.body.bookingDocumentIds)
+              : Array.isArray(req.body.bookingDocumentIds)
+              ? req.body.bookingDocumentIds
+              : [];
+          if (Array.isArray(rawIds)) {
+            bookingDocIds = rawIds
+              .map((n) => Number(n))
+              .filter((n) => Number.isInteger(n) && n > 0)
+              .slice(0, 12);
+          }
+        } catch {
+          bookingDocIds = [];
+        }
+
+        if (uploadedFiles.length + bookingDocIds.length > 12) {
+          cleanupTripFiles();
+          return res.status(400).json({ error: 'Maximum 12 documents can be attached to a dispatch job.' });
+        }
+
+        const preparedDocs: Array<{
+          docCategory: string;
+          originalName: string;
+          attachmentFilename: string;
+          storedFilename: string;
+          diskPath: string;
+          mimeType: string;
+          sizeBytes: number;
+          sha256: string;
+        }> = [];
+
+        for (let idx = 0; idx < uploadedFiles.length; idx += 1) {
+          const file = uploadedFiles[idx];
+          const inspection = inspectUploadedFileOnDisk(file.path, file.originalname, true, {
+            allowDocx: true,
+          });
+          const avScan = inspection.safe ? await scanFileWithClamAv(file.path) : { clean: true, scanned: false };
+          if (!inspection.safe || !avScan.clean) {
+            cleanupTripFiles();
+            const blockReason =
+              (!inspection.safe ? inspection.reason : avScan.reason) ||
+              'Dispatch document failed security inspection.';
+            await recordSecurityEvent({
+              severity: 'high',
+              category: 'MALICIOUS_UPLOAD',
+              action: 'TRIP_DISPATCH_UPLOAD_BLOCKED',
+              actorEmail: req.user!.email,
+              actorRole: 'admin',
+              entityType: 'upload',
+              entityId: file.originalname.slice(0, 80),
+              details: blockReason,
+              ipAddress: req.ip,
+            });
+            return res.status(400).json({ error: blockReason });
+          }
+
+          const category = docCategories[idx] || 'Dispatch document';
+          const origName =
+            cleanSingleLineString(path.basename(file.originalname || `document-${idx + 1}.pdf`), 255) ||
+            `document-${idx + 1}.pdf`;
+          const attachmentFilename = formatJobAttachmentFilename(tripRef, category, origName);
+          const fileSha = sha256Hex(fs.readFileSync(file.path));
+
+          preparedDocs.push({
+            docCategory: category,
+            originalName: origName,
+            attachmentFilename,
+            storedFilename: file.filename,
+            diskPath: file.path,
+            mimeType: inspection.detectedMime || file.mimetype || 'application/pdf',
+            sizeBytes: file.size,
+            sha256: fileSha,
+          });
+        }
+
+        if (bookingDocIds.length > 0 && bookingId) {
+          const bkDocs = await db
+            .select()
+            .from(bookingDocuments)
+            .where(and(eq(bookingDocuments.bookingId, bookingId), inArray(bookingDocuments.id, bookingDocIds)));
+          for (const bDoc of bkDocs) {
+            const srcPath = resolveSafeUploadPath(BOOKING_UPLOAD_DIR, bDoc.storedFilename);
+            if (!srcPath || !fs.existsSync(srcPath)) continue;
+            const ext = path.extname(bDoc.originalName).toLowerCase().replace(/[^a-z0-9.]/g, '') || '.pdf';
+            const copiedStoredName = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${ext}`;
+            const destPath = resolveSafeUploadPath(TRIP_UPLOAD_DIR, copiedStoredName);
+            if (!destPath) continue;
+            fs.copyFileSync(srcPath, destPath);
+            createdCopiedPaths.push(destPath);
+            preparedDocs.push({
+              docCategory: 'Booking document',
+              originalName: bDoc.originalName,
+              attachmentFilename: formatJobAttachmentFilename(tripRef, bDoc.originalName, bDoc.originalName),
+              storedFilename: copiedStoredName,
+              diskPath: destPath,
+              mimeType: bDoc.mimeType,
+              sizeBytes: bDoc.sizeBytes,
+              sha256: bDoc.sha256,
+            });
+          }
+        }
+
+        const assistantInput = {
+          jobNo: tripRef,
           scheduledDate,
-          status: 'Assigned',
-        })
-        .returning();
-
-      const [onTripDriver] = await db
-        .update(drivers)
-        .set({ status: 'On Trip' })
-        .where(eq(drivers.id, driverId))
-        .returning();
-      let onTripFleet = null;
-      if (fleetId) {
-        const [fl] = await db
-          .update(fleet)
-          .set({ status: 'On Trip' })
-          .where(eq(fleet.id, fleetId))
-          .returning();
-        onTripFleet = fl;
-        if (fl) void syncFleetToSupabase(fl);
-      }
-      let dispatchedBooking = null;
-      if (bookingId) {
-        const [bk] = await db
-          .update(bookings)
-          .set({ status: 'Dispatched', updatedAt: new Date() })
-          .where(eq(bookings.id, bookingId))
-          .returning();
-        dispatchedBooking = bk;
-        if (bk) void syncBookingToSupabase(bk);
-      }
-      if (onTripDriver) {
-        void syncRelatedEntitiesByIds({
-          userId: onTripDriver.userId,
-          fleetId: onTripDriver.assignedTruckId,
-        }).then((rel) =>
-          syncDriverToSupabase(onTripDriver, {
-            userEmail: rel.userEmail,
-            assignedTruckUnitCode: rel.fleetUnitCode,
-          })
-        );
-      }
-      if (created) {
-        void syncTripToSupabase(created, {
-          bookingRef: dispatchedBooking?.bookingRef ?? null,
+          scheduledTime: scheduledTime || undefined,
+          pickupLocation,
+          pickupContact: pickupContact || undefined,
+          deliveryLocation,
+          dropoffContact: dropoffContact || undefined,
+          cargoDescription: cargoDescription || undefined,
+          containerSize: containerSize || '40ft',
+          vehicleRequired: resolvedVehicleRequired,
+          driverName: driver.fullName,
+          driverPhone: driver.phone,
           driverEmail: driver.email,
-          fleetUnitCode: onTripFleet?.unitCode ?? null,
+          vehiclePlate: resolvedVehiclePlate || undefined,
+          ccEmail: ccEmail || undefined,
+          dispatcherName,
+          dispatcherPhone,
+          companyName: 'GMG TRANSPORT LLC',
+          language: messageLanguage,
+          documents: preparedDocs.map((d) => ({
+            category: d.docCategory,
+            filename: d.attachmentFilename,
+          })),
+        };
+
+        const whatsappMessage = buildDriverWhatsAppMessage(assistantInput);
+        const whatsappUrl = buildWhatsAppDirectUrl(driver.phone, whatsappMessage);
+        const emailPreview = buildDriverDispatchEmail(assistantInput);
+        const dispatchLogSummary = buildDispatchLogEntry({
+          jobNo: tripRef,
+          driverName: driver.fullName,
+          pickupLocation,
+          deliveryLocation,
+          scheduledDate,
+          scheduledTime: scheduledTime || undefined,
         });
-      }
 
-      await sendDriverAssignmentEmail({
-        driverEmail: driver.email,
-        driverName: driver.fullName,
-        tripRef,
-        pickupLocation,
-        deliveryLocation,
-        scheduledDate,
-      });
+        const [created] = await db
+          .insert(trips)
+          .values({
+            tripRef,
+            bookingId,
+            driverId,
+            fleetId,
+            customerName,
+            pickupLocation,
+            pickupLat: req.body.pickupLat ? Number(req.body.pickupLat) : null,
+            pickupLng: req.body.pickupLng ? Number(req.body.pickupLng) : null,
+            deliveryLocation,
+            deliveryLat: req.body.deliveryLat ? Number(req.body.deliveryLat) : null,
+            deliveryLng: req.body.deliveryLng ? Number(req.body.deliveryLng) : null,
+            containerSize: containerSize || '40ft',
+            containerNumber: containerNumber || null,
+            scheduledDate,
+            scheduledTime: scheduledTime || null,
+            pickupContact: pickupContact || null,
+            dropoffContact: dropoffContact || null,
+            cargoDescription: cargoDescription || null,
+            vehicleRequired: resolvedVehicleRequired || null,
+            vehiclePlate: resolvedVehiclePlate || null,
+            messageLanguage,
+            ccEmail: ccEmail || null,
+            dispatcherName,
+            dispatcherPhone,
+            dispatchLogSummary,
+            documentsSentVia: 'WhatsApp + Email',
+            status: 'Assigned',
+          })
+          .returning();
 
-      if (bookingId) {
-        await notifyBookingSubscribers({
-          bookingId,
-          statusKey: 'trip:Assigned',
-          statusTitle: 'Truck Dispatched & Trip Assigned',
-          statusDetail: `A truck and driver have been assigned for scheduled loading on ${scheduledDate}.`,
+        const insertedDocs =
+          preparedDocs.length > 0
+            ? await db
+                .insert(tripDocuments)
+                .values(
+                  preparedDocs.map((d) => ({
+                    tripId: created.id,
+                    docCategory: d.docCategory,
+                    originalName: d.originalName,
+                    attachmentFilename: d.attachmentFilename,
+                    storedFilename: d.storedFilename,
+                    mimeType: d.mimeType,
+                    sizeBytes: d.sizeBytes,
+                    sha256: d.sha256,
+                  }))
+                )
+                .returning()
+            : [];
+
+        const [onTripDriver] = await db
+          .update(drivers)
+          .set({ status: 'On Trip' })
+          .where(eq(drivers.id, driverId))
+          .returning();
+        let onTripFleet = null;
+        if (fleetId) {
+          const [fl] = await db
+            .update(fleet)
+            .set({ status: 'On Trip' })
+            .where(eq(fleet.id, fleetId))
+            .returning();
+          onTripFleet = fl;
+          if (fl) void syncFleetToSupabase(fl);
+        }
+        let dispatchedBooking = null;
+        if (bookingId) {
+          const [bk] = await db
+            .update(bookings)
+            .set({ status: 'Dispatched', updatedAt: new Date() })
+            .where(eq(bookings.id, bookingId))
+            .returning();
+          dispatchedBooking = bk;
+          if (bk) void syncBookingToSupabase(bk);
+        }
+        if (onTripDriver) {
+          void syncRelatedEntitiesByIds({
+            userId: onTripDriver.userId,
+            fleetId: onTripDriver.assignedTruckId,
+          }).then((rel) =>
+            syncDriverToSupabase(onTripDriver, {
+              userEmail: rel.userEmail,
+              assignedTruckUnitCode: rel.fleetUnitCode,
+            })
+          );
+        }
+        if (created) {
+          void syncTripToSupabase(created, {
+            bookingRef: dispatchedBooking?.bookingRef ?? null,
+            driverEmail: driver.email,
+            fleetUnitCode: onTripFleet?.unitCode ?? null,
+          });
+        }
+
+        const mailRes = await sendDriverAssignmentEmail({
+          driverEmail: driver.email,
+          driverName: driver.fullName,
           tripRef,
-          containerNumber: containerNumber || null,
-          req,
+          pickupLocation,
+          deliveryLocation,
+          scheduledDate,
+          ccEmail: ccEmail || undefined,
+          subject: emailPreview.subject,
+          text: emailPreview.text,
+          html: emailPreview.html,
+          attachments: preparedDocs.map((d) => ({
+            filename: d.attachmentFilename,
+            path: d.diskPath,
+            contentType: d.mimeType,
+          })),
         });
+
+        if (bookingId) {
+          await notifyBookingSubscribers({
+            bookingId,
+            statusKey: 'trip:Assigned',
+            statusTitle: 'Truck Dispatched & Trip Assigned',
+            statusDetail: `A truck and driver have been assigned for scheduled loading on ${scheduledDate}.`,
+            tripRef,
+            containerNumber: containerNumber || null,
+            req,
+          });
+        }
+
+        await logAudit({
+          actorEmail: req.user!.email,
+          actorRole: 'admin',
+          action: 'ASSIGN_TRIP',
+          entityType: 'trip',
+          entityId: tripRef,
+          details: dispatchLogSummary,
+          ipAddress: req.ip,
+        });
+
+        res.status(201).json({
+          trip: { ...created, documents: insertedDocs },
+          whatsappMessage,
+          whatsappUrl,
+          emailPreview,
+          dispatchLogEntry: dispatchLogSummary,
+          emailSent: mailRes.sent,
+          emailReason: mailRes.reason || null,
+        });
+      } catch (err: any) {
+        cleanupTripFiles();
+        console.error('Assign trip error:', err);
+        if (err?.code === '23505') {
+          return res.status(409).json({
+            error: 'A dispatch trip with that Job / Order No. already exists. Use a unique Job No.',
+          });
+        }
+        res.status(500).json({ error: 'Failed to assign trip.' });
       }
-
-      await logAudit({
-        actorEmail: req.user!.email,
-        actorRole: 'admin',
-        action: 'ASSIGN_TRIP',
-        entityType: 'trip',
-        entityId: tripRef,
-        details: `Driver: ${driver.fullName}`,
-        ipAddress: req.ip,
-      });
-
-      res.status(201).json({ trip: created });
-    } catch {
-      res.status(500).json({ error: 'Failed to assign trip.' });
     }
-  });
+  );
 
   app.patch('/api/admin/trips/:id', async (req: AuthRequest, res) => {
     try {
