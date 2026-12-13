@@ -10,10 +10,12 @@ import {
   MapPin,
   MessageCircle,
   Navigation,
+  Phone,
   ShieldCheck,
   Truck,
 } from 'lucide-react';
 import { useSite } from '../context/SiteContext';
+import { SafeImage } from '../components/SafeImage';
 import { resolveSeoForPath } from '../lib/seoMeta';
 import {
   FLEET_EASE_OUT,
@@ -50,8 +52,9 @@ const FleetTruck3D = createLazy3DComponent(() =>
 );
 
 export function FleetPage({ onNavigate }: { onNavigate: (path: string) => void }) {
-  const { getWhatsAppUrl, fleet } = useSite();
+  const { getWhatsAppUrl, fleet, publicDrivers } = useSite();
   const reducedMotion = Boolean(useReducedMotion());
+  const verifiedDrivers = publicDrivers.filter((d) => Boolean(d.photoUrl || d.licenseNumber));
 
   const [lang, setLang] = useState<'en' | 'ar'>('en');
   const isRtl = lang === 'ar';
@@ -221,8 +224,8 @@ export function FleetPage({ onNavigate }: { onNavigate: (path: string) => void }
               className="text-slate-300 text-sm sm:text-base max-w-3xl leading-relaxed"
             >
               {isRtl
-                ? 'رؤوس شاحنات ومقطورات حاويات بحالة فنية ممتازة، بقيادة سائقين محترفين وتتبع مباشر. جاهزة لاستلام الحاويات من الموانئ والتوصيل للمصانع والرحلات العابرة إلى سلطنة عُمان.'
-                : 'Well-maintained prime movers and container trailers, driven by trained professionals and tracked in real time. Ready for port pickups, factory deliveries, and cross-border runs to Oman.'}
+                ? 'أسطول من 10 شاحنات و15 مقطورة حاويات مقره دبي، جاهز لنقل الحاويات داخل الإمارات ورحلات إنزال الحاويات في ساحات موانئ عُمان فقط ثم العودة إلى الإمارات.'
+                : 'Based in Dubai, UAE—our fleet of 10 trucks and 15 container trailers is GPS tracked and ready for UAE port pickups, factory deliveries, and cross-border Oman port-yard container drop-offs (grounding only, no beyond-port cargo handling).'}
             </motion.p>
 
             {/* Primary CTAs */}
@@ -735,6 +738,102 @@ export function FleetPage({ onNavigate }: { onNavigate: (path: string) => void }
           </motion.div>
         </div>
       </section>
+
+      {/* =====================================================================
+          SECTION 5B: VERIFIED FLEET DRIVERS
+         ===================================================================== */}
+      {verifiedDrivers.length > 0 && (
+        <section id="drivers" className="py-16 bg-white border-b border-slate-200">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <div className="max-w-2xl space-y-2">
+                <p className="text-xs font-semibold uppercase tracking-wider text-[#D6A83E]">
+                  {isRtl ? 'السائقون المعتمدون' : 'Verified Fleet Drivers'}
+                </p>
+                <h2 className="font-display font-bold text-2xl sm:text-3xl text-[#10243A]">
+                  {isRtl ? 'سائقو أسطول GMG TRANSPORT' : 'Our Licensed Container Truck Drivers'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('/about#drivers')}
+                className="text-sm font-semibold text-[#10243A] hover:text-[#B68924] transition-colors cursor-pointer"
+              >
+                {isRtl ? 'عرض جميع السائقين ←' : 'View Driver Roster →'}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+              {verifiedDrivers.map((drv) => {
+                const rawDigits = (drv.phone || '').replace(/\D/g, '');
+                const telHref = rawDigits
+                  ? rawDigits.startsWith('971')
+                    ? `tel:+${rawDigits}`
+                    : `tel:+971${rawDigits.replace(/^0+/, '')}`
+                  : undefined;
+
+                return (
+                  <article
+                    key={drv.id}
+                    className="group rounded-xl border border-slate-200 bg-white overflow-hidden hover:border-[#D6A83E] transition-colors"
+                  >
+                    <div className="aspect-square w-full bg-slate-100 overflow-hidden">
+                      {drv.photoUrl && (
+                        <SafeImage
+                          src={drv.photoUrl}
+                          alt={`${drv.nameEn} - GMG Transport LLC Driver`}
+                          loading="eager"
+                          className="w-full h-full object-cover object-top transition-transform duration-300 group-hover:scale-105"
+                        />
+                      )}
+                    </div>
+                    <div className="p-4 space-y-2.5">
+                      <h3 className="font-display font-bold text-lg text-[#10243A]">
+                        {isRtl ? drv.nameAr : drv.nameEn}
+                      </h3>
+                      {(drv.licenseNumber || drv.phone) ? (
+                        <dl className="divide-y divide-slate-100 border-t border-slate-100 text-xs">
+                          {drv.licenseNumber && (
+                            <div className="py-1.5 flex items-center justify-between gap-2">
+                              <dt className="text-slate-500 font-medium">
+                                {isRtl ? 'رقم الرخصة' : 'License No.'}
+                              </dt>
+                              <dd className="font-mono font-bold text-[#10243A] tabular-nums">
+                                {drv.licenseNumber}
+                              </dd>
+                            </div>
+                          )}
+                          {drv.phone && (
+                            <div className="py-1.5 flex items-center justify-between gap-2">
+                              <dt className="text-slate-500 font-medium inline-flex items-center gap-1">
+                                <Phone className="w-3 h-3 text-[#D6A83E]" />
+                                <span>{isRtl ? 'الهاتف' : 'Phone'}</span>
+                              </dt>
+                              <dd className="font-mono font-bold text-[#10243A] tabular-nums">
+                                {telHref ? (
+                                  <a href={telHref} className="hover:text-[#B68924] transition-colors">
+                                    {drv.phone}
+                                  </a>
+                                ) : (
+                                  drv.phone
+                                )}
+                              </dd>
+                            </div>
+                          )}
+                        </dl>
+                      ) : (
+                        <p className="text-xs text-slate-500 border-t border-slate-100 pt-2">
+                          {isRtl ? 'بانتظار تحديث بيانات الرخصة والهاتف' : 'License & phone details pending'}
+                        </p>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* =====================================================================
           SECTION 6: FLEET FAQ ACCORDION

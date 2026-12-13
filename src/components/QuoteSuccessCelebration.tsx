@@ -113,9 +113,13 @@ export interface QuoteSuccessCardProps {
   serviceType: string;
   containerSize: string;
   containerDimensions: string;
+  containerCount?: number;
+  preferredDate?: string;
   pickupLocation: string;
   deliveryLocation: string;
+  destinationLabel?: string;
   estimatedDistanceKm: number | null;
+  autoReplySent?: boolean;
   onReset: () => void;
 }
 
@@ -129,23 +133,34 @@ export function QuoteSuccessCard({
   serviceType,
   containerSize,
   containerDimensions,
+  containerCount,
+  preferredDate,
   pickupLocation,
   deliveryLocation,
+  destinationLabel = 'Destination Port / Drop-Off',
   estimatedDistanceKm,
+  autoReplySent,
   onReset,
 }: QuoteSuccessCardProps) {
   const { getWhatsAppUrl } = useSite();
   const reduced = Boolean(useReducedMotion());
 
+  const countLabel =
+    typeof containerCount === 'number' && containerCount > 0
+      ? `${containerCount} container${containerCount > 1 ? 's' : ''}`
+      : undefined;
+
   const whatsappUrl = getWhatsAppUrl(
-    `Hello GMG TRANSPORT LLC, I just submitted a quote request (${containerSize}, ${containerDimensions}) from ${pickupLocation} to ${deliveryLocation}. Name: ${name}.`
+    `Hello GMG TRANSPORT LLC, I just submitted an enquiry (${countLabel ? `${countLabel}, ` : ''}${containerSize}, ${containerDimensions}) from ${pickupLocation} to ${deliveryLocation}${preferredDate ? ` for ${preferredDate}` : ''}. Name: ${name}.`
   );
 
   const summaryRows = [
     { label: 'Service Required', value: serviceType },
     { label: 'Container & Dimensions', value: `${containerSize} · ${containerDimensions}` },
-    { label: 'Pickup Address', value: pickupLocation },
-    { label: 'Delivery Address', value: deliveryLocation },
+    ...(countLabel ? [{ label: 'Number of Containers', value: countLabel }] : []),
+    ...(preferredDate ? [{ label: 'Preferred Date', value: preferredDate }] : []),
+    { label: 'Pickup Location', value: pickupLocation },
+    { label: destinationLabel, value: deliveryLocation },
     ...(estimatedDistanceKm !== null
       ? [{ label: 'Estimated Corridor Distance', value: `${estimatedDistanceKm} km` }]
       : []),
@@ -254,8 +269,10 @@ export function QuoteSuccessCard({
             Thank You, {name}!
           </motion.h2>
           <p className="text-sm text-emerald-900">
-            Our UAE operations and pricing desk has received your request and will send your AED
-            quotation with VAT details shortly.
+            {autoReplySent
+              ? `An automatic confirmation email ("We have received your enquiry – GMG Transport") has been sent to ${email}, and a copy has been forwarded to our Dubai dispatch desk.`
+              : `Our Dubai dispatch desk has received your enquiry and logged ${email} for follow-up.`}{' '}
+            Our team responds <strong>within 24 hours (working days)</strong>.
           </p>
         </div>
       </div>
@@ -280,6 +297,13 @@ export function QuoteSuccessCard({
           </motion.div>
         ))}
       </motion.div>
+
+      <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900 leading-relaxed">
+        <strong>Oman Ports Service Scope:</strong> For Oman destination ports (including Muscat
+        Port, Salalah Port, Sohar Port, and Duqm Port), our trucks deliver and ground the container
+        inside the port yard and return to the UAE only—we do not provide in-port or terminal
+        handling.
+      </div>
 
       {/* Action Buttons */}
       <div className="flex flex-wrap items-center gap-3 pt-1">

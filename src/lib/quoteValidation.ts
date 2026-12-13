@@ -247,9 +247,14 @@ const KNOWN_HUB_KEYWORDS = [
   'united arab emirates',
   'oman',
   'sohar',
+  'sohar port',
   'muscat',
+  'muscat port',
+  'sultan qaboos',
   'salalah',
+  'salalah port',
   'duqm',
+  'duqm port',
   'suwaiq',
   'nizwa',
   'buraimi',
@@ -372,6 +377,9 @@ export interface QuoteFieldErrors {
   companyName: string | null;
   email: string | null;
   phone: string | null;
+  containerSize: string | null;
+  containerCount: string | null;
+  preferredDate: string | null;
   containerDimensions: string | null;
   pickupLocation: string | null;
   deliveryLocation: string | null;
@@ -384,10 +392,54 @@ export interface QuoteValidationInput {
   email: string;
   phone: string;
   containerSize: string;
+  containerCount?: string | number;
+  preferredDate?: string;
   containerDimensions: string;
   pickupLocation: string;
   deliveryLocation: string;
   message: string;
+}
+
+export function validateContainerCount(raw: string | number | undefined): {
+  valid: boolean;
+  count: number;
+  error: string | null;
+} {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return { valid: false, count: 1, error: 'Number of containers is required (1 to 50).' };
+  }
+  const num = Number(String(raw).trim());
+  if (!Number.isInteger(num) || num < 1 || num > 50) {
+    return { valid: false, count: 1, error: 'Enter a whole number of containers between 1 and 50.' };
+  }
+  return { valid: true, count: num, error: null };
+}
+
+export function validatePreferredDate(raw: string | undefined): {
+  valid: boolean;
+  normalized: string;
+  error: string | null;
+} {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) {
+    return { valid: false, normalized: '', error: 'Preferred transport date is required.' };
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return { valid: false, normalized: trimmed, error: 'Use a valid date (YYYY-MM-DD).' };
+  }
+  const parsed = new Date(`${trimmed}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== trimmed) {
+    return { valid: false, normalized: trimmed, error: 'Enter a valid calendar date.' };
+  }
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  if (trimmed < todayUtc) {
+    return {
+      valid: false,
+      normalized: trimmed,
+      error: 'Preferred date cannot be in the past.',
+    };
+  }
+  return { valid: true, normalized: trimmed, error: null };
 }
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -398,6 +450,8 @@ export function validateQuoteForm(input: QuoteValidationInput): {
   dimensionsMeta: DimensionValidationResult;
   pickupMeta: AddressValidationResult;
   deliveryMeta: AddressValidationResult;
+  countMeta: { valid: boolean; count: number; error: string | null };
+  dateMeta: { valid: boolean; normalized: string; error: string | null };
 } {
   const cleanName = input.name.trim();
   let nameErr: string | null = null;
@@ -456,6 +510,16 @@ export function validateQuoteForm(input: QuoteValidationInput): {
     input.pickupLocation
   );
 
+  const countMeta =
+    input.containerCount !== undefined
+      ? validateContainerCount(input.containerCount)
+      : { valid: true, count: 1, error: null };
+
+  const dateMeta =
+    input.preferredDate !== undefined
+      ? validatePreferredDate(input.preferredDate)
+      : { valid: true, normalized: '', error: null };
+
   const cleanMessage = input.message.trim();
   let messageErr: string | null = null;
   if (!cleanMessage) {
@@ -471,6 +535,9 @@ export function validateQuoteForm(input: QuoteValidationInput): {
     companyName: companyErr,
     email: emailErr,
     phone: phoneErr,
+    containerSize: null,
+    containerCount: countMeta.error,
+    preferredDate: dateMeta.error,
     containerDimensions: dimensionsMeta.error,
     pickupLocation: pickupMeta.error,
     deliveryLocation: deliveryMeta.error,
@@ -485,5 +552,7 @@ export function validateQuoteForm(input: QuoteValidationInput): {
     dimensionsMeta,
     pickupMeta,
     deliveryMeta,
+    countMeta,
+    dateMeta,
   };
 }

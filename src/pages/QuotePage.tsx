@@ -1,13 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import { AnimatePresence } from 'framer-motion';
-import { AlertCircle, CheckCircle2, Ruler, Send } from 'lucide-react';
+import { AlertCircle, Calendar, CheckCircle2, Info, MapPin, Package, Ruler, Send } from 'lucide-react';
 import { fetchJsonWithRetry } from '../lib/http';
 import { MapsRoutePicker, type RouteSelection } from '../components/MapsRoutePicker';
 import {
   QuoteSuccessCard,
   QuoteSuccessToast,
 } from '../components/QuoteSuccessCelebration';
-import { TurnstileWidget } from '../components/TurnstileWidget';
+import { TurnstileWidget, resetTurnstileWidgets } from '../components/TurnstileWidget';
 import {
   CONTAINER_DIMENSION_PRESETS,
   defaultDimensionsForSize,
@@ -21,6 +21,16 @@ import {
 } from '../config/rateCard2026';
 
 type TouchedMap = Partial<Record<keyof QuoteFieldErrors, boolean>>;
+
+const DESTINATION_PORT_PRESETS = [
+  { label: 'Muscat Port, Oman', lat: 23.6274, lng: 58.5718 },
+  { label: 'Salalah Port, Oman', lat: 16.9531, lng: 54.0056 },
+  { label: 'Sohar Port, Oman', lat: 24.4961, lng: 56.6217 },
+  { label: 'Duqm Port, Oman', lat: 19.6694, lng: 57.7069 },
+  { label: 'Jebel Ali Port, Dubai, UAE', lat: 25.0044, lng: 55.0605 },
+  { label: 'Khalifa Port (KIZAD), Abu Dhabi, UAE', lat: 24.8055, lng: 54.6512 },
+  { label: 'Port of Fujairah, UAE', lat: 25.1636, lng: 56.3578 },
+];
 
 function deriveInitialSize(initialService: string): '20ft' | '40ft' | 'Flatbed' {
   const lower = initialService.toLowerCase();
@@ -40,6 +50,8 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
     initialService || '40ft Container Transportation'
   );
   const [containerSize, setContainerSize] = useState<'20ft' | '40ft' | 'Flatbed'>(initialSize);
+  const [containerCount, setContainerCount] = useState('1');
+  const [preferredDate, setPreferredDate] = useState('');
   const [containerDimensions, setContainerDimensions] = useState(() =>
     defaultDimensionsForSize(initialSize)
   );
@@ -59,15 +71,20 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
 
   const [touched, setTouched] = useState<TouchedMap>({
     containerDimensions: true,
+    containerCount: true,
   });
   const [submitAttempted, setSubmitAttempted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
+  const [autoReplySent, setAutoReplySent] = useState(false);
   const [showToast, setShowToast] = useState(false);
   const [cfTurnstileToken, setCfTurnstileToken] = useState('');
+  const [turnstileStatus, setTurnstileStatus] = useState({ required: false, errored: false });
   const [rateSearch, setRateSearch] = useState('');
   const [rateRegion, setRateRegion] = useState<'All' | RateRegion>('All');
+
+  const todayUtc = useMemo(() => new Date().toISOString().slice(0, 10), []);
 
   const filteredRateCard = useMemo(() => {
     const q = rateSearch.trim().toLowerCase();
@@ -92,6 +109,8 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
         email,
         phone,
         containerSize,
+        containerCount,
+        preferredDate,
         containerDimensions,
         pickupLocation: route.pickupLocation,
         deliveryLocation: route.deliveryLocation,
@@ -103,6 +122,8 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
       email,
       phone,
       containerSize,
+      containerCount,
+      preferredDate,
       containerDimensions,
       route.pickupLocation,
       route.deliveryLocation,
@@ -157,15 +178,22 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
 
     if (!validation.isValid) {
       const firstErr =
-        validation.errors.containerDimensions ||
-        validation.errors.pickupLocation ||
-        validation.errors.deliveryLocation ||
         validation.errors.name ||
         validation.errors.email ||
         validation.errors.phone ||
+        validation.errors.containerCount ||
+        validation.errors.preferredDate ||
+        validation.errors.containerDimensions ||
+        validation.errors.pickupLocation ||
+        validation.errors.deliveryLocation ||
         validation.errors.message ||
         'Please correct the highlighted fields before submitting.';
       setError(firstErr);
+      return;
+    }
+
+    if (turnstileStatus.required && (!cfTurnstileToken || turnstileStatus.errored)) {
+      setError('Please complete the human verification check before submitting your enquiry.');
       return;
     }
 
@@ -174,7 +202,7 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
       const normalizedDims = validation.dimensionsMeta.normalized;
       const formattedContainerSpec = `${containerSize} (${normalizedDims})`;
       const distanceLine = route.estimatedDistanceKm
-        ? `\n[Google Maps Route Distance: ${route.estimatedDistanceKm} km]`
+        ? `\n[Route Distance: ${route.estimatedDistanceKm} km]`
         : '';
 
       const { res, data } = await fetchJsonWithRetry('/api/enquiries', {
@@ -190,22 +218,29 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
           pickupLocation: validation.pickupMeta.normalized,
           deliveryLocation: validation.deliveryMeta.normalized,
           containerSize: formattedContainerSpec,
+          containerCount: validation.countMeta.count,
+          preferredDate: validation.dateMeta.normalized,
           containerDimensions: normalizedDims,
           message: `${message.trim()}\n[Container Dimensions: ${normalizedDims}]${distanceLine}`,
           cfTurnstileToken,
         }),
       });
       if (!res.ok) throw new Error(data.error || 'Failed to submit quote request.');
+      setAutoReplySent(Boolean(data.autoReplySent));
       setSubmitted(true);
       setShowToast(true);
     } catch (err: any) {
       setError(err.message);
+      resetTurnstileWidgets();
+      setCfTurnstileToken('');
     } finally {
       setSubmitting(false);
     }
   };
 
   const dimsError = visibleError('containerDimensions');
+  const countError = visibleError('containerCount');
+  const dateError = visibleError('preferredDate');
   const pickupError = visibleError('pickupLocation');
   const deliveryError = visibleError('deliveryLocation');
   const nameError = visibleError('name');
@@ -218,7 +253,7 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
     <div className="bg-white">
       <QuoteSuccessToast
         visible={showToast}
-        containerSpec={`${containerSize} (${validation.dimensionsMeta.normalized})`}
+        containerSpec={`${validation.countMeta.count} × ${containerSize} (${validation.dimensionsMeta.normalized})`}
         pickup={validation.pickupMeta.normalized}
         delivery={validation.deliveryMeta.normalized}
         onDismiss={() => setShowToast(false)}
@@ -227,14 +262,15 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
       <section className="bg-[#10243A] text-white py-14">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 space-y-2">
           <p className="text-xs font-semibold uppercase tracking-wider text-[#D6A83E]">
-            Request a Quote
+            Dubai, UAE · 10 Trucks & 15 Trailers
           </p>
           <h1 className="font-display font-bold text-3xl sm:text-4xl">
-            UAE Container & Freight Rate Quotation
+            Container Transport & Port Delivery Enquiry
           </h1>
           <p className="text-slate-300 text-sm sm:text-base max-w-2xl">
-            Share your pickup, delivery, and container requirements. Our operations team prepares
-            AED quotations with applicable UAE VAT details.
+            Request rates for UAE haulage or cross-border container transport from Dubai to Oman
+            ports (Muscat, Salalah, Sohar, Duqm). Receive an instant confirmation email and a formal
+            reply within 24 hours on working days.
           </p>
         </div>
       </section>
@@ -250,14 +286,23 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
                 serviceType={serviceType}
                 containerSize={containerSize}
                 containerDimensions={validation.dimensionsMeta.normalized}
+                containerCount={validation.countMeta.count}
+                preferredDate={validation.dateMeta.normalized}
                 pickupLocation={validation.pickupMeta.normalized}
                 deliveryLocation={validation.deliveryMeta.normalized}
+                destinationLabel="Destination Port / Drop-Off"
                 estimatedDistanceKm={route.estimatedDistanceKm}
+                autoReplySent={autoReplySent}
                 onReset={() => {
                   setSubmitted(false);
+                  setAutoReplySent(false);
                   setShowToast(false);
                   setSubmitAttempted(false);
                   setMessage('');
+                  setPreferredDate('');
+                  setContainerCount('1');
+                  setCfTurnstileToken('');
+                  resetTurnstileWidgets();
                 }}
               />
             ) : (
@@ -443,6 +488,7 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
                     className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-md bg-white focus:ring-2 focus:ring-[#D6A83E] focus:outline-none"
                   >
                     {[
+                      'Dubai to Oman Cross-Border Container Transport',
                       '20ft Container Transportation',
                       '40ft Container Transportation',
                       'Empty Container Shifting',
@@ -464,7 +510,7 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
                     htmlFor="quote-size"
                     className="block text-xs font-semibold text-[#10243A] mb-1.5"
                   >
-                    Container / Equipment Size *
+                    Container Size *
                   </label>
                   <select
                     id="quote-size"
@@ -478,6 +524,88 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
                     <option value="40ft">40ft Container</option>
                     <option value="Flatbed">Flatbed / Open Cargo</option>
                   </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="quote-count"
+                    className="block text-xs font-semibold text-[#10243A] mb-1.5"
+                  >
+                    Number of Containers *
+                  </label>
+                  <div className="relative">
+                    <Package className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none" />
+                    <input
+                      id="quote-count"
+                      type="number"
+                      min={1}
+                      max={50}
+                      step={1}
+                      required
+                      value={containerCount}
+                      aria-invalid={Boolean(countError) || undefined}
+                      aria-describedby={countError ? 'quote-count-err' : undefined}
+                      onChange={(e) => {
+                        setContainerCount(e.target.value);
+                        markTouched('containerCount');
+                      }}
+                      onBlur={() => markTouched('containerCount')}
+                      placeholder="1"
+                      className={`w-full pl-9 pr-9 py-2.5 text-sm border rounded-md focus:ring-2 focus:outline-none ${
+                        countError
+                          ? 'border-rose-500 focus:ring-rose-200'
+                          : validation.countMeta.valid
+                          ? 'border-emerald-500 focus:ring-[#D6A83E]'
+                          : 'border-slate-300 focus:ring-[#D6A83E]'
+                      }`}
+                    />
+                    {validation.countMeta.valid && !countError && (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 absolute right-3 top-3 pointer-events-none" />
+                    )}
+                  </div>
+                  {countError && (
+                    <p id="quote-count-err" role="alert" className="mt-1 text-xs text-rose-600">
+                      {countError}
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="quote-date"
+                    className="block text-xs font-semibold text-[#10243A] mb-1.5"
+                  >
+                    Preferred Date *
+                  </label>
+                  <div className="relative">
+                    <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none" />
+                    <input
+                      id="quote-date"
+                      type="date"
+                      min={todayUtc}
+                      required
+                      value={preferredDate}
+                      aria-invalid={Boolean(dateError) || undefined}
+                      aria-describedby={dateError ? 'quote-date-err' : undefined}
+                      onChange={(e) => {
+                        setPreferredDate(e.target.value);
+                        markTouched('preferredDate');
+                      }}
+                      onBlur={() => markTouched('preferredDate')}
+                      className={`w-full pl-9 pr-3 py-2.5 text-sm border rounded-md focus:ring-2 focus:outline-none ${
+                        dateError
+                          ? 'border-rose-500 focus:ring-rose-200'
+                          : validation.dateMeta.valid
+                          ? 'border-emerald-500 focus:ring-[#D6A83E]'
+                          : 'border-slate-300 focus:ring-[#D6A83E]'
+                      }`}
+                    />
+                  </div>
+                  {dateError && (
+                    <p id="quote-date-err" role="alert" className="mt-1 text-xs text-rose-600">
+                      {dateError}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -579,11 +707,15 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
                 </div>
               </div>
 
-              {/* Pickup & Delivery Addresses with Real-Time Validation */}
-              <div className="space-y-2">
+              {/* Pickup Location & Destination Port with Real-Time Validation & Oman Port Presets */}
+              <div className="space-y-3">
                 <MapsRoutePicker
                   value={route}
                   onChange={handleRouteChange}
+                  labels={{
+                    pickup: 'Pickup Location (Dubai / UAE) *',
+                    delivery: 'Destination Port / Drop-Off Location *',
+                  }}
                   pickupError={pickupError}
                   deliveryError={deliveryError}
                   pickupValid={validation.pickupMeta.valid}
@@ -591,10 +723,52 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
                   onPickupBlur={() => markTouched('pickupLocation')}
                   onDeliveryBlur={() => markTouched('deliveryLocation')}
                 />
-                <p className="text-[11px] text-slate-500">
-                  Both pickup and delivery addresses must include an industrial area, port, or
-                  street plus the Emirate or city name (and cannot be identical).
-                </p>
+
+                <div className="rounded-lg border border-slate-200 bg-[#F2F5F8] p-3.5 space-y-2">
+                  <p className="text-[11px] font-semibold text-[#10243A] flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 text-[#D6A83E]" />
+                    <span>Quick Select Destination Port (Oman & UAE):</span>
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {DESTINATION_PORT_PRESETS.map((port) => {
+                      const active = route.deliveryLocation === port.label;
+                      return (
+                        <button
+                          key={port.label}
+                          type="button"
+                          onClick={() => {
+                            setRoute((prev) => ({
+                              ...prev,
+                              deliveryLocation: port.label,
+                              deliveryLat: port.lat,
+                              deliveryLng: port.lng,
+                              routeSource: 'manual',
+                            }));
+                            markTouched('deliveryLocation');
+                          }}
+                          className={`px-2.5 py-1 rounded text-[11px] font-medium border transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-[#10243A] text-[#D6A83E] border-[#10243A]'
+                              : 'bg-white text-[#10243A] border-slate-300 hover:border-[#D6A83E]'
+                          }`}
+                        >
+                          {port.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 flex items-start gap-2.5 text-xs text-amber-950 leading-relaxed">
+                  <Info className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <div>
+                    <strong>Oman Destination Ports Operational Notice:</strong> GMG Transport
+                    operates 10 trucks and 15 trailers based in Dubai, UAE. At Oman ports (Muscat
+                    Port, Salalah Port, Sohar Port, Duqm Port), our trucks can only enter the port
+                    yard, drop (ground) the container, and return to the UAE. We do not provide
+                    in-port, terminal, or beyond-yard cargo operations.
+                  </div>
+                </div>
               </div>
 
               <div>
@@ -642,8 +816,9 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
                 <span className="font-semibold text-[#10243A]">Validation Check:</span>
                 {[
                   { label: 'Dimensions', ok: validation.dimensionsMeta.valid },
-                  { label: 'Pickup Address', ok: validation.pickupMeta.valid },
-                  { label: 'Delivery Address', ok: validation.deliveryMeta.valid },
+                  { label: 'Count & Date', ok: validation.countMeta.valid && validation.dateMeta.valid },
+                  { label: 'Pickup Location', ok: validation.pickupMeta.valid },
+                  { label: 'Destination Port', ok: validation.deliveryMeta.valid },
                   {
                     label: 'Contact & Notes',
                     ok:
@@ -669,7 +844,10 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
                 ))}
               </div>
 
-              <TurnstileWidget onToken={setCfTurnstileToken} />
+              <TurnstileWidget
+                onToken={setCfTurnstileToken}
+                onStatusChange={setTurnstileStatus}
+              />
 
               <button
                 type="submit"
@@ -677,7 +855,7 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
                 className="inline-flex items-center gap-2 px-6 py-3 bg-[#10243A] text-white text-sm font-semibold rounded-md hover:bg-[#193555] disabled:opacity-60 cursor-pointer"
               >
                 <Send className="w-4 h-4" />
-                {submitting ? 'Submitting Request...' : 'Submit Quote Request'}
+                {submitting ? 'Submitting Enquiry...' : 'Submit Enquiry'}
               </button>
               </form>
             )}

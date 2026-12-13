@@ -78,9 +78,9 @@ const DISPATCH_TEMPLATES = [
     body: `Dear Customer,\n\nYour container movement has been scheduled with GMG Transport LLC.\n\n- Container Size: [20ft / 40ft]\n- Pickup Terminal: [Jebel Ali T1/T2/T3/T4]\n- Delivery Location: [Destination]\n- Customs / DO Status: Verified\n\nLive dispatch updates will be shared upon gate-out and final POD upload.\n\nBest regards,\nGMG Transport LLC Operations`,
   },
   {
-    label: 'Oman Cross-Border Paperwork',
-    subject: 'Action Required — UAE–Oman Cross-Border Customs Documentation',
-    body: `Dear Customer,\n\nFor your upcoming cross-border container run between the UAE and Oman (Sohar / Muscat / Duqm / Salalah), please reply with:\n1. Commercial Invoice & Packing List\n2. Delivery Order (DO) & Bill of Lading\n3. Consignee Import Code / Customs Bayan Reference\n\nBest regards,\nGMG Transport LLC Cross-Border Desk`,
+    label: 'Oman Port-Yard Drop-Off Reply',
+    subject: 'GMG Transport LLC — UAE–Oman Port-Yard Container Drop-Off Scope & Docs',
+    body: `Dear Customer,\n\nThank you for your inquiry with GMG Transport LLC (Dubai, UAE — operating 10 trucks and 15 trailers).\n\nPlease note our operational scope for cross-border shipments into Oman (including Muscat Port, Salalah Port, Sohar Port, and Duqm Port):\n- Our trucks cross the UAE border and are permitted to enter the destination Oman port yard only to ground (drop off) the container, then return to the UAE.\n- We do not have permission for full inland transport operations in Oman and do not pick up or deliver cargo beyond the port yard.\n\nTo proceed with a port-yard drop-off, please reply with:\n1. Commercial Invoice & Packing List\n2. Delivery Order (DO) & Bill of Lading\n3. Consignee Import Code / Customs Bayan Reference\n\nBest regards,\nGMG Transport LLC Dispatch Desk\nDubai, United Arab Emirates`,
   },
 ];
 

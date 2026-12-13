@@ -70,8 +70,8 @@ export function makeFleetReveal(reduced: boolean, isCompact: boolean) {
 
 /** Hero Count-Up Statistics (edit numbers here) */
 export const FLEET_HERO_STATS = [
-  { id: 'movers', endValue: 12, suffix: '+', labelEn: 'Prime Movers', labelAr: 'رؤوس شاحنات' },
-  { id: 'trailers', endValue: 24, suffix: '+', labelEn: 'Trailers', labelAr: 'مقطورات حاويات' },
+  { id: 'movers', endValue: 10, suffix: '', labelEn: 'Trucks (Prime Movers)', labelAr: 'شاحنات (رؤوس جر)' },
+  { id: 'trailers', endValue: 15, suffix: '', labelEn: 'Trailers', labelAr: 'مقطورات حاويات' },
   { id: 'age', endValue: 3, suffix: ' yrs', labelEn: 'Avg Fleet Age', labelAr: 'متوسط عمر الأسطول' },
   { id: 'dispatch', staticText: '24/7', labelEn: 'Dispatch', labelAr: 'تشغيل مستمر' },
   { id: 'ontime', endValue: 98, suffix: '%', labelEn: 'On-Time Delivery', labelAr: 'التزام بالمواعيد' },
@@ -102,9 +102,9 @@ export const FLEET_VEHICLES: FleetVehicleCategory[] = [
     titleEn: 'Prime Mover (Tractor Head)',
     titleAr: 'رأس الشاحنة (Prime Mover)',
     subtitleEn:
-      'Heavy-duty 6x4 and 4x2 tractor units engineered for high-GCW port shuttles and cross-border Oman highways.',
+      'Heavy-duty 6x4 and 4x2 tractor units based in Dubai, UAE, engineered for high-GCW port shuttles and cross-border Oman port-yard drop-offs.',
     subtitleAr:
-      'وحدات جر ثقيلة مصممة لنقل الحاويات من الموانئ والرحلات العابرة للحدود إلى عُمان.',
+      'وحدات جر ثقيلة مقرها دبي، مصممة لنقل الحاويات من الموانئ والرحلات العابرة للحدود لإنزال الحاويات داخل ساحات موانئ عُمان.',
     specs: [
       { labelEn: 'Drivetrain', labelAr: 'نظام الدفع', valueEn: '6x4 & 4x2 Heavy Tractor', valueAr: '6x4 و 4x2 ثقيل' },
       { labelEn: 'Fleet Makes', labelAr: 'الطرازات', valueEn: 'Volvo FH / Scania / Mercedes / Howo', valueAr: 'فولفو / سكانيا / مرسيدس' },
@@ -353,7 +353,7 @@ export const FLEET_TECH_ITEMS = [
     id: 'live-gps',
     titleEn: 'Live GPS Tracking',
     titleAr: 'تتبع GPS مباشر',
-    descEn: 'Continuous truck positioning from Jebel Ali, Khalifa Port, and Sohar corridors.',
+    descEn: 'Continuous truck positioning from Dubai, Jebel Ali, Khalifa Port, and cross-border Oman port corridors.',
     descAr: 'متابعة لحظية لموقع الشاحنة على مدار الساعة.',
   },
   {
@@ -401,9 +401,9 @@ export const FLEET_FAQS = [
   },
   {
     qEn: 'Do your trucks go to Oman?',
-    aEn: 'Yes, with cross-border documentation support across Sohar, Muscat, Nizwa, Sur, Duqm, and Salalah.',
+    aEn: 'Yes, for port-yard container drop-off (grounding) only. Our trucks cross the UAE border into Oman ports such as Muscat Port, Salalah Port, Sohar Port, and Duqm Port solely to enter the port yard, ground the container, and return to the UAE. We do not carry out full inland transport operations or pick up/deliver cargo beyond the Oman port yard.',
     qAr: 'هل تصل شاحناتكم إلى سلطنة عُمان؟',
-    aAr: 'نعم، مع دعم كامل لمستندات التخليص الحدودي إلى صحار ومسقط ونزوى وصور والدقم وصلالة.',
+    aAr: 'نعم، لإنزال الحاويات داخل ساحة الميناء فقط. تعبر شاحناتنا الحدود إلى موانئ عُمان (مثل ميناء مسقط وصلالة وصحار والدقم) للدخول إلى ساحة الميناء وإنزال الحاوية والعودة إلى الإمارات، ولا نقوم بالنقل الداخلي أو استلام وتسليم البضائع خارج ساحة الميناء.',
   },
   {
     qEn: 'Are drivers licensed and trained for heavy vehicles?',

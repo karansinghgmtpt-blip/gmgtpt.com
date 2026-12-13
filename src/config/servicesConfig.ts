@@ -171,21 +171,21 @@ export const CORE_SERVICES: CoreServiceItem[] = [
     sceneMode: 'border',
     iconType: 'border',
     relatedPins: ['jebel-ali', 'sohar', 'muscat'],
-    titleEn: 'Cross-Border Transport to Oman',
-    titleAr: 'النقل البري العابر للحدود إلى عُمان',
+    titleEn: 'Cross-Border Oman Port-Yard Drop-Off',
+    titleAr: 'إنزال الحاويات في ساحات موانئ عُمان',
     descEn:
-      'Regular runs from the UAE to Sohar, Muscat, Salalah, Duqm, Sur, Nizwa, and Al Buraimi, with customs paperwork support.',
+      'Cross-border runs from Dubai and UAE ports to Oman destination ports (Muscat Port, Salalah Port, Sohar Port, Duqm Port) strictly for port-yard container grounding and return to the UAE. No cargo pickup or delivery beyond the port yard.',
     descAr:
-      'رحلات منتظمة من الإمارات إلى صحار ومسقط وصلالة والدقم وصور ونزوى والبريمي مع دعم المستندات الجمركية.',
+      'رحلات عابرة للحدود من دبي وموانئ الإمارات إلى موانئ عُمان (مسقط، صلالة، صحار، الدقم) لإنزال الحاوية داخل ساحة الميناء فقط والعودة إلى الإمارات، دون استلام أو توصيل خارج ساحة الميناء.',
     bulletsEn: [
+      'Port-yard container grounding (drop-off) only at Oman ports',
       'UAE–Oman border clearance & truck permit readiness',
-      'Coverage across Sohar, Muscat, Salalah, Duqm & Nizwa',
-      'Border-crossing GPS tracking and ETA notifications',
+      'Direct return to UAE — no beyond-port inland pickup or delivery',
     ],
     bulletsAr: [
-      'دعم مستندات التخليص الحدودي وتصاريح الشاحنات',
-      'تغطية صحار ومسقط وصلالة والدقم وصور ونزوى',
-      'تتبع GPS مباشر عند المنافذ الحدودية وحتى التسليم',
+      'إدخال الحاوية وإنزالها في ساحة الميناء العُماني فقط',
+      'تجهيز مستندات التخليص الحدودي وتصاريح الشاحنات',
+      'العودة المباشرة إلى الإمارات دون نقل داخلي خارج ساحة الميناء',
     ],
   },
   {
@@ -249,12 +249,12 @@ export const CORE_SERVICES: CoreServiceItem[] = [
     bulletsEn: [
       'Prevents costly shipping line detention & demurrage',
       'Coordinated empty-depot drop-off and EIR receipts',
-      'Cross-yard container repositioning across UAE & Oman',
+      'Cross-yard container repositioning across the UAE',
     ],
     bulletsAr: [
       'تجنب غرامات التأخير وأرضيات الخطوط الملاحية',
       'تسليم منسق في ساحات الإرجاع مع إيصال EIR',
-      'إعادة تموضع الحاويات بين الساحات والمستودعات',
+      'إعادة تموضع الحاويات بين الساحات والمستودعات في الإمارات',
     ],
   },
   {
@@ -355,17 +355,17 @@ export const SERVICES_MAP_PINS: ServiceMapPin[] = [
   },
   {
     id: 'sohar',
-    labelEn: 'Sohar Port',
-    labelAr: 'ميناء صحار',
+    labelEn: 'Sohar Port (Yard Drop-Off)',
+    labelAr: 'ميناء صحار (ساحة الميناء فقط)',
     type: 'Oman Port',
     x: 2.35,
     z: 0.55,
-    linkedServiceIds: ['cross-border-oman', 'empty-return', 'dedicated-contract', 'overweight-permits'],
+    linkedServiceIds: ['cross-border-oman', 'dedicated-contract', 'overweight-permits'],
   },
   {
     id: 'muscat',
-    labelEn: 'Muscat & Salalah Corridor',
-    labelAr: 'مسقط وصلالة',
+    labelEn: 'Muscat & Salalah Ports (Yard Drop-Off)',
+    labelAr: 'ميناء مسقط وصلالة (ساحة الميناء فقط)',
     type: 'Oman Port',
     x: 3.35,
     z: 1.45,
@@ -435,8 +435,8 @@ export const INDUSTRIES_SERVED = [
     id: 'oilgas',
     nameEn: 'Oil & Gas Equipment Supply',
     nameAr: 'إمدادات النفط والغاز',
-    noteEn: 'KIZAD, Mussafah & Oman energy corridor deliveries',
-    noteAr: 'نقل معدات الطاقة إلى كيزاد والمصفح وعُمان',
+    noteEn: 'KIZAD, Mussafah & Oman port-yard container drop-offs',
+    noteAr: 'نقل معدات الطاقة إلى كيزاد والمصفح وساحات موانئ عُمان',
   },
   {
     id: 'foodbev',
@@ -453,8 +453,8 @@ export const SERVICE_PROCESS_STEPS = [
     num: '01',
     titleEn: 'Share container size, pickup and drop-off',
     titleAr: 'حدد حجم الحاوية وموقع التحميل والتسليم',
-    descEn: 'Send 20ft or 40ft container details, port terminal or yard, and destination across UAE or Oman.',
-    descAr: 'أرسل تفاصيل الحاوية (20 أو 40 قدم) والميناء أو الساحة والوجهة المطلوبة.',
+    descEn: 'Send 20ft or 40ft container details, UAE pickup terminal, and UAE destination or Oman port-yard drop-off.',
+    descAr: 'أرسل تفاصيل الحاوية (20 أو 40 قدم) وموقع التحميل في الإمارات والوجهة داخل الإمارات أو ساحة ميناء في عُمان.',
   },
   {
     num: '02',
@@ -533,9 +533,9 @@ export const DOCUMENTS_HELP_LIST = [
 export const SERVICES_FAQS = [
   {
     qEn: 'What services do you offer?',
-    aEn: 'Port pickup and delivery, import and export container transport, inter-emirate haulage across all 7 emirates, cross-border transport to Oman, free zone transfers, empty container returns, dedicated fleet contracts, and overweight permit handling.',
+    aEn: 'Operated from Dubai with 10 trucks and 15 trailers, we provide UAE port pickup and delivery, import/export container transport, inter-emirate haulage across all 7 emirates, free zone transfers, empty container returns, dedicated contracts, overweight permit handling, and cross-border Oman port-yard container drop-offs (grounding only at Muscat, Salalah, Sohar, and Duqm ports with direct return to the UAE).',
     qAr: 'ما الخدمات التي تقدمونها؟',
-    aAr: 'نقدم الاستلام والتوصيل من الموانئ، نقل حاويات الاستيراد والتصدير، النقل بين جميع الإمارات السبع، النقل البري إلى سلطنة عُمان، نقل المناطق الحرة، إرجاع الحاويات الفارغة، العقود المخصصة، وتصاريح الأوزان الزائدة.',
+    aAr: 'نعمل من دبي بأسطول يضم 10 شاحنات و15 مقطورة، ونقدم خدمات استلام وتوصيل الحاويات داخل جميع الإمارات السبع والمناطق الحرة، وإرجاع الفارغ، والعقود المخصصة، وتصاريح الأوزان، بالإضافة إلى إنزال الحاويات داخل ساحات موانئ عُمان فقط (مسقط وصلالة وصحار والدقم) والعودة إلى الإمارات دون نقل داخلي خارج ساحة الميناء.',
   },
   {
     qEn: 'Do you handle both 20ft and 40ft containers?',
@@ -544,10 +544,10 @@ export const SERVICES_FAQS = [
     aAr: 'نعم، ننقل الحجمين بما في ذلك حاويات 20 قدم الثقيلة وحاويات 40 قدم العادية وHigh Cube.',
   },
   {
-    qEn: 'Do you provide customs clearance?',
-    aEn: 'We work directly alongside your customs clearing agent and provide full documentation and cross-border truck permit support for seamless UAE–Oman gate clearance.',
-    qAr: 'هل توفرون خدمات التخليص الجمركي؟',
-    aAr: 'ننسق مباشرة مع مخلصكم الجمركي ونوفر الدعم الكامل للمستندات وتصاريح الشاحنات والسائقين لعبور حدود عُمان والموانئ.',
+    qEn: 'Do you handle full transport inside Oman or pickups from Oman ports?',
+    aEn: 'No. At Oman destination ports outside the UAE (such as Muscat Port, Salalah Port, Sohar Port, and Duqm Port), our drivers are only permitted to enter the port yard, ground (drop off) the container, and return to the UAE. We do not pick up cargo or deliver beyond the port yard.',
+    qAr: 'هل تنفذون عمليات نقل كاملة أو استلام بضائع داخل عُمان؟',
+    aAr: 'لا، في الموانئ العُمانية خارج الإمارات (مثل ميناء مسقط وصلالة وصحار والدقم) تقتصر عملياتنا على دخول ساحة الميناء وإنزال الحاوية فقط ثم العودة إلى الإمارات، ولا نقوم باستلام أو توصيل البضائع خارج ساحة الميناء.',
   },
   {
     qEn: 'Can I get a same-day pickup?',

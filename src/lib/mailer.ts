@@ -772,6 +772,7 @@ export async function sendMail(params: {
   text: string;
   html: string;
   flow?: string;
+  replyTo?: string;
 }): Promise<EmailResult> {
   const started = Date.now();
   const flow = params.flow || 'GENERAL_EMAIL';
@@ -784,7 +785,7 @@ export async function sendMail(params: {
   // If RESEND_API_KEY is configured, deliver exclusively over HTTPS (port 443) without falling back to blocked SMTP ports
   if (resendKey) {
     const resendFrom = sanitizeHeader(getResendFromAddress());
-    const replyToRaw = readCleanMailerEnv('SMTP_FROM') || cfg.user;
+    const replyToRaw = params.replyTo || readCleanMailerEnv('SMTP_FROM') || cfg.user;
     const replyTo = replyToRaw && replyToRaw !== resendFrom ? sanitizeHeader(replyToRaw) : undefined;
     const resendResult = await sendViaResendApi({
       from: resendFrom,
@@ -871,6 +872,7 @@ export async function sendMail(params: {
   const mailOptions = {
     from: `GMG TRANSPORT LLC <${from}>`,
     to: sanitizeHeader(params.to),
+    ...(params.replyTo ? { replyTo: sanitizeHeader(params.replyTo) } : {}),
     subject: sanitizeHeader(params.subject),
     text: params.text,
     html: params.html,
@@ -993,25 +995,214 @@ export async function sendBookingEmails(params: {
   });
 }
 
-export async function sendEnquiryNotification(params: {
-  adminEmail: string;
+export interface EnquiryEmailDetails {
   enquiryType: string;
   name: string;
+  companyName?: string | null;
   email: string;
   phone: string;
+  serviceType?: string | null;
+  pickupLocation?: string | null;
+  deliveryLocation?: string | null;
+  containerSize?: string | null;
+  containerCount?: number | null;
+  preferredDate?: string | null;
   message: string;
-}) {
+}
+
+export async function sendEnquiryNotification(
+  params: EnquiryEmailDetails & {
+    adminEmail: string;
+  }
+) {
   const safeType = escapeHtml(params.enquiryType);
   const safeName = escapeHtml(params.name);
+  const safeCompany = params.companyName ? escapeHtml(params.companyName) : 'Not provided';
   const safeEmail = escapeHtml(params.email);
   const safePhone = escapeHtml(params.phone);
+  const safeService = params.serviceType ? escapeHtml(params.serviceType) : null;
+  const safePickup = params.pickupLocation ? escapeHtml(params.pickupLocation) : null;
+  const safeDest = params.deliveryLocation ? escapeHtml(params.deliveryLocation) : null;
+  const safeSize = params.containerSize ? escapeHtml(params.containerSize) : null;
+  const safeCount =
+    typeof params.containerCount === 'number' && params.containerCount > 0
+      ? String(params.containerCount)
+      : null;
+  const safeDate = params.preferredDate ? escapeHtml(params.preferredDate) : null;
   const safeMsg = escapeHtml(params.message).replace(/\n/g, '<br/>');
+
+  const textLines = [
+    `New ${params.enquiryType} — GMG Transport LLC`,
+    `Name: ${params.name}`,
+    `Company: ${params.companyName || 'Not provided'}`,
+    `Email: ${params.email}`,
+    `Phone / WhatsApp: ${params.phone}`,
+    ...(params.serviceType ? [`Service: ${params.serviceType}`] : []),
+    ...(params.pickupLocation ? [`Pickup Location: ${params.pickupLocation}`] : []),
+    ...(params.deliveryLocation ? [`Destination Port / Drop-Off: ${params.deliveryLocation}`] : []),
+    ...(params.containerSize ? [`Container Size: ${params.containerSize}`] : []),
+    ...(safeCount ? [`Number of Containers: ${safeCount}`] : []),
+    ...(params.preferredDate ? [`Preferred Date: ${params.preferredDate}`] : []),
+    '',
+    'Message:',
+    params.message,
+  ];
+
+  const htmlRows = [
+    ['Name', safeName],
+    ['Company Name', safeCompany],
+    ['Email', safeEmail],
+    ['Phone / WhatsApp', safePhone],
+    ...(safeService ? [['Service Type', safeService]] : []),
+    ...(safePickup ? [['Pickup Location', safePickup]] : []),
+    ...(safeDest ? [['Destination Port', safeDest]] : []),
+    ...(safeSize ? [['Container Size', safeSize]] : []),
+    ...(safeCount ? [['Number of Containers', safeCount]] : []),
+    ...(safeDate ? [['Preferred Date', safeDate]] : []),
+  ]
+    .map(
+      ([label, val]) =>
+        `<tr><td style="padding:6px 10px;border-bottom:1px solid #e2e8f0;color:#475569;font-weight:600;width:180px;">${label}</td><td style="padding:6px 10px;border-bottom:1px solid #e2e8f0;color:#10243A;">${val}</td></tr>`
+    )
+    .join('');
 
   return sendMail({
     to: params.adminEmail,
-    subject: `GMG TRANSPORT LLC – New ${params.enquiryType} from ${params.name}`,
-    text: `Type: ${params.enquiryType}\nFrom: ${params.name} (${params.email}, ${params.phone})\nMessage:\n${params.message}`,
-    html: `<div style="font-family:sans-serif;color:#10243A"><h2>New ${safeType}</h2><p><strong>Name:</strong> ${safeName}</p><p><strong>Email:</strong> ${safeEmail} | <strong>Phone:</strong> ${safePhone}</p><p>${safeMsg}</p></div>`,
+    replyTo: params.email,
+    subject: `GMG Transport – New ${params.enquiryType} from ${params.name}`,
+    text: textLines.join('\n'),
+    html: `<div style="font-family:Arial,Helvetica,sans-serif;color:#10243A;max-width:620px;line-height:1.5;">
+      <h2 style="margin:0 0 12px;color:#10243A;">New ${safeType} Received</h2>
+      <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;margin-bottom:16px;font-size:14px;">${htmlRows}</table>
+      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:12px;font-size:14px;">
+        <strong style="display:block;margin-bottom:6px;">Message / Cargo Notes:</strong>
+        <div>${safeMsg}</div>
+      </div>
+    </div>`,
+    flow: 'ENQUIRY_COMPANY_COPY',
+  });
+}
+
+export async function sendEnquiryAutoReply(
+  params: EnquiryEmailDetails & {
+    companyPhone: string;
+    companyEmail: string;
+    companyAddress: string;
+  }
+): Promise<EmailResult> {
+  const safeName = escapeHtml(params.name);
+  const safeCompany = params.companyName ? escapeHtml(params.companyName) : null;
+  const safeEmail = escapeHtml(params.email);
+  const safePhone = escapeHtml(params.phone);
+  const safePickup = params.pickupLocation ? escapeHtml(params.pickupLocation) : null;
+  const safeDest = params.deliveryLocation ? escapeHtml(params.deliveryLocation) : null;
+  const safeSize = params.containerSize ? escapeHtml(params.containerSize) : null;
+  const safeCount =
+    typeof params.containerCount === 'number' && params.containerCount > 0
+      ? String(params.containerCount)
+      : null;
+  const safeDate = params.preferredDate ? escapeHtml(params.preferredDate) : null;
+  const safeMsg = escapeHtml(params.message).replace(/\n/g, '<br/>');
+
+  const safeCoPhone = escapeHtml(params.companyPhone);
+  const safeCoEmail = escapeHtml(params.companyEmail);
+  const safeCoAddress = escapeHtml(params.companyAddress);
+
+  const summaryItems: Array<[string, string]> = [
+    ['Name', params.name],
+    ...(params.companyName ? [['Company Name', params.companyName] as [string, string]] : []),
+    ['Email', params.email],
+    ['Phone / WhatsApp', params.phone],
+    ...(params.pickupLocation ? [['Pickup Location', params.pickupLocation] as [string, string]] : []),
+    ...(params.deliveryLocation ? [['Destination Port', params.deliveryLocation] as [string, string]] : []),
+    ...(params.containerSize ? [['Container Size', params.containerSize] as [string, string]] : []),
+    ...(safeCount ? [['Number of Containers', safeCount] as [string, string]] : []),
+    ...(params.preferredDate ? [['Preferred Date', params.preferredDate] as [string, string]] : []),
+    ['Message', params.message],
+  ];
+
+  const textSummary = summaryItems.map(([k, v]) => `- ${k}: ${v}`).join('\n');
+
+  const textBody = [
+    `Dear ${params.name},`,
+    '',
+    'Thank you for contacting GMG Transport (Dubai, UAE). We confirm that we have received your enquiry.',
+    '',
+    'Summary of your submitted details:',
+    textSummary,
+    '',
+    'Response Time:',
+    'Our dispatch team will review your request and reply within 24 hours (working days).',
+    '',
+    'Important Note for Oman Ports:',
+    'Please note that for Oman ports (such as Muscat Port, Salalah Port, Sohar Port, and Duqm Port), our service covers delivery of the container to the port yard and return to the UAE only, not in-port or terminal handling.',
+    '',
+    'Our Contact Details:',
+    `Phone: ${params.companyPhone}`,
+    `Email: ${params.companyEmail}`,
+    `Address: ${params.companyAddress}`,
+    '',
+    'Best regards,',
+    'GMG Transport Team',
+    'Dubai, United Arab Emirates',
+  ].join('\n');
+
+  const htmlSummaryRows: Array<[string, string]> = [
+    ['Name', safeName],
+    ...(safeCompany ? [['Company Name', safeCompany] as [string, string]] : []),
+    ['Email', safeEmail],
+    ['Phone / WhatsApp', safePhone],
+    ...(safePickup ? [['Pickup Location', safePickup] as [string, string]] : []),
+    ...(safeDest ? [['Destination Port', safeDest] as [string, string]] : []),
+    ...(safeSize ? [['Container Size', safeSize] as [string, string]] : []),
+    ...(safeCount ? [['Number of Containers', safeCount] as [string, string]] : []),
+    ...(safeDate ? [['Preferred Date', safeDate] as [string, string]] : []),
+    ['Message', safeMsg],
+  ];
+
+  const htmlSummaryTable = htmlSummaryRows
+    .map(
+      ([label, val]) =>
+        `<tr><td style="padding:7px 10px;border-bottom:1px solid #e2e8f0;color:#475569;font-weight:600;width:180px;vertical-align:top;">${label}</td><td style="padding:7px 10px;border-bottom:1px solid #e2e8f0;color:#10243A;vertical-align:top;">${val}</td></tr>`
+    )
+    .join('');
+
+  const htmlBody = `<div style="font-family:Arial,Helvetica,sans-serif;color:#10243A;max-width:620px;margin:0 auto;line-height:1.6;">
+    <div style="background:#10243A;color:#ffffff;padding:20px 24px;border-radius:8px 8px 0 0;">
+      <p style="margin:0;font-size:11px;letter-spacing:1.2px;text-transform:uppercase;color:#F3D48B;font-weight:700;">GMG Transport · Dubai, UAE</p>
+      <h2 style="margin:6px 0 0;font-size:20px;font-weight:700;color:#ffffff;">We Have Received Your Enquiry</h2>
+    </div>
+    <div style="border:1px solid #e2e8f0;border-top:none;padding:24px;border-radius:0 0 8px 8px;background:#ffffff;">
+      <p style="margin:0 0 12px;">Dear ${safeName},</p>
+      <p style="margin:0 0 16px;">Thank you for contacting <strong>GMG Transport</strong> (operating a fleet of 10 trucks and 15 trailers based in Dubai, UAE). We confirm that your enquiry has been received by our dispatch team.</p>
+
+      <p style="margin:0 0 8px;font-weight:700;font-size:14px;">Summary of Your Enquiry</p>
+      <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;margin-bottom:18px;font-size:13px;">${htmlSummaryTable}</table>
+
+      <p style="margin:0 0 14px;font-size:14px;"><strong>Response Time:</strong> Our team will review your request and reply within <strong>24 hours (working days)</strong>.</p>
+
+      <div style="background:#FFFBEB;border:1px solid #FDE68A;border-radius:6px;padding:12px 14px;margin-bottom:18px;font-size:13px;color:#78350F;">
+        <strong>Oman Ports Service Note:</strong> For Oman ports (such as Muscat Port, Salalah Port, Sohar Port, and Duqm Port), our service covers delivery of the container to the port yard (grounding) and return to the UAE only, not in-port or terminal handling.
+      </div>
+
+      <div style="border-top:1px solid #e2e8f0;padding-top:14px;font-size:13px;color:#334155;">
+        <p style="margin:0 0 6px;font-weight:700;color:#10243A;">Contact Details</p>
+        <p style="margin:0;"><strong>Phone:</strong> ${safeCoPhone}</p>
+        <p style="margin:0;"><strong>Email:</strong> ${safeCoEmail}</p>
+        <p style="margin:0;"><strong>Address:</strong> ${safeCoAddress}</p>
+      </div>
+
+      <p style="margin:18px 0 0;font-size:13px;color:#475569;">Best regards,<br/><strong>GMG Transport</strong> · Dubai, UAE</p>
+    </div>
+  </div>`;
+
+  return sendMail({
+    to: params.email,
+    replyTo: params.companyEmail,
+    subject: 'We have received your enquiry – GMG Transport',
+    text: textBody,
+    html: htmlBody,
+    flow: 'ENQUIRY_CUSTOMER_AUTOREPLY',
   });
 }
 

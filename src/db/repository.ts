@@ -286,10 +286,15 @@ CREATE TABLE IF NOT EXISTS enquiries (
   pickup_location TEXT,
   delivery_location TEXT,
   container_size TEXT,
+  container_count INTEGER,
+  preferred_date TEXT,
   message TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'New',
   created_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS container_count INTEGER;
+ALTER TABLE enquiries ADD COLUMN IF NOT EXISTS preferred_date TEXT;
 
 CREATE TABLE IF NOT EXISTS site_content (
   id SERIAL PRIMARY KEY,
@@ -370,6 +375,9 @@ CREATE TABLE IF NOT EXISTS public_drivers (
   driver_code TEXT NOT NULL UNIQUE,
   name_en TEXT NOT NULL,
   name_ar TEXT NOT NULL,
+  photo_url TEXT,
+  license_number TEXT,
+  phone TEXT,
   exp_years INTEGER NOT NULL,
   languages_en TEXT NOT NULL,
   languages_ar TEXT NOT NULL,
@@ -380,6 +388,10 @@ CREATE TABLE IF NOT EXISTS public_drivers (
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE public_drivers ADD COLUMN IF NOT EXISTS photo_url TEXT;
+ALTER TABLE public_drivers ADD COLUMN IF NOT EXISTS license_number TEXT;
+ALTER TABLE public_drivers ADD COLUMN IF NOT EXISTS phone TEXT;
 
 CREATE TABLE IF NOT EXISTS customer_reviews (
   id SERIAL PRIMARY KEY,
@@ -460,6 +472,8 @@ async function ensureSchemaBootstrap(): Promise<void> {
     n: string | null;
     dt: string | null;
     col: number | null;
+    enqCol: number | null;
+    pubDrvCol: number | null;
   }>(
     `SELECT
        to_regclass('public.users') AS u,
@@ -467,10 +481,21 @@ async function ensureSchemaBootstrap(): Promise<void> {
        to_regclass('public.company_licenses') AS c,
        to_regclass('public.notifications') AS n,
        to_regclass('public.device_tokens') AS dt,
-       (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'bookings' AND column_name = 'loading_time' LIMIT 1) AS col`
+       (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'bookings' AND column_name = 'loading_time' LIMIT 1) AS col,
+       (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'enquiries' AND column_name = 'preferred_date' LIMIT 1) AS "enqCol",
+       (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'public_drivers' AND column_name = 'license_number' LIMIT 1) AS "pubDrvCol"`
   );
   const row = check.rows[0];
-  if (row?.u && row?.l && row?.c && row?.n && row?.dt && row?.col === 1) {
+  if (
+    row?.u &&
+    row?.l &&
+    row?.c &&
+    row?.n &&
+    row?.dt &&
+    row?.col === 1 &&
+    row?.enqCol === 1 &&
+    row?.pubDrvCol === 1
+  ) {
     schemaBootstrapDone = true;
     return;
   }
@@ -720,13 +745,16 @@ export async function ensureInitialSeed(): Promise<void> {
         const defaultPublicDrivers = [
           {
             driverCode: 'D1',
-            nameEn: 'Driver 1',
-            nameAr: 'السائق 1',
+            nameEn: 'Sahilpreet Singh',
+            nameAr: 'Sahilpreet Singh',
+            photoUrl: '/assets/aistudio/WhatsApp_Image_2026-12-13_at_10.46.21_AM_fc154b8a.jpeg',
+            licenseNumber: '4523799',
+            phone: '547195290',
             expYears: 12,
             languagesEn: 'English, Arabic, Hindi',
             languagesAr: 'الإنجليزية، العربية، الهندية',
-            bioEn: 'Senior UAE highway & airport chauffeur specializing in VIP transfers.',
-            bioAr: 'سائق أول متخصص في طرق الإمارات والنقل التنفيذي والمطارات.',
+            bioEn: 'Senior UAE & cross-border container transport driver.',
+            bioAr: 'سائق نقل حاويات معتمد في الإمارات.',
             accentHue: '#16355B',
             sortOrder: 1,
           },
@@ -734,6 +762,7 @@ export async function ensureInitialSeed(): Promise<void> {
             driverCode: 'D2',
             nameEn: 'Driver 2',
             nameAr: 'السائق 2',
+            photoUrl: '/assets/aistudio/WhatsApp_Image_2026-12-13_at_10.40.28_AM_43442c35.jpeg',
             expYears: 11,
             languagesEn: 'English, Urdu, Arabic',
             languagesAr: 'الإنجليزية، الأردية، العربية',
@@ -746,6 +775,7 @@ export async function ensureInitialSeed(): Promise<void> {
             driverCode: 'D3',
             nameEn: 'Driver 3',
             nameAr: 'السائق 3',
+            photoUrl: '/assets/aistudio/driver_IMG_0787.jpg',
             expYears: 10,
             languagesEn: 'English, Arabic',
             languagesAr: 'الإنجليزية، العربية',
@@ -758,6 +788,7 @@ export async function ensureInitialSeed(): Promise<void> {
             driverCode: 'D4',
             nameEn: 'Driver 4',
             nameAr: 'السائق 4',
+            photoUrl: '/assets/aistudio/driver_DSC_4230.jpg',
             expYears: 10,
             languagesEn: 'English, Hindi, Malayalam',
             languagesAr: 'الإنجليزية، الهندية، المالايالامية',
@@ -770,6 +801,7 @@ export async function ensureInitialSeed(): Promise<void> {
             driverCode: 'D5',
             nameEn: 'Driver 5',
             nameAr: 'السائق 5',
+            photoUrl: '/assets/aistudio/WhatsApp_Image_2026-12-13_at_10.39.54_AM_48d658f7.jpeg',
             expYears: 9,
             languagesEn: 'English, Arabic, Tagalog',
             languagesAr: 'الإنجليزية، العربية، التاغالوغية',
@@ -782,6 +814,7 @@ export async function ensureInitialSeed(): Promise<void> {
             driverCode: 'D6',
             nameEn: 'Driver 6',
             nameAr: 'السائق 6',
+            photoUrl: '/assets/aistudio/WhatsApp_Image_2026-12-13_at_10.39.55_AM__1__097d3a51.jpeg',
             expYears: 11,
             languagesEn: 'English, Hindi, Punjabi',
             languagesAr: 'الإنجليزية، الهندية، البنجابية',
@@ -794,6 +827,7 @@ export async function ensureInitialSeed(): Promise<void> {
             driverCode: 'D7',
             nameEn: 'Driver 7',
             nameAr: 'السائق 7',
+            photoUrl: '/assets/aistudio/driver_portrait_6.jpg',
             expYears: 8,
             languagesEn: 'English, Arabic',
             languagesAr: 'الإنجليزية، العربية',

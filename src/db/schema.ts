@@ -317,6 +317,8 @@ export const enquiries = pgTable(
     pickupLocation: text('pickup_location'),
     deliveryLocation: text('delivery_location'),
     containerSize: text('container_size'),
+    containerCount: integer('container_count'),
+    preferredDate: text('preferred_date'),
     message: text('message').notNull(),
     status: text('status').notNull().default('New'), // 'New' | 'Reviewed' | 'Quoted' | 'Closed'
     createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -427,6 +429,9 @@ export const publicDrivers = pgTable('public_drivers', {
   driverCode: text('driver_code').notNull().unique(),
   nameEn: text('name_en').notNull(),
   nameAr: text('name_ar').notNull(),
+  photoUrl: text('photo_url'),
+  licenseNumber: text('license_number'),
+  phone: text('phone'),
   expYears: integer('exp_years').notNull(),
   languagesEn: text('languages_en').notNull(),
   languagesAr: text('languages_ar').notNull(),

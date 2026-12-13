@@ -198,8 +198,8 @@ export function CoveragePage({ onNavigate }: { onNavigate: (path: string) => voi
           {/* Stats Strip */}
           <div className="grid grid-cols-2 lg:grid-cols-4 border border-white/15 rounded-xl bg-[#0B192B]/65 backdrop-blur-md divide-y lg:divide-y-0 lg:divide-x divide-white/10">
             <CoverageStatCard value="7" label={isRtl ? 'إمارات مغطاة' : 'Emirates'} />
-            <CoverageStatCard value="14" label={isRtl ? 'موانئ مخدومة' : 'Ports Served'} />
-            <CoverageStatCard value="24+" label={isRtl ? 'تريلات حاويات' : 'Container Trailers'} />
+            <CoverageStatCard value="10" label={isRtl ? 'شاحنات نقل' : 'Trucks'} />
+            <CoverageStatCard value="15" label={isRtl ? 'تريلات حاويات' : 'Container Trailers'} />
             <CoverageStatCard value="24/7" label={isRtl ? 'تشغيل ومتابعة' : 'Dispatch'} />
           </div>
         </div>
@@ -380,14 +380,19 @@ export function CoveragePage({ onNavigate }: { onNavigate: (path: string) => voi
             </p>
             <h2 className="font-display font-bold text-2xl sm:text-3xl text-white">
               {isRtl
-                ? 'خدمة نقل الحاويات المنتظمة بين الإمارات وسلطنة عُمان'
-                : 'Cross-Border UAE–Oman Container Trucking'}
+                ? 'نقل الحاويات إلى ساحات موانئ عُمان (إنزال الحاوية فقط)'
+                : 'Cross-Border UAE–Oman Port-Yard Drop-Off'}
             </h2>
             <p className="text-slate-300 text-sm sm:text-base leading-relaxed">
               {isRtl
-                ? 'خدمة نقل حاويات منتظمة عبر الحدود من الإمارات إلى سلطنة عُمان، مع دعم كامل لمعاملات التخليص الجمركي.'
-                : 'Regular cross-border container service from the UAE to Oman, with customs paperwork support.'}
+                ? 'تنطلق شاحناتنا من دبي عبر الحدود إلى موانئ عُمان (مثل ميناء مسقط وميناء صلالة وميناء صحار وميناء الدقم) لإنزال الحاويات داخل ساحة الميناء فقط والعودة إلى الإمارات. لا نملك صلاحية تنفيذ عمليات النقل الكاملة داخل عُمان، ولا نقوم باستلام أو توصيل البضائع خارج ساحة الميناء.'
+                : 'Our Dubai-based trucks cross the UAE border to destination ports in Oman (including Muscat Port, Salalah Port, Sohar Port, and Duqm Port), where operations are strictly limited: drivers enter the port yard only to ground (drop off) the container and return to the UAE. We do not carry out full inland transport operations in Oman or pick up/deliver cargo beyond the port yard.'}
             </p>
+            <div className="rounded-lg border border-[#D6A83E]/40 bg-[#10243A]/90 px-4 py-3 text-xs sm:text-sm text-[#F3D48B] leading-relaxed">
+              {isRtl
+                ? 'تنويه تشغيلي: في موانئ عُمان خارج الإمارات، تقتصر الخدمة على الدخول إلى ساحة الميناء وإنزال الحاوية فقط ثم العودة إلى الإمارات.'
+                : 'Operational Scope Notice: At Oman ports outside the UAE, drivers may only enter the port yard, ground the container, and return to the UAE. Beyond-port pickup or inland delivery in Oman is not provided.'}
+            </div>
           </motion.div>
 
           {/* Destinations + Border Crossings + Cross-Border Documents */}

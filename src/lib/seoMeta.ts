@@ -57,22 +57,22 @@ export const ROUTE_SEO_MAP: Record<string, RouteSeoEntry> = {
   },
   '/services': {
     path: '/services',
-    title: 'Container Transport UAE & Oman | 20ft & 40ft | GMG Transport LLC',
+    title: 'Container Transport UAE & Oman Port Drop-Off | 20ft & 40ft | GMG Transport LLC',
     description:
-      'Container transport UAE, Jebel Ali & Khalifa port pickup, and cross-border trucking Oman for 20ft and 40ft containers across all 7 Emirates.',
+      'Dubai-based container transport operating 10 trucks and 15 trailers across all 7 UAE Emirates, plus cross-border Oman port-yard container drop-offs.',
     imageFile: 'og-services.jpg',
     imageAlt:
-      'GMG Transport LLC 20ft and 40ft container trucking and port pickup across UAE and Oman',
+      'GMG Transport LLC 20ft and 40ft container trucking across the UAE and Oman port-yard drop-offs',
     robots: 'index, follow',
   },
   '/fleet': {
     path: '/fleet',
-    title: '20ft & 40ft Container Truck Fleet UAE & Oman | GMG Transport LLC',
+    title: '10 Trucks & 15 Trailers | 20ft & 40ft Container Fleet | GMG Transport LLC',
     description:
-      'Modern container trucks in UAE and 20ft 40ft trailer fleet for heavy truck transport across all 7 UAE Emirates and Oman with live GPS tracking.',
+      'Dubai-based fleet of 10 prime mover trucks and 15 container trailers (20ft & 40ft) serving all 7 UAE Emirates and Oman port-yard drop-offs.',
     imageFile: 'og-fleet.jpg',
     imageAlt:
-      'GMG Transport LLC 20ft and 40ft container trucks and trailers operating in UAE and Oman',
+      'GMG Transport LLC fleet of 10 trucks and 15 trailers in Dubai, UAE',
     robots: 'index, follow',
   },
   '/clients': {
@@ -86,12 +86,12 @@ export const ROUTE_SEO_MAP: Record<string, RouteSeoEntry> = {
   },
   '/coverage': {
     path: '/coverage',
-    title: '20ft & 40ft Container Trucking UAE & Oman | GMG Transport LLC',
+    title: 'UAE Container Trucking & Oman Port-Yard Drop-Off | GMG Transport LLC',
     description:
-      '20ft and 40ft container trucking across all 7 UAE Emirates and Oman. Port pickups at Jebel Ali, Khalifa Port, Sohar & Salalah with customs paperwork support.',
+      '20ft and 40ft container trucking across all 7 UAE Emirates, plus cross-border container grounding (port-yard drop-off only) at Muscat, Salalah, Sohar & Duqm ports.',
     imageFile: 'og-coverage.jpg',
     imageAlt:
-      'GMG Transport LLC 20ft and 40ft container trucking routes across UAE Emirates and Oman',
+      'GMG Transport LLC 20ft and 40ft container trucking routes across UAE Emirates and Oman ports',
     robots: 'index, follow',
   },
   '/book': {
@@ -571,9 +571,9 @@ export function renderSeoMetaBlock(meta: ResolvedSeoMeta): string {
                   'Door-to-port and port-to-door movement for loaded 20ft and 40ft containers with terminal slot coordination.',
               },
               {
-                name: 'Cross-Border Transport to Oman',
+                name: 'Cross-Border Oman Port-Yard Container Drop-Off',
                 description:
-                  'Regular 20ft and 40ft container trucking from the UAE to Sohar, Muscat, Salalah, Duqm, Sur, Nizwa, and Al Buraimi.',
+                  'Cross-border 20ft and 40ft container runs from Dubai and UAE ports to Muscat Port, Salalah Port, Sohar Port, and Duqm Port strictly for port-yard container grounding and return to the UAE.',
               },
               {
                 name: 'Inter-Emirate Container Haulage',
@@ -588,7 +588,7 @@ export function renderSeoMetaBlock(meta: ResolvedSeoMeta): string {
               {
                 name: 'Empty Container Return and Repositioning',
                 description:
-                  'Return of empty 20ft and 40ft containers to shipping line depots and port terminals across UAE and Oman.',
+                  'Return of empty 20ft and 40ft containers to shipping line depots and port terminals across the UAE.',
               },
               {
                 name: 'Dedicated and Contract Trucking',

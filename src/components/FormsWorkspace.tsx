@@ -86,7 +86,6 @@ const LOGISTICS_FORM_PRESETS: Array<{
           'Khalid / Hamriyah Port (Sharjah)',
           'Fujairah / Khorfakkan Port',
           'Saqr Port (RAK)',
-          'Sohar / Muscat / Salalah (Oman)',
         ],
       },
       { title: 'Final Delivery Address & Remarks', kind: 'paragraph', required: true },
@@ -124,10 +123,10 @@ const LOGISTICS_FORM_PRESETS: Array<{
     questions: [
       { title: 'Booking Reference & Container Number', kind: 'short_text', required: true },
       {
-        title: 'Oman Destination Port / City',
+        title: 'Oman Destination Port (Port-Yard Drop-Off Only)',
         kind: 'dropdown',
         required: true,
-        options: ['Sohar Port', 'Muscat', 'Salalah Port', 'Duqm Port', 'Nizwa', 'Al Buraimi'],
+        options: ['Sohar Port', 'Muscat Port', 'Salalah Port', 'Duqm Port'],
       },
       { title: 'Bayan / Delivery Order Reference', kind: 'short_text', required: true },
       { title: 'Cargo Description & HS Code Notes', kind: 'paragraph', required: false },

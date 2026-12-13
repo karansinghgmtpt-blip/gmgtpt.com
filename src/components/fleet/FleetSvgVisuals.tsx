@@ -524,7 +524,7 @@ export function FleetTrackingMiniMap({ isRtl = false }: { isRtl?: boolean }) {
           </div>
           <div className="flex items-center justify-between">
             <span className="text-slate-400">{isRtl ? 'الوجهة' : 'Destination'}</span>
-            <span className="font-semibold text-white">Sohar Port / Muscat</span>
+            <span className="font-semibold text-white">Sohar / Muscat Port Yard (Drop-Off Only)</span>
           </div>
           <div className="flex items-center justify-between">
             <span className="text-slate-400">{isRtl ? 'الحالة' : 'Dispatch Status'}</span>

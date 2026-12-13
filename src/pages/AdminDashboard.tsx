@@ -2538,10 +2538,34 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                           <td className="py-3 px-4 font-semibold">{enq.enquiryType}</td>
                           <td className="py-3 px-4">
                             <p className="font-semibold text-[#10243A]">{enq.name}</p>
+                            {enq.companyName && (
+                              <p className="text-slate-600">{enq.companyName}</p>
+                            )}
                             <p>{enq.email} · {enq.phone}</p>
                           </td>
-                          <td className="py-3 px-4 max-w-md">
-                            {enq.serviceType && <p className="font-semibold">{enq.serviceType}</p>}
+                          <td className="py-3 px-4 max-w-md space-y-1">
+                            {enq.serviceType && (
+                              <p className="font-semibold text-[#10243A]">{enq.serviceType}</p>
+                            )}
+                            {(enq.pickupLocation || enq.deliveryLocation) && (
+                              <p className="text-[11px] font-medium text-[#10243A]">
+                                {enq.pickupLocation || 'UAE Pickup'} &rarr;{' '}
+                                {enq.deliveryLocation || 'Destination'}
+                              </p>
+                            )}
+                            {(enq.containerSize || enq.containerCount || enq.preferredDate) && (
+                              <p className="text-[11px] text-slate-500">
+                                {[
+                                  enq.containerSize,
+                                  typeof enq.containerCount === 'number' && enq.containerCount > 0
+                                    ? `${enq.containerCount} container${enq.containerCount > 1 ? 's' : ''}`
+                                    : null,
+                                  enq.preferredDate ? `Date: ${enq.preferredDate}` : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </p>
+                            )}
                             <p className="text-slate-600">{enq.message}</p>
                           </td>
                           <td className="py-3 px-4">

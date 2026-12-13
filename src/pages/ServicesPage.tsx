@@ -247,8 +247,8 @@ export function ServicesPage({
               className="text-slate-300 text-sm sm:text-base max-w-3xl leading-relaxed"
             >
               {isRtl
-                ? 'من استلام الحاويات من الميناء حتى التسليم النهائي، ننقل حاوياتك 20 و40 قدم بأمان وفي الموعد. شريك واحد للنقل المحلي والمناطق الحرة وإرجاع الفارغ والرحلات العابرة إلى سلطنة عُمان.'
-                : 'From port pickup to final delivery, we move your 20ft and 40ft containers safely and on time. One partner for local hauls, free zone transfers, empty returns, and cross-border runs to Oman.'}
+                ? 'من دبي إلى جميع إمارات الدولة السبع بأسطول يضم 10 شاحنات و15 مقطورة. ننقل حاويات 20 و40 قدم داخل الإمارات، مع رحلات عابرة إلى ساحات موانئ عُمان لإنزال الحاويات فقط والعودة إلى الإمارات.'
+                : 'Based in Dubai, UAE, operating 10 trucks and 15 trailers for 20ft and 40ft container haulage across all 7 Emirates—plus cross-border Oman runs strictly for port-yard container drop-off (grounding) and return to the UAE.'}
             </motion.p>
 
             {/* Primary CTAs */}

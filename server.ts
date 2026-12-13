@@ -154,6 +154,7 @@ import {
   sendDriverAssignmentEmail,
   sendDriverRegistrationPendingEmail,
   sendDriverStatusEmail,
+  sendEnquiryAutoReply,
   sendEnquiryNotification,
   sendPasswordChangedNotificationEmail,
   sendPasswordResetEmail,
@@ -188,7 +189,9 @@ import {
 } from './src/lib/seoMeta.ts';
 import {
   validateAddressField,
+  validateContainerCount,
   validateContainerDimensions,
+  validatePreferredDate,
 } from './src/lib/quoteValidation.ts';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
@@ -1218,12 +1221,34 @@ async function startServer() {
       let deliveryLocation = cleanString(req.body.deliveryLocation, 250);
       let containerSize = cleanString(req.body.containerSize, 80);
       const rawDimensions = cleanString(req.body.containerDimensions, 80);
+      const rawCount = req.body.containerCount;
+      const rawPreferredDate = cleanString(req.body.preferredDate, 20);
       const message = cleanString(req.body.message, 2000);
 
       if (!name || !isValidEmail(email) || !phone || !message) {
         return res.status(400).json({
           error: 'Please provide your name, valid email, phone number, and details.',
         });
+      }
+
+      let containerCount: number | null = null;
+      if (rawCount !== undefined && rawCount !== null && String(rawCount).trim() !== '') {
+        const countCheck = validateContainerCount(rawCount);
+        if (!countCheck.valid) {
+          return res.status(400).json({ error: countCheck.error });
+        }
+        containerCount = countCheck.count;
+      } else if (enquiryType === 'Quote Request') {
+        containerCount = 1;
+      }
+
+      let preferredDate: string | null = null;
+      if (rawPreferredDate) {
+        const dateCheck = validatePreferredDate(rawPreferredDate);
+        if (!dateCheck.valid) {
+          return res.status(400).json({ error: dateCheck.error });
+        }
+        preferredDate = dateCheck.normalized;
       }
 
       if (enquiryType === 'Quote Request') {
@@ -1266,6 +1291,8 @@ async function startServer() {
           pickupLocation: pickupLocation || null,
           deliveryLocation: deliveryLocation || null,
           containerSize: containerSize || null,
+          containerCount,
+          preferredDate,
           message,
           status: 'New',
         })
@@ -1275,21 +1302,53 @@ async function startServer() {
         'admin_notification_email',
         getOwnerEmail()
       );
+      const contentRows = await db
+        .select()
+        .from(siteContent)
+        .where(inArray(siteContent.key, ['contact_phone', 'contact_email', 'office_address']));
+      const contentByKey = new Map(contentRows.map((r) => [r.key, r.value]));
+      const companyPhone = contentByKey.get('contact_phone') || '+971 50 272 8715';
+      const companyEmail = contentByKey.get('contact_email') || adminEmail;
+      const companyAddress =
+        contentByKey.get('office_address') || 'Dubai, United Arab Emirates';
 
-      await sendEnquiryNotification({
-        adminEmail,
+      const emailPayload = {
         enquiryType,
         name,
+        companyName: companyName || null,
         email,
         phone,
-        message: `${serviceType ? `Service: ${serviceType}\n` : ''}${pickupLocation ? `Pickup: ${pickupLocation}\n` : ''}${deliveryLocation ? `Delivery: ${deliveryLocation}\n` : ''}${message}`,
-      });
+        serviceType: serviceType || null,
+        pickupLocation: pickupLocation || null,
+        deliveryLocation: deliveryLocation || null,
+        containerSize: containerSize || null,
+        containerCount,
+        preferredDate,
+        message,
+      };
+
+      const [companyEmailRes, autoReplyRes] = await Promise.all([
+        sendEnquiryNotification({
+          ...emailPayload,
+          adminEmail,
+        }),
+        sendEnquiryAutoReply({
+          ...emailPayload,
+          companyPhone,
+          companyEmail,
+          companyAddress,
+        }),
+      ]);
 
       void syncEnquiryToSupabase(created);
 
       res.status(201).json({
         enquiry: created,
-        message: 'Thank you. Our UAE operations team has received your enquiry.',
+        autoReplySent: Boolean(autoReplyRes.sent),
+        companyNotified: Boolean(companyEmailRes.sent),
+        message: autoReplyRes.sent
+          ? 'Thank you. Your enquiry has been received and a confirmation email has been sent to you.'
+          : 'Thank you. Our UAE operations team has received your enquiry.',
       });
     } catch (error) {
       console.error('Create enquiry failed:', error);

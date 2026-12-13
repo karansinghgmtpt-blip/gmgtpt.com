@@ -31,6 +31,9 @@ interface DriverProfile {
   id: number;
   nameEn: string;
   nameAr: string;
+  photoUrl?: string | null;
+  licenseNumber?: string | null;
+  phone?: string | null;
   expYears: number;
   languagesEn: string;
   languagesAr: string;
@@ -42,19 +45,23 @@ interface DriverProfile {
 const DRIVERS: DriverProfile[] = [
   {
     id: 1,
-    nameEn: 'Driver 1',
-    nameAr: 'السائق 1',
+    nameEn: 'Sahilpreet Singh',
+    nameAr: 'Sahilpreet Singh',
+    photoUrl: '/assets/aistudio/WhatsApp_Image_2026-12-13_at_10.46.21_AM_fc154b8a.jpeg',
+    licenseNumber: '4523799',
+    phone: '547195290',
     expYears: 12,
     languagesEn: 'English, Arabic, Hindi',
     languagesAr: 'الإنجليزية، العربية، الهندية',
-    bioEn: 'Senior UAE highway & airport chauffeur specializing in VIP transfers.',
-    bioAr: 'سائق أول متخصص في طرق الإمارات والنقل التنفيذي والمطارات.',
+    bioEn: 'Senior UAE & cross-border container transport driver.',
+    bioAr: 'سائق نقل حاويات معتمد في الإمارات.',
     accentHue: '#16355B',
   },
   {
     id: 2,
     nameEn: 'Driver 2',
     nameAr: 'السائق 2',
+    photoUrl: '/assets/aistudio/WhatsApp_Image_2026-12-13_at_10.40.28_AM_43442c35.jpeg',
     expYears: 11,
     languagesEn: 'English, Urdu, Arabic',
     languagesAr: 'الإنجليزية، الأردية، العربية',
@@ -66,6 +73,7 @@ const DRIVERS: DriverProfile[] = [
     id: 3,
     nameEn: 'Driver 3',
     nameAr: 'السائق 3',
+    photoUrl: '/assets/aistudio/driver_IMG_0787.jpg',
     expYears: 10,
     languagesEn: 'English, Arabic',
     languagesAr: 'الإنجليزية، العربية',
@@ -77,6 +85,7 @@ const DRIVERS: DriverProfile[] = [
     id: 4,
     nameEn: 'Driver 4',
     nameAr: 'السائق 4',
+    photoUrl: '/assets/aistudio/driver_DSC_4230.jpg',
     expYears: 10,
     languagesEn: 'English, Hindi, Malayalam',
     languagesAr: 'الإنجليزية، الهندية، المالايالامية',
@@ -88,6 +97,7 @@ const DRIVERS: DriverProfile[] = [
     id: 5,
     nameEn: 'Driver 5',
     nameAr: 'السائق 5',
+    photoUrl: '/assets/aistudio/WhatsApp_Image_2026-12-13_at_10.39.54_AM_48d658f7.jpeg',
     expYears: 9,
     languagesEn: 'English, Arabic, Tagalog',
     languagesAr: 'الإنجليزية، العربية، التاغالوغية',
@@ -99,6 +109,7 @@ const DRIVERS: DriverProfile[] = [
     id: 6,
     nameEn: 'Driver 6',
     nameAr: 'السائق 6',
+    photoUrl: '/assets/aistudio/WhatsApp_Image_2026-12-13_at_10.39.55_AM__1__097d3a51.jpeg',
     expYears: 11,
     languagesEn: 'English, Hindi, Punjabi',
     languagesAr: 'الإنجليزية، الهندية، البنجابية',
@@ -110,6 +121,7 @@ const DRIVERS: DriverProfile[] = [
     id: 7,
     nameEn: 'Driver 7',
     nameAr: 'السائق 7',
+    photoUrl: '/assets/aistudio/driver_portrait_6.jpg',
     expYears: 8,
     languagesEn: 'English, Arabic',
     languagesAr: 'الإنجليزية، العربية',
@@ -393,6 +405,9 @@ export function AboutPage({ onNavigate }: { onNavigate: (path: string) => void }
           id: d.sortOrder || d.id,
           nameEn: d.nameEn,
           nameAr: d.nameAr,
+          photoUrl: d.photoUrl || null,
+          licenseNumber: d.licenseNumber || null,
+          phone: d.phone || null,
           expYears: d.expYears,
           languagesEn: d.languagesEn,
           languagesAr: d.languagesAr,
@@ -773,35 +788,100 @@ export function AboutPage({ onNavigate }: { onNavigate: (path: string) => void }
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-            {driversList.map((drv) => (
-              <article
-                key={drv.id}
-                className="group rounded-xl border border-slate-200 bg-white p-4 flex flex-col gap-3.5 hover:border-[#D6A83E] transition-colors"
-              >
-                <div className="aspect-square w-full rounded-xl overflow-hidden border border-slate-200 bg-[#0B192C]">
-                  <DriverAvatarSvg id={drv.id} accentHue={drv.accentHue} />
-                </div>
+            {driversList.map((drv) => {
+              const hasVerifiedCredentials = Boolean(drv.licenseNumber || drv.phone);
+              const rawPhoneDigits = (drv.phone || '').replace(/\D/g, '');
+              const telHref = rawPhoneDigits
+                ? rawPhoneDigits.startsWith('971')
+                  ? `tel:+${rawPhoneDigits}`
+                  : `tel:+971${rawPhoneDigits.replace(/^0+/, '')}`
+                : undefined;
 
-                <div className="space-y-1.5">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <h3 className="font-display font-bold text-base text-[#10243A]">
-                      {isAr ? drv.nameAr : drv.nameEn}
-                    </h3>
-                    <span className="font-mono text-xs font-semibold text-[#B68924] tabular-nums">
-                      {isAr ? `${drv.expYears} سنوات خبرة` : `${drv.expYears} yrs exp`}
-                    </span>
+              return (
+                <article
+                  key={drv.id}
+                  className="group rounded-xl border border-slate-200 bg-white p-4 flex flex-col gap-3.5 hover:border-[#D6A83E] transition-colors"
+                >
+                  <div className="aspect-square w-full rounded-xl overflow-hidden border border-slate-200 bg-[#0B192C]">
+                    {drv.photoUrl ? (
+                      <SafeImage
+                        src={drv.photoUrl}
+                        alt={`${drv.nameEn} - GMG Transport LLC Driver`}
+                        loading="eager"
+                        className="w-full h-full object-cover object-top transition-transform duration-300 group-hover:scale-105"
+                      />
+                    ) : (
+                      <DriverAvatarSvg id={drv.id} accentHue={drv.accentHue} />
+                    )}
                   </div>
 
-                  <p className="text-xs font-medium text-slate-500">
-                    {isAr ? `اللغات: ${drv.languagesAr}` : `Languages: ${drv.languagesEn}`}
-                  </p>
+                  {hasVerifiedCredentials ? (
+                    <div className="space-y-2.5">
+                      <h3 className="font-display font-bold text-lg text-[#10243A]">
+                        {isAr ? drv.nameAr : drv.nameEn}
+                      </h3>
 
-                  <p className="text-xs text-slate-700 leading-relaxed pt-1">
-                    {isAr ? drv.bioAr : drv.bioEn}
-                  </p>
-                </div>
-              </article>
-            ))}
+                      <dl className="divide-y divide-slate-100 border-t border-slate-100 text-xs">
+                        {drv.licenseNumber && (
+                          <div className="py-1.5 flex items-center justify-between gap-2">
+                            <dt className="text-slate-500 font-medium">
+                              {isAr ? 'رقم الرخصة' : 'License No.'}
+                            </dt>
+                            <dd className="font-mono font-bold text-[#10243A] tabular-nums">
+                              {drv.licenseNumber}
+                            </dd>
+                          </div>
+                        )}
+                        {drv.phone && (
+                          <div className="py-1.5 flex items-center justify-between gap-2">
+                            <dt className="text-slate-500 font-medium">
+                              {isAr ? 'رقم الهاتف' : 'Phone'}
+                            </dt>
+                            <dd className="font-mono font-bold text-[#10243A] tabular-nums">
+                              {telHref ? (
+                                <a href={telHref} className="hover:text-[#B68924] transition-colors">
+                                  {drv.phone}
+                                </a>
+                              ) : (
+                                drv.phone
+                              )}
+                            </dd>
+                          </div>
+                        )}
+                      </dl>
+                    </div>
+                  ) : drv.photoUrl ? (
+                    <div className="space-y-1.5">
+                      <h3 className="font-display font-bold text-lg text-[#10243A]">
+                        {isAr ? drv.nameAr : drv.nameEn}
+                      </h3>
+                      <p className="text-xs text-slate-500">
+                        {isAr ? 'بانتظار تحديث بيانات الرخصة والهاتف' : 'License & phone details pending'}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <h3 className="font-display font-bold text-base text-[#10243A]">
+                          {isAr ? drv.nameAr : drv.nameEn}
+                        </h3>
+                        <span className="font-mono text-xs font-semibold text-[#B68924] tabular-nums">
+                          {isAr ? `${drv.expYears} سنوات خبرة` : `${drv.expYears} yrs exp`}
+                        </span>
+                      </div>
+
+                      <p className="text-xs font-medium text-slate-500">
+                        {isAr ? `اللغات: ${drv.languagesAr}` : `Languages: ${drv.languagesEn}`}
+                      </p>
+
+                      <p className="text-xs text-slate-700 leading-relaxed pt-1">
+                        {isAr ? drv.bioAr : drv.bioEn}
+                      </p>
+                    </div>
+                  )}
+                </article>
+              );
+            })}
           </div>
         </div>
       </section>

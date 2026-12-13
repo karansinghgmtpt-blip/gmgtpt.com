@@ -88,7 +88,7 @@ function useAutocompleteSuggestions(input: string) {
     let cancelled = false;
     AutocompleteSuggestion.fetchAutocompleteSuggestions({
       input,
-      includedRegionCodes: ['ae'],
+      includedRegionCodes: ['ae', 'om'],
       sessionToken: sessionTokenRef.current,
     })
       .then((res: { suggestions?: google.maps.places.AutocompleteSuggestion[] }) => {
@@ -682,7 +682,7 @@ export function MapsRoutePicker({
           <AnimatedLocationInput
             label={deliveryLabel}
             value={value.deliveryLocation}
-            placeholder="e.g. KIZAD Industrial Zone, Abu Dhabi"
+            placeholder="e.g. Muscat Port, Oman or KIZAD, Abu Dhabi"
             isRtl={isRtl}
             swapKey={swapCount}
             error={deliveryError}
@@ -730,7 +730,7 @@ export function MapsRoutePicker({
           <GooglePlacesLocationWrapper
             label={deliveryLabel}
             value={value.deliveryLocation}
-            placeholder="Search delivery destination in UAE..."
+            placeholder="Search destination port or UAE hub..."
             isRtl={isRtl}
             swapKey={swapCount}
             error={deliveryError}
@@ -787,7 +787,7 @@ export function MapsRoutePicker({
                 ? `Google Maps Route: ${value.estimatedDistanceKm} km · Est. ${value.estimatedDurationMin} mins driving`
                 : 'Select both pickup and delivery locations from suggestions to compute route distance.'}
             </span>
-            <span className="text-slate-400">UAE Regional Routing</span>
+            <span className="text-slate-400">UAE & Oman Port Corridor Routing</span>
           </div>
         </div>
       </div>

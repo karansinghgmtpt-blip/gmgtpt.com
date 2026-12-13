@@ -204,6 +204,8 @@ export interface EnquiryRecord {
   pickupLocation: string | null;
   deliveryLocation: string | null;
   containerSize: string | null;
+  containerCount?: number | null;
+  preferredDate?: string | null;
   message: string;
   status: string;
   createdAt: string;
@@ -268,6 +270,9 @@ export interface PublicDriverRecord {
   driverCode: string;
   nameEn: string;
   nameAr: string;
+  photoUrl?: string | null;
+  licenseNumber?: string | null;
+  phone?: string | null;
   expYears: number;
   languagesEn: string;
   languagesAr: string;

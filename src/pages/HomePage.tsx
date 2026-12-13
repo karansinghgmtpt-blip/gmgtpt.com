@@ -277,7 +277,7 @@ const TESTIMONIALS = [
 export function HomePage({ onNavigate }: { onNavigate: (path: string) => void }) {
   const { fleet, content, getWhatsAppUrl } = useSite();
   const availableCount = fleet.filter((u) => u.status === 'Available').length;
-  const totalFleetCount = fleet.length || 9;
+  const totalFleetCount = fleet.length || 10;
 
   const pageRef = useRef<HTMLDivElement | null>(null);
   const storyPinRef = useRef<HTMLDivElement | null>(null);
@@ -567,9 +567,9 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
               </h1>
 
               <p className="text-base sm:text-lg text-slate-300 leading-relaxed max-w-xl">
-                {content.hero_subtitle} Operating {totalFleetCount} container trucks across Dubai,
-                Jebel Ali, Abu Dhabi, KIZAD, Sharjah, and all Emirates, subject to dispatch
-                availability.
+                {content.hero_subtitle} Based in Dubai, UAE, operating {totalFleetCount} trucks and 15
+                trailers across Dubai, Jebel Ali, Abu Dhabi, KIZAD, Sharjah, all Emirates, and
+                Oman port-yard container drop-offs, subject to dispatch availability.
               </p>
 
               <div className="pt-2 flex flex-wrap items-center gap-3.5">
@@ -1133,11 +1133,11 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
               <div className="space-y-2.5">
                 <Truck className="w-5 h-5 text-[#D6A83E]" />
                 <h3 className="font-display font-semibold text-lg text-[#10243A]">
-                  9 Container Trucks
+                  10 Trucks &amp; 15 Trailers
                 </h3>
                 <p className="text-sm text-slate-600 leading-relaxed">
-                  Dedicated prime movers, 20ft/40ft skeletal chassis, and flatbed trailers maintained
-                  for daily commercial dispatch.
+                  Based in Dubai, UAE—dedicated prime movers, 20ft/40ft skeletal chassis, and
+                  flatbed trailers maintained for daily commercial dispatch.
                 </p>
               </div>
               <div className="space-y-2.5">

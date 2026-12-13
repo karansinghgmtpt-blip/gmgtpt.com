@@ -412,12 +412,12 @@ export function LogisticsCorridorAnimations({ isRtl = false }: { isRtl?: boolean
         <div className="flex items-center justify-between gap-2">
           <div>
             <p className="text-[11px] font-semibold uppercase tracking-wider text-[#D6A83E]">
-              {isRtl ? 'المسار الحدودي الإمارات ⇄ عُمان' : 'Cross-Border UAE → Oman Corridor'}
+              {isRtl ? 'المسار الحدودي الإمارات ⇄ موانئ عُمان' : 'Cross-Border UAE → Oman Port Yard Drop-Off'}
             </p>
             <h3 className="font-display font-bold text-base">
               {isRtl
-                ? 'عبور جمركي منتظم إلى صحار ومسقط والدقم وصلالة'
-                : 'Customs-Supported Transit Across Border Gates to Sohar, Muscat & Salalah'}
+                ? 'إنزال الحاويات داخل ساحات موانئ صحار ومسقط وصلالة والعودة للإمارات'
+                : 'Port-Yard Container Grounding Only at Sohar, Muscat & Salalah Ports'}
             </h3>
           </div>
         </div>
