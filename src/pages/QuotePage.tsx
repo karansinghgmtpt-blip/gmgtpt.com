@@ -294,7 +294,7 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
             {submitted ? (
               <QuoteSuccessCard
                 key="quote-success"
-                name={name.trim()}
+                name={cleanRepeatedSurname(name) || name.trim()}
                 email={email.trim()}
                 serviceType={serviceType}
                 containerSize={containerSize}

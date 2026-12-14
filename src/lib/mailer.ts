@@ -161,6 +161,21 @@ function getSmtpConfig() {
   return { host, port, user, pass };
 }
 
+function resolveSmtpFromAddress(cfg = getSmtpConfig()): string {
+  const rawSmtpFrom = readCleanMailerEnv('SMTP_FROM');
+  const userDomain = cfg.user ? extractSenderDomain(cfg.user) : '';
+  const fromDomain = rawSmtpFrom ? extractSenderDomain(rawSmtpFrom) : '';
+  if (
+    cfg.host.toLowerCase().includes('gmail.com') &&
+    cfg.user &&
+    userDomain === 'gmail.com' &&
+    (!rawSmtpFrom || (fromDomain && fromDomain !== 'gmail.com'))
+  ) {
+    return cfg.user;
+  }
+  return rawSmtpFrom || cfg.user || 'dispatch@gmgtransport.ae';
+}
+
 function getSmtpFingerprint(cfg: { host: string; port: number; user: string; pass: string }): string {
   return crypto
     .createHash('sha256')
@@ -420,10 +435,24 @@ export interface EmailDomainDnsReport {
 export async function checkEmailDomainDnsAuth(domainOverride?: string): Promise<EmailDomainDnsReport> {
   const senderInfo = resolveResendSenderInfo();
   const cfg = getSmtpConfig();
+  const hasAuthSmtp = Boolean(cfg.host && cfg.user && cfg.pass);
+  const activeSmtpFrom = hasAuthSmtp ? resolveSmtpFromAddress(cfg) : '';
+  const activeSenderSource: 'RESEND_FROM' | 'SMTP_FROM' | 'RESEND_SANDBOX' =
+    senderInfo.source === 'RESEND_FROM'
+      ? 'RESEND_FROM'
+      : hasAuthSmtp
+        ? 'SMTP_FROM'
+        : senderInfo.source;
+  const activeSenderEmail =
+    senderInfo.source === 'RESEND_FROM'
+      ? senderInfo.email
+      : hasAuthSmtp
+        ? extractSenderEmail(activeSmtpFrom)
+        : senderInfo.email;
   const targetDomain = (
     domainOverride ||
     (senderInfo.source === 'RESEND_FROM' ? senderInfo.domain : '') ||
-    extractSenderDomain(readCleanMailerEnv('SMTP_FROM') || cfg.user || '') ||
+    extractSenderDomain(activeSmtpFrom || readCleanMailerEnv('SMTP_FROM') || cfg.user || '') ||
     'gmgtransport.ae'
   )
     .trim()
@@ -454,6 +483,9 @@ export async function checkEmailDomainDnsAuth(domainOverride?: string): Promise<
   const dkimSelectors = [
     'resend._domainkey',
     'google._domainkey',
+    '20230601._domainkey',
+    '20221208._domainkey',
+    '20210112._domainkey',
     'default._domainkey',
     'selector1._domainkey',
     'selector2._domainkey',
@@ -495,7 +527,9 @@ export async function checkEmailDomainDnsAuth(domainOverride?: string): Promise<
   const warnings: string[] = [];
   if (senderInfo.source === 'RESEND_SANDBOX' && getResendApiKey()) {
     warnings.push(
-      'RESEND_FROM is not configured, so Resend uses onboarding@resend.dev sandbox which only delivers to the Resend owner email (karansinghgmtpt@gmail.com). Verify a domain in resend.com/domains and set RESEND_FROM.'
+      hasAuthSmtp
+        ? `RESEND_FROM is not configured (Resend onboarding@resend.dev sandbox only delivers to the owner). External customer emails automatically fall back to authenticated SMTP (${activeSenderEmail}). Verify a custom domain in resend.com/domains and set RESEND_FROM for Resend custom-domain sending.`
+        : 'RESEND_FROM is not configured, so Resend uses onboarding@resend.dev sandbox which only delivers to the Resend owner email (karansinghgmtpt@gmail.com). Verify a domain in resend.com/domains and set RESEND_FROM.'
     );
   }
   if (!domainExists) {
@@ -508,19 +542,18 @@ export async function checkEmailDomainDnsAuth(domainOverride?: string): Promise<
     if (!dmarcRecord) warnings.push(`Missing DMARC TXT record on _dmarc.${targetDomain}.`);
   }
 
-  const hasAuthSmtp = Boolean(cfg.host && cfg.user && cfg.pass);
   const readyForExternalRecipients =
     (Boolean(getResendApiKey()) &&
       senderInfo.source === 'RESEND_FROM' &&
       domainExists &&
       Boolean(spfRecord) &&
       Object.keys(dkimFound).length > 0) ||
-    hasAuthSmtp;
+    (hasAuthSmtp && domainExists && Boolean(spfRecord));
 
   return {
     domain: targetDomain,
-    senderSource: senderInfo.source,
-    senderEmail: senderInfo.email,
+    senderSource: activeSenderSource,
+    senderEmail: activeSenderEmail,
     domainExists,
     spf: { present: Boolean(spfRecord), record: spfRecord },
     dkim: { present: Object.keys(dkimFound).length > 0, selectors: dkimFound },
@@ -941,9 +974,7 @@ export async function sendMail(params: {
   const started = Date.now();
   const flow = params.flow || 'GENERAL_EMAIL';
   const cfg = getSmtpConfig();
-  const from = sanitizeHeader(
-    readCleanMailerEnv('SMTP_FROM') || cfg.user || 'dispatch@gmgtransport.ae'
-  );
+  const from = sanitizeHeader(resolveSmtpFromAddress(cfg));
   const resendKey = getResendApiKey();
   const cleanCc = params.cc ? sanitizeHeader(params.cc) : undefined;
   const cleanHeaders = params.headers
