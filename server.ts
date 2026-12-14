@@ -1772,7 +1772,7 @@ async function startServer() {
         .where(inArray(siteContent.key, ['contact_phone', 'contact_email', 'office_address']));
       const contentByKey = new Map(contentRows.map((r) => [r.key, r.value]));
       const companyPhone = contentByKey.get('contact_phone') || '+971 50 2728715';
-      const companyEmail = contentByKey.get('contact_email') || 'gmgtpt@gmail.com';
+      const companyEmail = contentByKey.get('contact_email') || 'karansinghgmtpt@gmail.com';
       const companyAddress =
         contentByKey.get('office_address') || 'Dubai, United Arab Emirates';
 
@@ -1781,7 +1781,7 @@ async function startServer() {
         toEmail,
         companyEmail,
         adminEmail,
-        'gmgtpt@gmail.com',
+        'karansinghgmtpt@gmail.com',
         process.env.SMTP_USER,
         process.env.SMTP_FROM,
         process.env.RESEND_FROM,
@@ -2015,7 +2015,7 @@ async function startServer() {
         .where(inArray(siteContent.key, ['contact_phone', 'contact_email', 'office_address']));
       const contentByKey = new Map(contentRows.map((r) => [r.key, r.value]));
       const companyPhone = contentByKey.get('contact_phone') || '+971 50 2728715';
-      const companyEmail = contentByKey.get('contact_email') || 'gmgtpt@gmail.com';
+      const companyEmail = contentByKey.get('contact_email') || 'karansinghgmtpt@gmail.com';
       const companyAddress =
         contentByKey.get('office_address') || 'Dubai, United Arab Emirates';
 
@@ -2081,7 +2081,7 @@ async function startServer() {
             receivingMailbox,
             companyEmail,
             adminEmail,
-            'gmgtpt@gmail.com',
+            'karansinghgmtpt@gmail.com',
             process.env.SMTP_USER,
             process.env.SMTP_FROM,
             process.env.RESEND_FROM,

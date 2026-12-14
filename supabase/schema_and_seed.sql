@@ -157,7 +157,7 @@ INSERT INTO site_content (key, title, value) VALUES
   ('secondary_tagline', 'Secondary Tagline', 'YOUR TRUSTED LOGISTICS PARTNER.'),
   ('about_intro', 'About Introduction', 'Established in 2022 in the United Arab Emirates, GMG TRANSPORT LLC provides dependable container haulage, port-to-warehouse freight movement, and flatbed cargo transport across all seven Emirates.'),
   ('contact_phone', 'Operations Phone', '+971 50 2728715'),
-  ('contact_email', 'Operations Email', 'gmgtpt@gmail.com'),
+  ('contact_email', 'Operations Email', 'karansinghgmtpt@gmail.com'),
   ('office_address', 'Office Address', 'Dubai, United Arab Emirates'),
   ('sharjah_hub_address', 'Sharjah Operations Hub (EN)', 'Sharjah Industrial Area 12, UAE (Serving Dubai & All 7 Emirates)'),
   ('sharjah_hub_address_ar', 'Sharjah Operations Hub (AR)', 'المنطقة الصناعية 12، الشارقة، الإمارات العربية المتحدة'),

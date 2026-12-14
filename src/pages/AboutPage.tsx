@@ -446,7 +446,7 @@ export function AboutPage({ onNavigate }: { onNavigate: (path: string) => void }
 
   const phoneDisplay = content.contact_phone || '+971 50 272 8715';
   const phoneTel = `tel:${phoneDisplay.replace(/\s+/g, '')}`;
-  const emailAddress = content.contact_email || 'gmgtpt@gmail.com';
+  const emailAddress = content.contact_email || 'karansinghgmtpt@gmail.com';
   const locationText = isAr
     ? content.sharjah_hub_address_ar || 'المنطقة الصناعية 12، الشارقة، الإمارات العربية المتحدة'
     : content.sharjah_hub_address || 'Sharjah Industrial Area 12, UAE (Serving Dubai & All 7 Emirates)';

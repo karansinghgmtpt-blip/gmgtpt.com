@@ -1512,7 +1512,7 @@ export function buildInboxEmailAutoReplyContent(params: {
   const messagePreview = (normalizedMsg || cleanSubject).slice(0, 300);
 
   const companyPhone = sanitizeHeader(params.companyPhone || '+971 50 2728715');
-  const companyEmail = sanitizeHeader(params.companyEmail || 'gmgtpt@gmail.com');
+  const companyEmail = sanitizeHeader(params.companyEmail || 'karansinghgmtpt@gmail.com');
   const companyAddress = sanitizeHeader(
     params.companyAddress || 'Dubai, United Arab Emirates'
   );
@@ -1629,7 +1629,7 @@ export async function sendInboxEmailAutoReply(params: {
 
   return sendMail({
     to: params.senderEmail,
-    replyTo: params.companyEmail || 'gmgtpt@gmail.com',
+    replyTo: params.companyEmail || 'karansinghgmtpt@gmail.com',
     subject: content.subject,
     text: content.text,
     html: content.html,

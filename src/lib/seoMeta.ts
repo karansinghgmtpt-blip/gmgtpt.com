@@ -449,7 +449,7 @@ export function renderSeoMetaBlock(meta: ResolvedSeoMeta): string {
             foundingDate: '2022',
             url,
             telephone: '+971502728715',
-            email: 'gmgtpt@gmail.com',
+            email: 'karansinghgmtpt@gmail.com',
             description: meta.description,
             address: {
               '@type': 'PostalAddress',

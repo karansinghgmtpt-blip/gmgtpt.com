@@ -20,16 +20,16 @@ type FlyerLangMode = 'bilingual' | 'en' | 'ar';
 const SOCIAL_SNIPPETS = {
   instagramEn: `Need reliable UAE cargo transport, customs clearance, or Dubai Municipality inspection support?
 Our Sharjah Industrial Area 12 fleet (14ft, 20ft, 40ft & 40ft skeleton trailers) + 12 veteran drivers deliver on time.
-Call or WhatsApp +971 50 272 8715 | gmgtpt@gmail.com #UAELogistics #SharjahTransport`,
+Call or WhatsApp +971 50 272 8715 | karansinghgmtpt@gmail.com #UAELogistics #SharjahTransport`,
   instagramAr: `تحتاج نقل بضائع موثوق في الإمارات أو دعم التخليص الجمركي وفحص بلدية دبي؟
 أسطولنا في الصناعية 12 بالشارقة (14 و20 و40 قدم ومقطورات حاويات 40 قدم) مع 12 سائقاً محترفاً يلتزم بالموعد.
-اتصل أو راسلنا واتساب: 971502728715+ | gmgtpt@gmail.com #نقل_بضائع #الشارقة`,
+اتصل أو راسلنا واتساب: 971502728715+ | karansinghgmtpt@gmail.com #نقل_بضائع #الشارقة`,
   whatsappEn: `GMG Transport (Sharjah Industrial Area 12): 14ft, 20ft, 40ft trucks & 2×40ft container skeleton trailers.
 Proven cargo haulage, customs clearance & Dubai Municipality (DM) inspection support by 12 drivers (10+ yrs exp).
-Book now on WhatsApp/Call: +971 50 272 8715 | Email: gmgtpt@gmail.com`,
+Book now on WhatsApp/Call: +971 50 272 8715 | Email: karansinghgmtpt@gmail.com`,
   whatsappAr: `نقل وتخليص موثوق من الصناعية 12 بالشارقة: شاحنات 14 و20 و40 قدم ومقطورتا حاويات 40 قدم.
 خبرة مجربة في نقل البضائع والتخليص الجمركي وفحوصات بلدية دبي مع 12 سائقاً (+10 سنوات خبرة).
-للحجز الفوري عبر واتساب أو الاتصال: 971502728715+ | gmgtpt@gmail.com`,
+للحجز الفوري عبر واتساب أو الاتصال: 971502728715+ | karansinghgmtpt@gmail.com`,
 };
 
 export function FlyerPage({ onNavigate }: { onNavigate?: (path: string) => void }) {
@@ -544,7 +544,7 @@ export function FlyerPage({ onNavigate }: { onNavigate?: (path: string) => void 
                 <Mail className="w-4 h-4 text-[#FB923C] shrink-0" />
                 <div>
                   <p className="text-[10px] uppercase tracking-wider text-blue-200">Email</p>
-                  <p className="font-mono font-bold text-white">gmgtpt@gmail.com</p>
+                  <p className="font-mono font-bold text-white">karansinghgmtpt@gmail.com</p>
                 </div>
               </div>
 

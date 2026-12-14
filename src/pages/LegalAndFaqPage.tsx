@@ -268,10 +268,10 @@ export function LegalAndFaqPage({ section, onNavigate }: LegalAndFaqPageProps) {
                   access limited to authorized dispatchers and assigned drivers. You may request
                   correction or deletion of your contact records at any time via{' '}
                   <a
-                    href={`mailto:${content.contact_email || 'gmgtpt@gmail.com'}`}
+                    href={`mailto:${content.contact_email || 'karansinghgmtpt@gmail.com'}`}
                     className="text-[#10243A] font-medium underline"
                   >
-                    {content.contact_email || 'gmgtpt@gmail.com'}
+                    {content.contact_email || 'karansinghgmtpt@gmail.com'}
                   </a>
                   .
                 </p>
@@ -342,10 +342,10 @@ export function LegalAndFaqPage({ section, onNavigate }: LegalAndFaqPageProps) {
                   </button>{' '}
                   control in the website footer or by emailing{' '}
                   <a
-                    href={`mailto:${content.contact_email || 'gmgtpt@gmail.com'}`}
+                    href={`mailto:${content.contact_email || 'karansinghgmtpt@gmail.com'}`}
                     className="text-[#10243A] font-medium underline"
                   >
-                    {content.contact_email || 'gmgtpt@gmail.com'}
+                    {content.contact_email || 'karansinghgmtpt@gmail.com'}
                   </a>
                   .
                 </p>
@@ -460,7 +460,7 @@ export function LegalAndFaqPage({ section, onNavigate }: LegalAndFaqPageProps) {
                 <span>Call Dispatch</span>
               </a>
               <a
-                href={`mailto:${content.contact_email || 'gmgtpt@gmail.com'}`}
+                href={`mailto:${content.contact_email || 'karansinghgmtpt@gmail.com'}`}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-white/10 text-white text-xs font-semibold hover:bg-white/15 transition-colors"
               >
                 <Mail className="w-3.5 h-3.5" />
