@@ -24,6 +24,7 @@ import {
   defaultDimensionsForSize,
   validateQuoteForm,
 } from '../lib/quoteValidation';
+import { cleanRepeatedSurname } from '../lib/autoReplyGuard';
 
 const PICKUP_PRESETS: QuickPickShortcut[] = [
   { label: 'Jebel Ali Port, Dubai, UAE', lat: 25.0044, lng: 55.0605 },
@@ -145,11 +146,17 @@ export function ContactPage() {
 
     setSubmitting(true);
     try {
+      const cleanedName = cleanRepeatedSurname(name) || name.trim();
+      const submissionId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `sub-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
       const payload =
         enquiryMode === 'container'
           ? {
               enquiryType: 'Quote Request',
-              name: name.trim(),
+              name: cleanedName,
               companyName: companyName.trim(),
               email: email.trim(),
               phone: phone.trim(),
@@ -167,15 +174,17 @@ export function ContactPage() {
               preferredDate: containerValidation.dateMeta.normalized,
               containerDimensions: defaultDimensionsForSize(containerSize),
               message: message.trim(),
+              submissionId,
               cfTurnstileToken,
             }
           : {
               enquiryType: 'Contact Enquiry',
-              name: name.trim(),
+              name: cleanedName,
               companyName: companyName.trim(),
               email: email.trim(),
               phone: phone.trim(),
               message: message.trim(),
+              submissionId,
               cfTurnstileToken,
             };
 
@@ -188,7 +197,7 @@ export function ContactPage() {
       setAutoReplySent(Boolean(data.autoReplySent));
       setSubmittedSnapshot({
         mode: enquiryMode,
-        name: name.trim(),
+        name: cleanedName,
         companyName: companyName.trim(),
         email: email.trim(),
         phone: phone.trim(),

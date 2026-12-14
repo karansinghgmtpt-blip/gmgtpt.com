@@ -18,6 +18,7 @@ import {
   adminOtps,
   auditLogs,
   authLockouts,
+  autoRepliedInquiries,
   bookingAlerts,
   bookingDocuments,
   bookings,
@@ -562,6 +563,20 @@ CREATE TABLE IF NOT EXISTS saved_locations (
   created_at TIMESTAMP NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS auto_replied_inquiries (
+  id SERIAL PRIMARY KEY,
+  dedupe_key TEXT NOT NULL UNIQUE,
+  channel TEXT NOT NULL,
+  sender_email TEXT NOT NULL,
+  sender_name TEXT,
+  external_message_id TEXT,
+  thread_id TEXT,
+  subject TEXT,
+  status TEXT NOT NULL DEFAULT 'sent',
+  skip_reason TEXT,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
 `;
 
 async function ensureSchemaBootstrap(): Promise<void> {
@@ -579,6 +594,7 @@ async function ensureSchemaBootstrap(): Promise<void> {
     bd: string | null;
     td: string | null;
     sl: string | null;
+    ari: string | null;
     col: number | null;
     jobCol: number | null;
     bkLocCol: number | null;
@@ -599,6 +615,7 @@ async function ensureSchemaBootstrap(): Promise<void> {
        to_regclass('public.booking_documents') AS bd,
        to_regclass('public.trip_documents') AS td,
        to_regclass('public.saved_locations') AS sl,
+       to_regclass('public.auto_replied_inquiries') AS ari,
        (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'bookings' AND column_name = 'loading_time' LIMIT 1) AS col,
        (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'bookings' AND column_name = 'job_number' LIMIT 1) AS "jobCol",
        (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'bookings' AND column_name = 'pickup_location_name' LIMIT 1) AS "bkLocCol",
@@ -620,6 +637,7 @@ async function ensureSchemaBootstrap(): Promise<void> {
     row?.bd &&
     row?.td &&
     row?.sl &&
+    row?.ari &&
     row?.col === 1 &&
     row?.jobCol === 1 &&
     row?.bkLocCol === 1 &&
@@ -2213,6 +2231,7 @@ export {
   payments,
   expenses,
   enquiries,
+  autoRepliedInquiries,
   savedLocations,
   siteContent,
   settings,

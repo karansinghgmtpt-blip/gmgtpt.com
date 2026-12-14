@@ -12,6 +12,7 @@ import {
   Ban,
   BarChart3,
   BookOpen,
+  Bot,
   Building2,
   CheckCircle2,
   ClipboardList,
@@ -177,6 +178,32 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
     configured: boolean;
     synced: Record<string, number>;
     error?: string;
+  } | null>(null);
+  const [autoReplyStatus, setAutoReplyStatus] = useState<{
+    counts: { sent: number; skipped: number; failed: number };
+    smtpConfigured: boolean;
+    smtpIssue: string | null;
+    dnsAuth?: {
+      domain: string;
+      senderSource: string;
+      senderEmail: string;
+      domainExists: boolean;
+      spf: { present: boolean; record: string | null };
+      dkim: { present: boolean; selectors: Record<string, string> };
+      dmarc: { present: boolean; record: string | null };
+      readyForExternalRecipients: boolean;
+      warnings: string[];
+    };
+    logs: Array<{
+      id: number;
+      channel: string;
+      senderEmail: string;
+      senderName: string;
+      subject: string;
+      status: string;
+      skipReason: string | null;
+      createdAt: string;
+    }>;
   } | null>(null);
 
   // Directory governance state
@@ -356,6 +383,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
         audRes,
         secRes,
         smtpRes,
+        autoReplyRes,
       ] = await Promise.all([
         apiFetch('/api/admin/overview'),
         apiFetch('/api/admin/customers'),
@@ -374,6 +402,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
         apiFetch('/api/admin/audit-logs'),
         apiFetch('/api/admin/security-status'),
         apiFetch('/api/admin/smtp-diagnostics'),
+        apiFetch('/api/admin/auto-reply/status'),
       ]);
 
       if (ovRes.ok) {
@@ -418,6 +447,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
       if (audRes.ok) setAuditList((await safeParseJson(audRes)).logs || []);
       if (secRes.ok) setSecurityStatus(await safeParseJson(secRes));
       if (smtpRes.ok) setSmtpDiagnostics(await safeParseJson(smtpRes));
+      if (autoReplyRes.ok) setAutoReplyStatus(await safeParseJson(autoReplyRes));
     } catch (err: any) {
       setError(err.message || 'Failed to load dashboard data.');
     } finally {
@@ -2471,6 +2501,149 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                                 .join(' · ')}
                             </p>
                           )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+                    <div className="flex items-start gap-2.5">
+                      <Bot className="w-5 h-5 text-[#B68924] mt-0.5 shrink-0" />
+                      <div>
+                        <h3 className="font-display font-bold text-sm text-[#10243A]">
+                          Inquiry Auto-Reply Automation (All Senders)
+                        </h3>
+                        <p className="text-xs text-slate-600">
+                          Sends your exact enquiry thank-you confirmation back to any sender&apos;s own email once per inquiry, while blocking reply loops and no-reply bots.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActive('gmail')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#10243A] text-[#10243A] rounded-md text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+                    >
+                      <Mail className="w-3.5 h-3.5" />
+                      Open Dispatch Gmail Auto-Reply
+                    </button>
+                  </div>
+
+                  {autoReplyStatus && (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                        <div className="bg-[#F2F5F8] border border-slate-200 rounded-md p-2.5">
+                          <p className="text-[11px] text-slate-500">Auto-Replies Sent</p>
+                          <p className="font-mono font-bold text-base text-emerald-700 tabular-nums">
+                            {autoReplyStatus.counts.sent}
+                          </p>
+                        </div>
+                        <div className="bg-[#F2F5F8] border border-slate-200 rounded-md p-2.5">
+                          <p className="text-[11px] text-slate-500">Skipped / Guarded</p>
+                          <p className="font-mono font-bold text-base text-[#10243A] tabular-nums">
+                            {autoReplyStatus.counts.skipped}
+                          </p>
+                        </div>
+                        <div className="bg-[#F2F5F8] border border-slate-200 rounded-md p-2.5">
+                          <p className="text-[11px] text-slate-500">Transport Failures</p>
+                          <p className="font-mono font-bold text-base text-rose-700 tabular-nums">
+                            {autoReplyStatus.counts.failed}
+                          </p>
+                        </div>
+                        <div className="bg-[#F2F5F8] border border-slate-200 rounded-md p-2.5">
+                          <p className="text-[11px] text-slate-500">Server Mail Transport</p>
+                          <p className="font-semibold text-xs mt-1 text-[#10243A]">
+                            {autoReplyStatus.smtpConfigured ? 'Active' : 'Needs SMTP/Resend or Gmail'}
+                          </p>
+                        </div>
+                      </div>
+
+                      {autoReplyStatus.dnsAuth && (
+                        <div className="p-3 rounded-md border border-slate-200 bg-slate-50 text-xs space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold text-[#10243A]">
+                              Sending Domain DNS Auth ({autoReplyStatus.dnsAuth.domain} · Sender: {autoReplyStatus.dnsAuth.senderEmail})
+                            </span>
+                            <div className="flex flex-wrap gap-1.5 font-mono text-[11px]">
+                              <span
+                                className={`px-2 py-0.5 rounded font-semibold ${
+                                  autoReplyStatus.dnsAuth.spf.present
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-rose-100 text-rose-800'
+                                }`}
+                              >
+                                SPF: {autoReplyStatus.dnsAuth.spf.present ? 'OK' : 'Missing'}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded font-semibold ${
+                                  autoReplyStatus.dnsAuth.dkim.present
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-rose-100 text-rose-800'
+                                }`}
+                              >
+                                DKIM: {autoReplyStatus.dnsAuth.dkim.present ? 'OK' : 'Missing'}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded font-semibold ${
+                                  autoReplyStatus.dnsAuth.dmarc.present
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-rose-100 text-rose-800'
+                                }`}
+                              >
+                                DMARC: {autoReplyStatus.dnsAuth.dmarc.present ? 'OK' : 'Missing'}
+                              </span>
+                            </div>
+                          </div>
+                          {autoReplyStatus.dnsAuth.warnings.length > 0 && (
+                            <ul className="list-disc pl-4 space-y-0.5 text-amber-900">
+                              {autoReplyStatus.dnsAuth.warnings.map((w, idx) => (
+                                <li key={idx}>{w}</li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      )}
+
+                      {!autoReplyStatus.smtpConfigured && autoReplyStatus.smtpIssue && (
+                        <div className="p-3 rounded-md bg-amber-50 border border-amber-200 text-amber-900 text-xs">
+                          <strong>Delivery note:</strong> {autoReplyStatus.smtpIssue} You can also sign into <strong>Dispatch Gmail</strong> to auto-reply from your connected business Gmail to any external address.
+                        </div>
+                      )}
+
+                      {autoReplyStatus.logs.length > 0 && (
+                        <div className="max-h-44 overflow-y-auto border border-slate-200 rounded-md divide-y divide-slate-200 text-xs">
+                          {autoReplyStatus.logs.slice(0, 15).map((item) => (
+                            <div
+                              key={item.id}
+                              className="px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+                            >
+                              <div className="min-w-0">
+                                <span
+                                  className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold uppercase mr-2 ${
+                                    item.status === 'sent'
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : item.status === 'failed'
+                                      ? 'bg-rose-100 text-rose-800'
+                                      : 'bg-slate-100 text-slate-700'
+                                  }`}
+                                >
+                                  {item.status}
+                                </span>
+                                <span className="font-mono font-medium text-[#10243A]">
+                                  {item.senderEmail}
+                                </span>
+                                <span className="text-slate-500">
+                                  {' '}
+                                  · {item.channel}
+                                  {item.skipReason ? ` (${item.skipReason})` : ''}
+                                </span>
+                              </div>
+                              <span className="font-mono text-[11px] text-slate-400">
+                                {new Date(item.createdAt).toLocaleString()}
+                              </span>
+                            </div>
+                          ))}
                         </div>
                       )}
                     </div>

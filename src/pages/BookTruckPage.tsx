@@ -245,29 +245,57 @@ export function BookTruckPage() {
   };
 
   const submitBookingFormWithProgress = async (
-    formData: FormData,
+    buildFormData: () => FormData,
     hasAttachments: boolean
   ): Promise<any> => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new Error('You appear to be offline. Please check your internet connection and try again.');
+    }
+
     let activeToken = token;
-    if (auth.currentUser && (!activeToken || !activeToken.startsWith('gmg.'))) {
-      activeToken = await auth.currentUser.getIdToken();
+    try {
+      if (auth.currentUser && (!activeToken || !activeToken.startsWith('gmg.'))) {
+        activeToken = await auth.currentUser.getIdToken();
+      }
+    } catch {
+      // Guest submission or stale Firebase token should not block public booking submission
+    }
+
+    const baseHeaders: Record<string, string> = {};
+    if (activeToken) {
+      baseHeaders.Authorization = `Bearer ${activeToken}`;
+    }
+    if (cfTurnstileToken) {
+      baseHeaders['x-turnstile-token'] = cfTurnstileToken;
+    }
+
+    if (!hasAttachments) {
+      const { res, data } = await fetchJsonWithRetry('/api/bookings', {
+        method: 'POST',
+        headers: baseHeaders,
+        body: buildFormData(),
+      });
+      if (!res.ok) {
+        throw new Error(data?.error || 'Booking submission failed.');
+      }
+      return data;
     }
 
     const targetUrl = String(resolveApiUrl('/api/bookings'));
+    const sendViaXhrOnce = () =>
+      new Promise<{ retryable: boolean; payload?: any; error?: Error }>((resolve) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', targetUrl, true);
+        xhr.withCredentials = true;
+        xhr.timeout = 90000;
+        xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+        if (activeToken) {
+          xhr.setRequestHeader('Authorization', `Bearer ${activeToken}`);
+        }
+        if (cfTurnstileToken) {
+          xhr.setRequestHeader('x-turnstile-token', cfTurnstileToken);
+        }
 
-    return new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', targetUrl, true);
-      xhr.withCredentials = true;
-      xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
-      if (activeToken) {
-        xhr.setRequestHeader('Authorization', `Bearer ${activeToken}`);
-      }
-      if (cfTurnstileToken) {
-        xhr.setRequestHeader('x-turnstile-token', cfTurnstileToken);
-      }
-
-      if (hasAttachments) {
         setUploadProgress(5);
         xhr.upload.onprogress = (evt) => {
           if (evt.lengthComputable && evt.total > 0) {
@@ -275,56 +303,127 @@ export function BookTruckPage() {
             setUploadProgress(pct);
           }
         };
-      }
 
-      xhr.onload = () => {
-        if (hasAttachments) setUploadProgress(100);
-        const text = xhr.responseText || '';
-        const trimmed = text.trimStart();
-        if (
-          trimmed.startsWith('<!doctype') ||
-          trimmed.startsWith('<!DOCTYPE') ||
-          trimmed.startsWith('<html') ||
-          trimmed.startsWith('<HTML')
-        ) {
-          reject(
-            new Error(
-              xhr.status === 401 || xhr.status === 403
-                ? 'Your preview session expired or was interrupted. Please refresh the page and try again.'
-                : `Server returned an unexpected response (HTTP ${xhr.status}). Please try again.`
-            )
-          );
-          return;
-        }
-        let parsed: any = {};
-        try {
-          parsed = text ? JSON.parse(text) : {};
-        } catch {
-          reject(new Error(`Invalid response received from server (HTTP ${xhr.status}).`));
-          return;
-        }
-        if (xhr.status < 200 || xhr.status >= 300) {
-          if (
-            parsed?.turnstileResetRequired === true ||
-            (typeof parsed?.error === 'string' &&
-              /bot verification|human verification|security verification|turnstile/i.test(
-                parsed.error
-              ))
-          ) {
-            window.dispatchEvent(new CustomEvent('gmg:turnstile-reset'));
+        xhr.onload = () => {
+          setUploadProgress(100);
+          const text = xhr.responseText || '';
+          const trimmed = text.trimStart();
+          const isHtml =
+            trimmed.startsWith('<!doctype') ||
+            trimmed.startsWith('<!DOCTYPE') ||
+            trimmed.startsWith('<html') ||
+            trimmed.startsWith('<HTML');
+          const isTransientStatus =
+            xhr.status === 502 ||
+            xhr.status === 503 ||
+            xhr.status === 504 ||
+            (isHtml && (xhr.status === 401 || xhr.status === 403 || xhr.status === 404));
+
+          if (isTransientStatus) {
+            resolve({
+              retryable: true,
+              error: new Error(
+                xhr.status === 401 || xhr.status === 403
+                  ? 'Your preview session expired or was interrupted. Please refresh the page and try again.'
+                  : `Server is temporarily unavailable (HTTP ${xhr.status}). Please try again.`
+              ),
+            });
+            return;
           }
-          reject(new Error(parsed?.error || 'Booking submission failed.'));
-          return;
-        }
-        resolve(parsed);
-      };
 
-      xhr.onerror = () => {
-        reject(new Error('Network error while submitting booking request. Please try again.'));
-      };
+          if (isHtml) {
+            resolve({
+              retryable: false,
+              error: new Error(`Server returned an unexpected response (HTTP ${xhr.status}). Please try again.`),
+            });
+            return;
+          }
 
-      xhr.send(formData);
-    });
+          let parsed: any = {};
+          try {
+            parsed = text ? JSON.parse(text) : {};
+          } catch {
+            resolve({
+              retryable: false,
+              error: new Error(`Invalid response received from server (HTTP ${xhr.status}).`),
+            });
+            return;
+          }
+
+          if (xhr.status < 200 || xhr.status >= 300) {
+            if (
+              parsed?.turnstileResetRequired === true ||
+              (typeof parsed?.error === 'string' &&
+                /bot verification|human verification|security verification|turnstile/i.test(
+                  parsed.error
+                ))
+            ) {
+              window.dispatchEvent(new CustomEvent('gmg:turnstile-reset'));
+            }
+            resolve({
+              retryable: false,
+              error: new Error(parsed?.error || 'Booking submission failed.'),
+            });
+            return;
+          }
+
+          resolve({ retryable: false, payload: parsed });
+        };
+
+        xhr.onerror = () => {
+          resolve({
+            retryable: true,
+            error: new Error('Network error while submitting booking request. Please try again.'),
+          });
+        };
+
+        xhr.ontimeout = () => {
+          resolve({
+            retryable: true,
+            error: new Error('Upload timed out. Please check your connection and try again.'),
+          });
+        };
+
+        xhr.send(buildFormData());
+      });
+
+    let lastError: Error | undefined;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const result = await sendViaXhrOnce();
+      if (result.payload !== undefined) {
+        return result.payload;
+      }
+      lastError = result.error;
+      if (!result.retryable) {
+        throw lastError || new Error('Booking submission failed.');
+      }
+      if (attempt < 2) {
+        await refreshProxySessionIfNeeded();
+        await new Promise((r) => window.setTimeout(r, 650 * (attempt + 1)));
+      }
+    }
+
+    // Final fallback via fetchJsonWithRetry in case browser XHR upload was blocked by proxy redirect
+    try {
+      const { res, data } = await fetchJsonWithRetry(
+        '/api/bookings',
+        {
+          method: 'POST',
+          headers: baseHeaders,
+          body: buildFormData(),
+        },
+        0
+      );
+      if (!res.ok) {
+        throw new Error(data?.error || 'Booking submission failed.');
+      }
+      setUploadProgress(100);
+      return data;
+    } catch (fallbackErr: any) {
+      throw fallbackErr instanceof Error
+        ? fallbackErr
+        : lastError || new Error('Network error while submitting booking request. Please try again.');
+    }
   };
 
   const handleSubmitBooking = async (e: React.FormEvent) => {
@@ -388,42 +487,45 @@ export function BookTruckPage() {
         ? `${additionalInstructions.trim()}\n${cargoSummary}`
         : cargoSummary;
 
-      const formData = new FormData();
-      formData.append('customerName', customerName.trim());
-      formData.append('companyName', companyName.trim());
-      formData.append('email', email.trim());
-      formData.append('phone', phone.trim());
-      formData.append('pickupLocation', pickupValidation.normalized);
-      formData.append('pickupLocationName', pickupValidation.normalized);
-      if (route.pickupLat !== null) formData.append('pickupLat', String(route.pickupLat));
-      if (route.pickupLng !== null) formData.append('pickupLng', String(route.pickupLng));
-      formData.append('deliveryLocation', deliveryValidation.normalized);
-      formData.append('deliveryLocationName', deliveryValidation.normalized);
-      if (route.deliveryLat !== null) formData.append('deliveryLat', String(route.deliveryLat));
-      if (route.deliveryLng !== null) formData.append('deliveryLng', String(route.deliveryLng));
-      formData.append('deliveryContactName', delContactNameValidation.normalized);
-      formData.append('deliveryContactPhone', delContactPhoneValidation.normalized);
-      if (delContactDesignationValidation.normalized) {
-        formData.append('deliveryContactDesignation', delContactDesignationValidation.normalized);
-      }
-      if (route.estimatedDistanceKm !== null) {
-        formData.append('estimatedDistanceKm', String(route.estimatedDistanceKm));
-      }
-      if (route.estimatedDurationMin !== null) {
-        formData.append('estimatedDurationMin', String(route.estimatedDurationMin));
-      }
-      formData.append('containerSize', containerSize);
-      formData.append('truckType', truckType);
-      formData.append('loadingDate', loadingDate);
-      formData.append('loadingTime', timeSlot);
-      if (jobNumber.trim()) formData.append('jobNumber', jobNumber.trim());
-      formData.append('additionalInstructions', combinedInstructions);
-      if (cfTurnstileToken) formData.append('cfTurnstileToken', cfTurnstileToken);
-      for (const doc of documents) {
-        formData.append('documents', doc.file);
-      }
+      const buildFormData = () => {
+        const formData = new FormData();
+        formData.append('customerName', customerName.trim());
+        formData.append('companyName', companyName.trim());
+        formData.append('email', email.trim());
+        formData.append('phone', phone.trim());
+        formData.append('pickupLocation', pickupValidation.normalized);
+        formData.append('pickupLocationName', pickupValidation.normalized);
+        if (route.pickupLat !== null) formData.append('pickupLat', String(route.pickupLat));
+        if (route.pickupLng !== null) formData.append('pickupLng', String(route.pickupLng));
+        formData.append('deliveryLocation', deliveryValidation.normalized);
+        formData.append('deliveryLocationName', deliveryValidation.normalized);
+        if (route.deliveryLat !== null) formData.append('deliveryLat', String(route.deliveryLat));
+        if (route.deliveryLng !== null) formData.append('deliveryLng', String(route.deliveryLng));
+        formData.append('deliveryContactName', delContactNameValidation.normalized);
+        formData.append('deliveryContactPhone', delContactPhoneValidation.normalized);
+        if (delContactDesignationValidation.normalized) {
+          formData.append('deliveryContactDesignation', delContactDesignationValidation.normalized);
+        }
+        if (route.estimatedDistanceKm !== null) {
+          formData.append('estimatedDistanceKm', String(route.estimatedDistanceKm));
+        }
+        if (route.estimatedDurationMin !== null) {
+          formData.append('estimatedDurationMin', String(route.estimatedDurationMin));
+        }
+        formData.append('containerSize', containerSize);
+        formData.append('truckType', truckType);
+        formData.append('loadingDate', loadingDate);
+        formData.append('loadingTime', timeSlot);
+        if (jobNumber.trim()) formData.append('jobNumber', jobNumber.trim());
+        formData.append('additionalInstructions', combinedInstructions);
+        if (cfTurnstileToken) formData.append('cfTurnstileToken', cfTurnstileToken);
+        for (const doc of documents) {
+          formData.append('documents', doc.file);
+        }
+        return formData;
+      };
 
-      const data = await submitBookingFormWithProgress(formData, documents.length > 0);
+      const data = await submitBookingFormWithProgress(buildFormData, documents.length > 0);
 
       setConfirmedDocsCount(documents.length);
       setJustSubmitted(true);

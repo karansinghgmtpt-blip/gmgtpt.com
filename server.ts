@@ -21,6 +21,7 @@ import {
   attachDocumentsToBookings,
   attachDocumentsToTrips,
   auditLogs,
+  autoRepliedInquiries,
   bookingAlerts,
   bookingDocuments,
   bookings,
@@ -148,6 +149,8 @@ import {
   recordSecurityEvent,
 } from './src/lib/securityMonitor.ts';
 import {
+  buildEnquiryAutoReplyContent,
+  checkEmailDomainDnsAuth,
   getSmtpDetailedIssue,
   getSmtpDiagnosticSnapshot,
   getSmtpValidationIssue,
@@ -224,6 +227,12 @@ import {
   buildWhatsAppDirectUrl,
   formatJobAttachmentFilename,
 } from './src/lib/dispatchAssistant.ts';
+import {
+  cleanRepeatedSurname,
+  evaluateAutoReplyCandidate,
+  extractDisplayName,
+  extractEmailAddress,
+} from './src/lib/autoReplyGuard.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const UPLOAD_ROOT = path.resolve(process.cwd(), 'uploads');
@@ -1472,7 +1481,8 @@ async function startServer() {
       await ensureInitialSeed();
       const enquiryType =
         req.body.enquiryType === 'Quote Request' ? 'Quote Request' : 'Contact Enquiry';
-      const name = cleanString(req.body.name, 120);
+      const rawInputName = cleanString(req.body.name, 120);
+      const name = cleanRepeatedSurname(rawInputName) || rawInputName;
       const companyName = cleanString(req.body.companyName, 160);
       const email = cleanString(req.body.email, 160).toLowerCase();
       const phone = cleanString(req.body.phone, 40);
@@ -1608,32 +1618,668 @@ async function startServer() {
         message,
       };
 
+      const autoEval = evaluateAutoReplyCandidate({
+        from: `${name} <${email}>`,
+        mode: 'website_form',
+      });
+
+      let autoReplySent = false;
+      let autoReplySkippedReason: string | null = null;
+      let autoReplyDedupeKey: string | null = null;
+
+      if (!autoEval.shouldReply) {
+        autoReplySkippedReason = autoEval.skipReason || 'automated_sender';
+        await db
+          .insert(autoRepliedInquiries)
+          .values({
+            dedupeKey: `web-skip:${created.id}`,
+            channel: 'website_form',
+            senderEmail: autoEval.recipientEmail || email,
+            senderName: name,
+            externalMessageId: `enquiry-${created.id}`,
+            subject: enquiryType,
+            status: 'skipped',
+            skipReason: autoEval.skipDetail || autoReplySkippedReason,
+          })
+          .onConflictDoNothing();
+      } else {
+        const rawSubId = cleanSingleLineString(req.body.submissionId, 80);
+        const dedupeWindowKey = rawSubId
+          ? `web-sub:${autoEval.recipientEmail}:${sha256Hex(rawSubId).slice(0, 32)}`
+          : `web-window:${autoEval.recipientEmail}:${sha256Hex(
+              `${enquiryType}|${message}`
+            ).slice(0, 24)}:${Math.floor(Date.now() / 15000)}`;
+        const reserved = await db
+          .insert(autoRepliedInquiries)
+          .values({
+            dedupeKey: dedupeWindowKey,
+            channel: 'website_form',
+            senderEmail: autoEval.recipientEmail,
+            senderName: name,
+            externalMessageId: `enquiry-${created.id}`,
+            subject: enquiryType,
+            status: 'reserved',
+          })
+          .onConflictDoNothing()
+          .returning();
+
+        if (reserved.length === 0) {
+          autoReplySkippedReason = 'already_replied';
+        } else {
+          autoReplyDedupeKey = dedupeWindowKey;
+        }
+      }
+
       const [companyEmailRes, autoReplyRes] = await Promise.all([
         sendEnquiryNotification({
           ...emailPayload,
           adminEmail,
         }),
-        sendEnquiryAutoReply({
-          ...emailPayload,
-          companyPhone,
-          companyEmail,
-          companyAddress,
-        }),
+        autoReplyDedupeKey
+          ? sendEnquiryAutoReply({
+              ...emailPayload,
+              email: autoEval.recipientEmail,
+              companyPhone,
+              companyEmail,
+              companyAddress,
+            })
+          : Promise.resolve({ sent: false, reason: autoReplySkippedReason || 'skipped' }),
       ]);
+
+      autoReplySent = Boolean(autoReplyRes.sent);
+
+      if (autoReplyDedupeKey) {
+        await db
+          .update(autoRepliedInquiries)
+          .set({
+            status: autoReplySent ? 'sent' : 'failed',
+            skipReason: autoReplySent ? null : autoReplyRes.reason || 'Email delivery failed.',
+          })
+          .where(eq(autoRepliedInquiries.dedupeKey, autoReplyDedupeKey));
+      }
 
       void syncEnquiryToSupabase(created);
 
       res.status(201).json({
         enquiry: created,
-        autoReplySent: Boolean(autoReplyRes.sent),
+        autoReplySent,
+        autoReplySkippedReason,
+        autoReplyError: autoReplySent ? null : autoReplyRes.reason || null,
+        autoReplyRecipient: autoEval.shouldReply ? autoEval.recipientEmail : null,
         companyNotified: Boolean(companyEmailRes.sent),
-        message: autoReplyRes.sent
+        message: autoReplySent
           ? 'Thank you. Your enquiry has been received and a confirmation email has been sent to you.'
           : 'Thank you. Our UAE operations team has received your enquiry.',
       });
     } catch (error) {
       console.error('Create enquiry failed:', error);
       res.status(500).json({ error: 'Unable to submit enquiry.' });
+    }
+  });
+
+  // Automated Inbound Business Email Auto-Reply Webhook (any sender email -> exact existing enquiry confirmation)
+  app.post('/api/enquiries/inbound-email', publicWriteRateLimiter, optionalAuth, async (req: AuthRequest, res) => {
+    try {
+      await ensureInitialSeed();
+      const configuredSecret = (process.env.INBOUND_EMAIL_WEBHOOK_SECRET || '').trim();
+      const providedSecret =
+        cleanSingleLineString(req.headers['x-webhook-secret'], 256) ||
+        cleanSingleLineString(extractToken(req), 256);
+
+      const isAdminCaller = isOwnerUser(req.user);
+      const isWebhookAuthorized =
+        Boolean(configuredSecret) &&
+        Boolean(providedSecret) &&
+        constantTimeEqualStrings(providedSecret, configuredSecret);
+
+      if (!isAdminCaller && !isWebhookAuthorized) {
+        return res.status(401).json({
+          error: 'Unauthorized. Provide an authenticated Admin session or valid x-webhook-secret.',
+        });
+      }
+
+      const rawFrom = cleanSingleLineString(req.body?.from || req.body?.sender, 250);
+      const rawReplyTo = cleanSingleLineString(req.body?.replyTo || req.body?.['reply-to'], 250);
+      const rawTo = cleanSingleLineString(req.body?.to || req.body?.recipient, 250);
+      const rawSubject = cleanSingleLineString(req.body?.subject, 300) || '(No Subject)';
+      const rawMessageId = cleanSingleLineString(
+        req.body?.messageId || req.body?.['message-id'] || req.body?.id,
+        240
+      );
+      const rawThreadId = cleanSingleLineString(req.body?.threadId || req.body?.thread_id, 200);
+      const rawBodyText =
+        cleanString(req.body?.text || req.body?.bodyText || req.body?.body, 2000) ||
+        rawSubject;
+
+      const rawHeaders =
+        req.body?.headers && typeof req.body.headers === 'object' ? req.body.headers : {};
+      const readHeader = (name: string) => {
+        const direct = rawHeaders[name] ?? rawHeaders[name.toLowerCase()];
+        if (direct !== undefined && direct !== null) return cleanSingleLineString(direct, 250);
+        const matchKey = Object.keys(rawHeaders).find(
+          (k) => k.toLowerCase() === name.toLowerCase()
+        );
+        return matchKey ? cleanSingleLineString(rawHeaders[matchKey], 250) : '';
+      };
+
+      const adminEmail = await getSettingValue('admin_notification_email', getOwnerEmail());
+      const contentRows = await db
+        .select()
+        .from(siteContent)
+        .where(inArray(siteContent.key, ['contact_phone', 'contact_email', 'office_address']));
+      const contentByKey = new Map(contentRows.map((r) => [r.key, r.value]));
+      const companyPhone = contentByKey.get('contact_phone') || '+971 50 272 8715';
+      const companyEmail = contentByKey.get('contact_email') || adminEmail;
+      const companyAddress =
+        contentByKey.get('office_address') || 'Dubai, United Arab Emirates';
+
+      const toEmail = extractEmailAddress(rawTo);
+      const receivingMailboxes = [
+        toEmail,
+        process.env.SMTP_FROM,
+        process.env.RESEND_FROM,
+        ...(toEmail ? [] : [companyEmail, adminEmail]),
+      ].filter(Boolean);
+
+      const evalResult = evaluateAutoReplyCandidate({
+        from: rawFrom,
+        replyTo: rawReplyTo,
+        subject: rawSubject,
+        headers: {
+          autoSubmitted: readHeader('Auto-Submitted') || cleanSingleLineString(req.body?.autoSubmitted, 100),
+          precedence: readHeader('Precedence') || cleanSingleLineString(req.body?.precedence, 100),
+          xAutoreply: readHeader('X-Autoreply') || cleanSingleLineString(req.body?.xAutoreply, 100),
+          xAutorespond: readHeader('X-Autorespond') || cleanSingleLineString(req.body?.xAutorespond, 100),
+          xAutoResponseSuppress:
+            readHeader('X-Auto-Response-Suppress') ||
+            cleanSingleLineString(req.body?.xAutoResponseSuppress, 100),
+          listId: readHeader('List-Id') || cleanSingleLineString(req.body?.listId, 160),
+          listUnsubscribe:
+            readHeader('List-Unsubscribe') || cleanSingleLineString(req.body?.listUnsubscribe, 200),
+          returnPath: readHeader('Return-Path') || cleanSingleLineString(req.body?.returnPath, 160),
+        },
+        receivingMailboxEmails: receivingMailboxes,
+        mode: 'inbound_email',
+      });
+
+      if (!evalResult.shouldReply) {
+        const skipKey = rawMessageId
+          ? `inbound-skip:${sha256Hex(rawMessageId).slice(0, 32)}`
+          : `inbound-skip:${sha256Hex(`${rawFrom}|${rawSubject}|${Date.now()}`).slice(0, 32)}`;
+        await db
+          .insert(autoRepliedInquiries)
+          .values({
+            dedupeKey: skipKey,
+            channel: 'inbound_webhook',
+            senderEmail: evalResult.recipientEmail || cleanSingleLineString(rawFrom, 160) || 'unknown',
+            senderName: evalResult.recipientName,
+            externalMessageId: rawMessageId || null,
+            threadId: rawThreadId || null,
+            subject: rawSubject,
+            status: 'skipped',
+            skipReason: evalResult.skipDetail || evalResult.skipReason || 'skipped',
+          })
+          .onConflictDoNothing();
+
+        return res.status(200).json({
+          ok: true,
+          status: 'skipped',
+          reason: evalResult.skipReason,
+          detail: evalResult.skipDetail,
+          recipientEmail: evalResult.recipientEmail || null,
+        });
+      }
+
+      const candidateKeys: string[] = [];
+      if (rawMessageId) {
+        candidateKeys.push(`inbound-msg:${sha256Hex(rawMessageId).slice(0, 40)}`);
+      }
+      if (rawThreadId) {
+        candidateKeys.push(
+          `inbound-thread:${sha256Hex(`${rawThreadId}|${evalResult.recipientEmail}`).slice(0, 40)}`
+        );
+      }
+      if (candidateKeys.length === 0) {
+        candidateKeys.push(
+          `inbound-hash:${evalResult.recipientEmail}:${sha256Hex(`${rawSubject}|${rawBodyText}`).slice(0, 32)}`
+        );
+      }
+
+      const existing = await db
+        .select({ id: autoRepliedInquiries.id, status: autoRepliedInquiries.status })
+        .from(autoRepliedInquiries)
+        .where(
+          and(
+            inArray(autoRepliedInquiries.dedupeKey, candidateKeys),
+            inArray(autoRepliedInquiries.status, ['reserved', 'sent'])
+          )
+        )
+        .limit(1);
+
+      if (existing.length > 0) {
+        return res.status(200).json({
+          ok: true,
+          status: 'skipped',
+          reason: 'already_replied',
+          detail: 'An automatic confirmation reply has already been sent for this inquiry.',
+          recipientEmail: evalResult.recipientEmail,
+        });
+      }
+
+      const primaryKey = candidateKeys[0];
+      const insertedLocks: string[] = [];
+      let conflictHit = false;
+      for (const key of candidateKeys) {
+        const lockRows = await db
+          .insert(autoRepliedInquiries)
+          .values({
+            dedupeKey: key,
+            channel: 'inbound_webhook',
+            senderEmail: evalResult.recipientEmail,
+            senderName: evalResult.recipientName,
+            externalMessageId: rawMessageId || null,
+            threadId: rawThreadId || null,
+            subject: rawSubject,
+            status: 'reserved',
+          })
+          .onConflictDoNothing()
+          .returning({ dedupeKey: autoRepliedInquiries.dedupeKey });
+        if (lockRows.length === 0) {
+          conflictHit = true;
+          break;
+        }
+        insertedLocks.push(lockRows[0].dedupeKey);
+      }
+
+      if (conflictHit) {
+        if (insertedLocks.length > 0) {
+          await db
+            .delete(autoRepliedInquiries)
+            .where(inArray(autoRepliedInquiries.dedupeKey, insertedLocks));
+        }
+        return res.status(200).json({
+          ok: true,
+          status: 'skipped',
+          reason: 'already_replied',
+          detail: 'An automatic confirmation reply has already been sent for this inquiry.',
+          recipientEmail: evalResult.recipientEmail,
+        });
+      }
+
+      const senderName = evalResult.recipientName || extractDisplayName(rawFrom) || 'Customer';
+      const [createdEnquiry] = await db
+        .insert(enquiries)
+        .values({
+          enquiryType: 'Email Enquiry',
+          name: senderName,
+          email: evalResult.recipientEmail,
+          phone: 'Via Email',
+          message: `[Subject: ${rawSubject}]\n\n${rawBodyText}`.slice(0, 2000),
+          status: 'New',
+        })
+        .returning();
+      void syncEnquiryToSupabase(createdEnquiry);
+
+      const content = buildEnquiryAutoReplyContent({
+        enquiryType: 'Email Enquiry',
+        name: senderName,
+        email: evalResult.recipientEmail,
+        phone: 'Not provided',
+        message: `[Subject: ${rawSubject}]\n${rawBodyText.slice(0, 600)}`,
+        companyPhone,
+        companyEmail,
+        companyAddress,
+      });
+
+      const sendResult = await sendEnquiryAutoReply({
+        enquiryType: 'Email Enquiry',
+        name: senderName,
+        email: evalResult.recipientEmail,
+        phone: 'Not provided',
+        message: `[Subject: ${rawSubject}]\n${rawBodyText.slice(0, 600)}`,
+        companyPhone,
+        companyEmail,
+        companyAddress,
+        inReplyTo: rawMessageId || null,
+        flow: 'INBOUND_EMAIL_AUTOREPLY',
+      });
+
+      await db
+        .update(autoRepliedInquiries)
+        .set({
+          status: sendResult.sent ? 'sent' : 'failed',
+          skipReason: sendResult.sent ? null : sendResult.reason || 'Email transport unavailable',
+        })
+        .where(inArray(autoRepliedInquiries.dedupeKey, candidateKeys));
+
+      await logAudit({
+        actorEmail: evalResult.recipientEmail,
+        actorRole: 'automation',
+        action: sendResult.sent ? 'INBOUND_EMAIL_AUTOREPLY_SENT' : 'INBOUND_EMAIL_AUTOREPLY_FAILED',
+        entityType: 'enquiry',
+        entityId: String(createdEnquiry.id),
+        details: `To=${evalResult.recipientEmail} | Subject=${rawSubject.slice(0, 120)} | Key=${primaryKey}`,
+        ipAddress: req.ip,
+      });
+
+      return res.status(200).json({
+        ok: true,
+        status: sendResult.sent ? 'sent' : 'failed',
+        sent: sendResult.sent,
+        recipientEmail: evalResult.recipientEmail,
+        recipientName: senderName,
+        subject: content.subject,
+        text: content.text,
+        enquiryId: createdEnquiry.id,
+        reason: sendResult.sent ? undefined : sendResult.reason,
+      });
+    } catch (error) {
+      console.error('Inbound email auto-reply failed:', error);
+      res.status(500).json({ error: 'Unable to process inbound email auto-reply.' });
+    }
+  });
+
+  // Gmail Inbox Auto-Reply Sweep Preparation & Completion (for connected Dispatch Gmail mailbox)
+  app.post('/api/gmail/auto-reply/prepare', publicWriteRateLimiter, optionalAuth, async (req: AuthRequest, res) => {
+    try {
+      await ensureInitialSeed();
+      const gmailToken =
+        typeof req.headers['x-gmail-access-token'] === 'string'
+          ? req.headers['x-gmail-access-token'].trim()
+          : '';
+      let verifiedMailboxEmail = '';
+      if (gmailToken && gmailToken.length >= 20) {
+        const profileRes = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/profile', {
+          headers: { Authorization: `Bearer ${gmailToken}` },
+        }).catch(() => null);
+        if (profileRes && profileRes.ok) {
+          const profileJson = (await profileRes.json().catch(() => ({}))) as { emailAddress?: string };
+          verifiedMailboxEmail = extractEmailAddress(profileJson.emailAddress || '');
+        }
+      }
+
+      const isAdminCaller = isOwnerUser(req.user);
+      if (!isAdminCaller && !verifiedMailboxEmail) {
+        return res.status(401).json({
+          error: 'Sign in with Gmail or Admin Portal to run automated inbox replies.',
+        });
+      }
+
+      const adminEmail = await getSettingValue('admin_notification_email', getOwnerEmail());
+      const contentRows = await db
+        .select()
+        .from(siteContent)
+        .where(inArray(siteContent.key, ['contact_phone', 'contact_email', 'office_address']));
+      const contentByKey = new Map(contentRows.map((r) => [r.key, r.value]));
+      const companyPhone = contentByKey.get('contact_phone') || '+971 50 272 8715';
+      const companyEmail = contentByKey.get('contact_email') || verifiedMailboxEmail || adminEmail;
+      const companyAddress =
+        contentByKey.get('office_address') || 'Dubai, United Arab Emirates';
+
+      if (!isAdminCaller && verifiedMailboxEmail) {
+        const authorizedEmails = new Set(
+          [
+            ...(await getAuthorizedAdminEmails()),
+            extractEmailAddress(companyEmail),
+            extractEmailAddress(adminEmail),
+          ].filter(Boolean)
+        );
+        if (!authorizedEmails.has(verifiedMailboxEmail)) {
+          return res.status(403).json({
+            error: 'Connected Gmail mailbox is not authorized for GMG Transport auto-replies.',
+          });
+        }
+      }
+
+      const rawMessages = Array.isArray(req.body?.messages) ? req.body.messages.slice(0, 25) : [];
+      const receivingMailbox =
+        verifiedMailboxEmail || extractEmailAddress(req.body?.mailboxEmail || companyEmail);
+
+      const approved: Array<{
+        messageId: string;
+        threadId: string;
+        messageIdHeader?: string;
+        to: string;
+        recipientName: string;
+        subject: string;
+        text: string;
+        dedupeKeys: string[];
+        originalSubject: string;
+        bodyPreview: string;
+      }> = [];
+      const skipped: Array<{
+        messageId: string;
+        senderEmail: string;
+        reason: string;
+        detail: string;
+      }> = [];
+
+      for (const rawMsg of rawMessages) {
+        const msgId = cleanSingleLineString(rawMsg?.id, 160);
+        const threadId = cleanSingleLineString(rawMsg?.threadId, 160);
+        if (!msgId) continue;
+
+        const evalResult = evaluateAutoReplyCandidate({
+          from: cleanSingleLineString(rawMsg?.from, 250),
+          replyTo: cleanSingleLineString(rawMsg?.replyTo, 250),
+          subject: cleanSingleLineString(rawMsg?.subject, 300),
+          headers: {
+            autoSubmitted: cleanSingleLineString(rawMsg?.autoSubmitted, 100),
+            precedence: cleanSingleLineString(rawMsg?.precedence, 100),
+            xAutoreply: cleanSingleLineString(rawMsg?.xAutoreply, 100),
+            xAutorespond: cleanSingleLineString(rawMsg?.xAutorespond, 100),
+            xAutoResponseSuppress: cleanSingleLineString(rawMsg?.xAutoResponseSuppress, 100),
+            listId: cleanSingleLineString(rawMsg?.listId, 160),
+            listUnsubscribe: cleanSingleLineString(rawMsg?.listUnsubscribe, 200),
+            returnPath: cleanSingleLineString(rawMsg?.returnPath, 160),
+          },
+          receivingMailboxEmails: [
+            receivingMailbox,
+            process.env.SMTP_FROM,
+            process.env.RESEND_FROM,
+          ],
+          mode: 'inbound_email',
+        });
+
+        const origSubject = cleanSingleLineString(rawMsg?.subject, 300) || '(No Subject)';
+
+        if (!evalResult.shouldReply) {
+          await db
+            .insert(autoRepliedInquiries)
+            .values({
+              dedupeKey: `gmail-skip:${msgId}`,
+              channel: 'gmail_inbox',
+              senderEmail: evalResult.recipientEmail || cleanSingleLineString(rawMsg?.from, 160) || 'unknown',
+              senderName: evalResult.recipientName,
+              externalMessageId: msgId,
+              threadId: threadId || null,
+              subject: origSubject,
+              status: 'skipped',
+              skipReason: evalResult.skipDetail || evalResult.skipReason || 'skipped',
+            })
+            .onConflictDoNothing();
+
+          skipped.push({
+            messageId: msgId,
+            senderEmail: evalResult.recipientEmail,
+            reason: evalResult.skipReason || 'skipped',
+            detail: evalResult.skipDetail || 'Skipped automated or invalid sender.',
+          });
+          continue;
+        }
+
+        const dedupeKeys = [`gmail-msg:${msgId}`];
+        if (threadId) {
+          dedupeKeys.push(
+            `gmail-thread:${sha256Hex(`${threadId}|${evalResult.recipientEmail}`).slice(0, 40)}`
+          );
+        }
+
+        const existing = await db
+          .select({ id: autoRepliedInquiries.id })
+          .from(autoRepliedInquiries)
+          .where(
+            and(
+              inArray(autoRepliedInquiries.dedupeKey, dedupeKeys),
+              inArray(autoRepliedInquiries.status, ['reserved', 'sent'])
+            )
+          )
+          .limit(1);
+
+        if (existing.length > 0) {
+          skipped.push({
+            messageId: msgId,
+            senderEmail: evalResult.recipientEmail,
+            reason: 'already_replied',
+            detail: 'Already replied to this inquiry/thread.',
+          });
+          continue;
+        }
+
+        const insertedLocks: string[] = [];
+        let conflictHit = false;
+        for (const key of dedupeKeys) {
+          const lockRows = await db
+            .insert(autoRepliedInquiries)
+            .values({
+              dedupeKey: key,
+              channel: 'gmail_inbox',
+              senderEmail: evalResult.recipientEmail,
+              senderName: evalResult.recipientName,
+              externalMessageId: msgId,
+              threadId: threadId || null,
+              subject: origSubject,
+              status: 'reserved',
+            })
+            .onConflictDoNothing()
+            .returning({ dedupeKey: autoRepliedInquiries.dedupeKey });
+          if (lockRows.length === 0) {
+            conflictHit = true;
+            break;
+          }
+          insertedLocks.push(lockRows[0].dedupeKey);
+        }
+
+        if (conflictHit) {
+          if (insertedLocks.length > 0) {
+            await db
+              .delete(autoRepliedInquiries)
+              .where(inArray(autoRepliedInquiries.dedupeKey, insertedLocks));
+          }
+          skipped.push({
+            messageId: msgId,
+            senderEmail: evalResult.recipientEmail,
+            reason: 'already_replied',
+            detail: 'Already replied to this inquiry/thread.',
+          });
+          continue;
+        }
+
+        const preview = cleanString(rawMsg?.bodyText || rawMsg?.snippet || origSubject, 600);
+        const content = buildEnquiryAutoReplyContent({
+          enquiryType: 'Email Enquiry',
+          name: evalResult.recipientName,
+          email: evalResult.recipientEmail,
+          phone: 'Not provided',
+          message: `[Subject: ${origSubject}]\n${preview}`,
+          companyPhone,
+          companyEmail,
+          companyAddress,
+        });
+
+        approved.push({
+          messageId: msgId,
+          threadId,
+          messageIdHeader: cleanSingleLineString(rawMsg?.messageIdHeader, 240) || undefined,
+          to: evalResult.recipientEmail,
+          recipientName: evalResult.recipientName,
+          subject: content.subject,
+          text: content.text,
+          dedupeKeys,
+          originalSubject: origSubject,
+          bodyPreview: preview,
+        });
+      }
+
+      res.json({ approved, skipped });
+    } catch (error) {
+      console.error('Gmail auto-reply prepare failed:', error);
+      res.status(500).json({ error: 'Unable to evaluate Gmail messages for auto-reply.' });
+    }
+  });
+
+  app.post('/api/gmail/auto-reply/complete', publicWriteRateLimiter, optionalAuth, async (req: AuthRequest, res) => {
+    try {
+      const gmailToken =
+        typeof req.headers['x-gmail-access-token'] === 'string'
+          ? req.headers['x-gmail-access-token'].trim()
+          : '';
+      let verifiedMailboxEmail = '';
+      if (gmailToken && gmailToken.length >= 20) {
+        const profileRes = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/profile', {
+          headers: { Authorization: `Bearer ${gmailToken}` },
+        }).catch(() => null);
+        if (profileRes && profileRes.ok) {
+          const profileJson = (await profileRes.json().catch(() => ({}))) as { emailAddress?: string };
+          verifiedMailboxEmail = extractEmailAddress(profileJson.emailAddress || '');
+        }
+      }
+      if (!isOwnerUser(req.user) && !verifiedMailboxEmail) {
+        return res.status(401).json({ error: 'Unauthorized.' });
+      }
+
+      const dedupeKeys = Array.isArray(req.body?.dedupeKeys)
+        ? req.body.dedupeKeys.map((k: unknown) => cleanSingleLineString(k, 160)).filter(Boolean)
+        : [];
+      const status = req.body?.status === 'sent' ? 'sent' : req.body?.status === 'skipped' ? 'skipped' : 'failed';
+      const skipReason = cleanSingleLineString(req.body?.skipReason, 240) || null;
+      const recipientEmail = extractEmailAddress(req.body?.to);
+      const recipientName = cleanSingleLineString(req.body?.recipientName, 120) || 'Customer';
+      const originalSubject = cleanSingleLineString(req.body?.originalSubject, 300) || '(No Subject)';
+      const bodyPreview = cleanString(req.body?.bodyPreview, 1500);
+
+      if (dedupeKeys.length > 0) {
+        if (status === 'failed' && req.body?.releaseLock === true) {
+          await db
+            .delete(autoRepliedInquiries)
+            .where(inArray(autoRepliedInquiries.dedupeKey, dedupeKeys));
+        } else {
+          await db
+            .update(autoRepliedInquiries)
+            .set({ status, skipReason })
+            .where(inArray(autoRepliedInquiries.dedupeKey, dedupeKeys));
+        }
+      }
+
+      if (status === 'sent' && recipientEmail) {
+        const [createdEnquiry] = await db
+          .insert(enquiries)
+          .values({
+            enquiryType: 'Email Enquiry',
+            name: recipientName,
+            email: recipientEmail,
+            phone: 'Via Gmail',
+            message: `[Subject: ${originalSubject}]\n\n${bodyPreview}`.slice(0, 2000),
+            status: 'New',
+          })
+          .returning();
+        void syncEnquiryToSupabase(createdEnquiry);
+
+        await logAudit({
+          actorEmail: recipientEmail,
+          actorRole: 'automation',
+          action: 'GMAIL_INBOX_AUTOREPLY_SENT',
+          entityType: 'enquiry',
+          entityId: String(createdEnquiry.id),
+          details: `Mailbox=${verifiedMailboxEmail || 'admin'} | To=${recipientEmail} | Subject=${originalSubject.slice(0, 120)}`,
+          ipAddress: req.ip,
+        });
+      }
+
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('Gmail auto-reply complete failed:', error);
+      res.status(500).json({ error: 'Unable to record Gmail auto-reply status.' });
     }
   });
 
@@ -7421,6 +8067,38 @@ DETERMINISTIC PRE-CHECK REFERENCE:
       res.json({ probe, ...snapshot });
     } catch {
       res.status(500).json({ error: 'Unable to execute SMTP diagnostic probe.' });
+    }
+  });
+
+  // Inquiry Auto-Reply Automation Logs, Transport & SPF/DKIM/DMARC DNS Status
+  app.get('/api/admin/auto-reply/status', async (_req, res) => {
+    try {
+      const [logs, dnsAuth] = await Promise.all([
+        db
+          .select()
+          .from(autoRepliedInquiries)
+          .orderBy(desc(autoRepliedInquiries.createdAt))
+          .limit(50),
+        checkEmailDomainDnsAuth(),
+      ]);
+      const counts = logs.reduce(
+        (acc, row) => {
+          if (row.status === 'sent') acc.sent += 1;
+          else if (row.status === 'skipped') acc.skipped += 1;
+          else if (row.status === 'failed') acc.failed += 1;
+          return acc;
+        },
+        { sent: 0, skipped: 0, failed: 0 }
+      );
+      res.json({
+        logs,
+        counts,
+        smtpConfigured: isSmtpConfigured(),
+        smtpIssue: getSmtpValidationIssue(),
+        dnsAuth,
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to load auto-reply automation status.' });
     }
   });
 

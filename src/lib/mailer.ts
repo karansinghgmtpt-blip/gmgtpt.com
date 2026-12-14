@@ -1,6 +1,8 @@
 import crypto from 'crypto';
+import dns from 'dns/promises';
 import fs from 'fs';
 import nodemailer from 'nodemailer';
+import { cleanRepeatedSurname } from './autoReplyGuard.ts';
 
 export type SmtpFailureCategory =
   | 'none'
@@ -402,6 +404,133 @@ export function getSmtpDiagnosticSnapshot() {
   };
 }
 
+export interface EmailDomainDnsReport {
+  domain: string;
+  senderSource: 'RESEND_FROM' | 'SMTP_FROM' | 'RESEND_SANDBOX';
+  senderEmail: string;
+  domainExists: boolean;
+  spf: { present: boolean; record: string | null };
+  dkim: { present: boolean; selectors: Record<string, string> };
+  dmarc: { present: boolean; record: string | null };
+  mx: { present: boolean; records: string[] };
+  readyForExternalRecipients: boolean;
+  warnings: string[];
+}
+
+export async function checkEmailDomainDnsAuth(domainOverride?: string): Promise<EmailDomainDnsReport> {
+  const senderInfo = resolveResendSenderInfo();
+  const cfg = getSmtpConfig();
+  const targetDomain = (
+    domainOverride ||
+    (senderInfo.source === 'RESEND_FROM' ? senderInfo.domain : '') ||
+    extractSenderDomain(readCleanMailerEnv('SMTP_FROM') || cfg.user || '') ||
+    'gmgtransport.ae'
+  )
+    .trim()
+    .toLowerCase();
+
+  let rootTxt: string[] = [];
+  let domainExists = true;
+  try {
+    const recs = await dns.resolveTxt(targetDomain);
+    rootTxt = recs.map((parts) => parts.join(''));
+  } catch (err: any) {
+    if (err?.code === 'ENOTFOUND' || err?.code === 'ENODATA') {
+      if (err?.code === 'ENOTFOUND') domainExists = false;
+    }
+  }
+
+  const spfRecord = rootTxt.find((r) => r.toLowerCase().startsWith('v=spf1')) || null;
+
+  let dmarcRecord: string | null = null;
+  try {
+    const dmarcRecs = await dns.resolveTxt(`_dmarc.${targetDomain}`);
+    const joined = dmarcRecs.map((p) => p.join(''));
+    dmarcRecord = joined.find((r) => r.toLowerCase().startsWith('v=dmarc1')) || joined[0] || null;
+  } catch {
+    dmarcRecord = null;
+  }
+
+  const dkimSelectors = [
+    'resend._domainkey',
+    'google._domainkey',
+    'default._domainkey',
+    'selector1._domainkey',
+    'selector2._domainkey',
+    'dkim._domainkey',
+  ];
+  const dkimFound: Record<string, string> = {};
+  await Promise.all(
+    dkimSelectors.map(async (sel) => {
+      try {
+        const txt = await dns.resolveTxt(`${sel}.${targetDomain}`);
+        if (txt.length > 0) {
+          dkimFound[sel] = txt.map((p) => p.join('')).join(' ').slice(0, 140);
+          return;
+        }
+      } catch {
+        // try CNAME next
+      }
+      try {
+        const cname = await dns.resolveCname(`${sel}.${targetDomain}`);
+        if (cname.length > 0) {
+          dkimFound[sel] = `CNAME -> ${cname[0]}`;
+        }
+      } catch {
+        // selector not configured
+      }
+    })
+  );
+
+  let mxRecords: string[] = [];
+  try {
+    const mx = await dns.resolveMx(targetDomain);
+    mxRecords = mx
+      .sort((a, b) => a.priority - b.priority)
+      .map((m) => `${m.exchange} (pri ${m.priority})`);
+  } catch {
+    mxRecords = [];
+  }
+
+  const warnings: string[] = [];
+  if (senderInfo.source === 'RESEND_SANDBOX' && getResendApiKey()) {
+    warnings.push(
+      'RESEND_FROM is not configured, so Resend uses onboarding@resend.dev sandbox which only delivers to the Resend owner email (karansinghgmtpt@gmail.com). Verify a domain in resend.com/domains and set RESEND_FROM.'
+    );
+  }
+  if (!domainExists) {
+    warnings.push(`Domain "${targetDomain}" has no public DNS records (ENOTFOUND).`);
+  } else {
+    if (!spfRecord) warnings.push(`Missing SPF TXT record on ${targetDomain}.`);
+    if (Object.keys(dkimFound).length === 0) {
+      warnings.push(`Missing DKIM record (e.g. resend._domainkey.${targetDomain} or google._domainkey.${targetDomain}).`);
+    }
+    if (!dmarcRecord) warnings.push(`Missing DMARC TXT record on _dmarc.${targetDomain}.`);
+  }
+
+  const hasAuthSmtp = Boolean(cfg.host && cfg.user && cfg.pass);
+  const readyForExternalRecipients =
+    (Boolean(getResendApiKey()) &&
+      senderInfo.source === 'RESEND_FROM' &&
+      domainExists &&
+      Boolean(spfRecord) &&
+      Object.keys(dkimFound).length > 0) ||
+    hasAuthSmtp;
+
+  return {
+    domain: targetDomain,
+    senderSource: senderInfo.source,
+    senderEmail: senderInfo.email,
+    domainExists,
+    spf: { present: Boolean(spfRecord), record: spfRecord },
+    dkim: { present: Object.keys(dkimFound).length > 0, selectors: dkimFound },
+    dmarc: { present: Boolean(dmarcRecord), record: dmarcRecord },
+    mx: { present: mxRecords.length > 0, records: mxRecords },
+    readyForExternalRecipients,
+    warnings,
+  };
+}
+
 export async function verifySmtpConnection(flow = 'SMTP_PROBE'): Promise<EmailResult> {
   const started = Date.now();
   // Live admin probe bypasses previous network timeout cache so updated firewall/port rules can be re-tested
@@ -736,6 +865,7 @@ async function sendViaResendApi(params: {
   subject: string;
   text: string;
   html: string;
+  headers?: Record<string, string>;
   attachments?: MailAttachment[];
 }): Promise<{ ok: boolean; error?: string; statusCode?: number }> {
   const apiKey = getResendApiKey();
@@ -774,6 +904,9 @@ async function sendViaResendApi(params: {
         subject: params.subject,
         text: params.text,
         html: params.html,
+        ...(params.headers && Object.keys(params.headers).length > 0
+          ? { headers: params.headers }
+          : {}),
         ...(resendAttachments.length > 0 ? { attachments: resendAttachments } : {}),
       }),
       signal: controller.signal,
@@ -802,6 +935,7 @@ export async function sendMail(params: {
   html: string;
   flow?: string;
   replyTo?: string;
+  headers?: Record<string, string>;
   attachments?: MailAttachment[];
 }): Promise<EmailResult> {
   const started = Date.now();
@@ -812,6 +946,13 @@ export async function sendMail(params: {
   );
   const resendKey = getResendApiKey();
   const cleanCc = params.cc ? sanitizeHeader(params.cc) : undefined;
+  const cleanHeaders = params.headers
+    ? Object.fromEntries(
+        Object.entries(params.headers)
+          .filter(([k, v]) => k && v)
+          .map(([k, v]) => [sanitizeHeader(k), sanitizeHeader(v)])
+      )
+    : undefined;
 
   // If RESEND_API_KEY is configured, deliver exclusively over HTTPS (port 443) without falling back to blocked SMTP ports
   if (resendKey) {
@@ -826,6 +967,7 @@ export async function sendMail(params: {
       subject: sanitizeHeader(params.subject),
       text: params.text,
       html: params.html,
+      headers: cleanHeaders,
       attachments: params.attachments,
     });
     if (resendResult.ok) {
@@ -842,30 +984,38 @@ export async function sendMail(params: {
       recordSmtpDiagnostic(entry, params.to);
       return { sent: true, category: 'none', diagnostic: entry };
     }
-    const category: SmtpFailureCategory =
-      resendResult.statusCode === 401 || resendResult.statusCode === 403
-        ? 'credentials'
-        : resendResult.statusCode
-          ? 'mail_rejection'
-          : 'network_timeout';
-    const entry: EmailDiagnosticEntry = {
-      id: crypto.randomBytes(5).toString('hex'),
-      timestamp: new Date().toISOString(),
-      flow,
-      recipient: maskEmailForLog(params.to),
-      sent: false,
-      category,
-      responseCode: resendResult.statusCode,
-      durationMs: Date.now() - started,
-      summary: resendResult.error || 'HTTPS Email API rejected delivery.',
-    };
-    recordSmtpDiagnostic(entry, params.to);
-    return {
-      sent: false,
-      reason: entry.summary,
-      category,
-      diagnostic: entry,
-    };
+
+    const isSandboxRestriction =
+      resendResult.statusCode === 403 &&
+      /only send testing emails to your own email address/i.test(resendResult.error || '');
+    const hasFallbackSmtp = Boolean(cfg.host && cfg.user && cfg.pass);
+
+    if (!(isSandboxRestriction && hasFallbackSmtp)) {
+      const category: SmtpFailureCategory =
+        resendResult.statusCode === 401 || resendResult.statusCode === 403
+          ? 'credentials'
+          : resendResult.statusCode
+            ? 'mail_rejection'
+            : 'network_timeout';
+      const entry: EmailDiagnosticEntry = {
+        id: crypto.randomBytes(5).toString('hex'),
+        timestamp: new Date().toISOString(),
+        flow,
+        recipient: maskEmailForLog(params.to),
+        sent: false,
+        category,
+        responseCode: resendResult.statusCode,
+        durationMs: Date.now() - started,
+        summary: resendResult.error || 'HTTPS Email API rejected delivery.',
+      };
+      recordSmtpDiagnostic(entry, params.to);
+      return {
+        sent: false,
+        reason: entry.summary,
+        category,
+        diagnostic: entry,
+      };
+    }
   }
 
   const issue = getSmtpDetailedIssue();
@@ -910,6 +1060,7 @@ export async function sendMail(params: {
     subject: sanitizeHeader(params.subject),
     text: params.text,
     html: params.html,
+    ...(cleanHeaders && Object.keys(cleanHeaders).length > 0 ? { headers: cleanHeaders } : {}),
     ...(params.attachments?.length ? { attachments: params.attachments } : {}),
   };
 
@@ -1141,14 +1292,20 @@ export async function sendEnquiryNotification(
   });
 }
 
-export async function sendEnquiryAutoReply(
+export function buildEnquiryAutoReplyContent(
   params: EnquiryEmailDetails & {
     companyPhone: string;
     companyEmail: string;
     companyAddress: string;
   }
-): Promise<EmailResult> {
-  const safeName = escapeHtml(params.name);
+): {
+  subject: string;
+  text: string;
+  html: string;
+  headers: Record<string, string>;
+} {
+  const cleanName = cleanRepeatedSurname(params.name) || params.name;
+  const safeName = escapeHtml(cleanName);
   const safeCompany = params.companyName ? escapeHtml(params.companyName) : null;
   const safeEmail = escapeHtml(params.email);
   const safePhone = escapeHtml(params.phone);
@@ -1167,10 +1324,12 @@ export async function sendEnquiryAutoReply(
   const safeCoAddress = escapeHtml(params.companyAddress);
 
   const summaryItems: Array<[string, string]> = [
-    ['Name', params.name],
+    ['Name', cleanName],
     ...(params.companyName ? [['Company Name', params.companyName] as [string, string]] : []),
     ['Email', params.email],
-    ['Phone / WhatsApp', params.phone],
+    ...(params.phone && params.phone !== 'Not provided'
+      ? [['Phone / WhatsApp', params.phone] as [string, string]]
+      : []),
     ...(params.pickupLocation ? [['Pickup Location', params.pickupLocation] as [string, string]] : []),
     ...(params.deliveryLocation ? [['Destination Port', params.deliveryLocation] as [string, string]] : []),
     ...(params.containerSize ? [['Container Size', params.containerSize] as [string, string]] : []),
@@ -1182,7 +1341,7 @@ export async function sendEnquiryAutoReply(
   const textSummary = summaryItems.map(([k, v]) => `- ${k}: ${v}`).join('\n');
 
   const textBody = [
-    `Dear ${params.name},`,
+    `Dear ${cleanName},`,
     '',
     'Thank you for contacting GMG Transport (Dubai, UAE). We confirm that we have received your enquiry.',
     '',
@@ -1209,7 +1368,9 @@ export async function sendEnquiryAutoReply(
     ['Name', safeName],
     ...(safeCompany ? [['Company Name', safeCompany] as [string, string]] : []),
     ['Email', safeEmail],
-    ['Phone / WhatsApp', safePhone],
+    ...(params.phone && params.phone !== 'Not provided'
+      ? [['Phone / WhatsApp', safePhone] as [string, string]]
+      : []),
     ...(safePickup ? [['Pickup Location', safePickup] as [string, string]] : []),
     ...(safeDest ? [['Destination Port', safeDest] as [string, string]] : []),
     ...(safeSize ? [['Container Size', safeSize] as [string, string]] : []),
@@ -1254,13 +1415,46 @@ export async function sendEnquiryAutoReply(
     </div>
   </div>`;
 
-  return sendMail({
-    to: params.email,
-    replyTo: params.companyEmail,
+  return {
     subject: 'We have received your enquiry – GMG Transport',
     text: textBody,
     html: htmlBody,
-    flow: 'ENQUIRY_CUSTOMER_AUTOREPLY',
+    headers: {
+      'Auto-Submitted': 'auto-replied',
+      'X-Auto-Response-Suppress': 'All',
+      Precedence: 'auto_reply',
+    },
+  };
+}
+
+export async function sendEnquiryAutoReply(
+  params: EnquiryEmailDetails & {
+    companyPhone: string;
+    companyEmail: string;
+    companyAddress: string;
+    inReplyTo?: string | null;
+    flow?: string;
+  }
+): Promise<EmailResult> {
+  const content = buildEnquiryAutoReplyContent(params);
+  const headers: Record<string, string> = {
+    ...content.headers,
+    ...(params.inReplyTo
+      ? {
+          'In-Reply-To': sanitizeHeader(params.inReplyTo),
+          References: sanitizeHeader(params.inReplyTo),
+        }
+      : {}),
+  };
+
+  return sendMail({
+    to: params.email,
+    replyTo: params.companyEmail,
+    subject: content.subject,
+    text: content.text,
+    html: content.html,
+    headers,
+    flow: params.flow || 'ENQUIRY_CUSTOMER_AUTOREPLY',
   });
 }
 

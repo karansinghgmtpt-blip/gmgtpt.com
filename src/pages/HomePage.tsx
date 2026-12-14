@@ -15,6 +15,7 @@ import { TrackMyBooking } from '../components/TrackMyBooking';
 import { HeroStory } from '../components/HeroStory';
 import { TurnstileWidget } from '../components/TurnstileWidget';
 import { fetchJsonWithRetry } from '../lib/http';
+import { cleanRepeatedSurname } from '../lib/autoReplyGuard';
 import { EFFECTS_CONFIG } from '../config/effectsConfig';
 import {
   emitHoverPreview,
@@ -505,16 +506,22 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
     setQSuccess('');
     setQSubmitting(true);
     try {
+      const cleanedName = cleanRepeatedSurname(qName) || qName.trim();
+      const submissionId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `sub-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
       const { res, data } = await fetchJsonWithRetry<{ error?: string }>('/api/enquiries', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           enquiryType: 'Contact Enquiry',
-          name: qName,
-          email: qEmail,
-          phone: qPhone,
-          companyName: qCompany,
-          message: qMessage,
+          name: cleanedName,
+          email: qEmail.trim(),
+          phone: qPhone.trim(),
+          companyName: qCompany.trim(),
+          message: qMessage.trim(),
+          submissionId,
           cfTurnstileToken: qTurnstileToken,
         }),
       });

@@ -44,10 +44,19 @@ export interface GmailMessageItem {
   snippet: string;
   internalDate?: string;
   from: string;
+  replyTo?: string;
   to: string;
   subject: string;
   date: string;
   messageIdHeader?: string;
+  autoSubmitted?: string;
+  precedence?: string;
+  xAutoreply?: string;
+  xAutorespond?: string;
+  xAutoResponseSuppress?: string;
+  listId?: string;
+  listUnsubscribe?: string;
+  returnPath?: string;
   bodyText: string;
   attachments: GmailAttachmentMeta[];
   isUnread: boolean;
@@ -197,10 +206,19 @@ function mapRawMessage(raw: any): GmailMessageItem {
     snippet: String(raw.snippet || ''),
     internalDate: raw.internalDate,
     from: getHeader('From') || 'Unknown sender',
+    replyTo: getHeader('Reply-To') || undefined,
     to: getHeader('To') || '',
     subject: getHeader('Subject') || '(No Subject)',
     date: getHeader('Date') || '',
     messageIdHeader: getHeader('Message-ID') || undefined,
+    autoSubmitted: getHeader('Auto-Submitted') || undefined,
+    precedence: getHeader('Precedence') || undefined,
+    xAutoreply: getHeader('X-Autoreply') || undefined,
+    xAutorespond: getHeader('X-Autorespond') || undefined,
+    xAutoResponseSuppress: getHeader('X-Auto-Response-Suppress') || undefined,
+    listId: getHeader('List-Id') || undefined,
+    listUnsubscribe: getHeader('List-Unsubscribe') || undefined,
+    returnPath: getHeader('Return-Path') || undefined,
     bodyText: bodyText || String(raw.snippet || ''),
     attachments,
     isUnread: labelIds.includes('UNREAD'),
@@ -245,11 +263,42 @@ export async function listGmailMessages(
   return details.map(mapRawMessage);
 }
 
+export interface GmailThreadMessageMeta {
+  id: string;
+  labelIds: string[];
+  from: string;
+  subject: string;
+  autoSubmitted: string;
+}
+
+export async function getGmailThreadMessageHeaders(
+  accessToken: string,
+  threadId: string
+): Promise<GmailThreadMessageMeta[]> {
+  const res = await gmailFetch<{ messages?: any[] }>(
+    accessToken,
+    `/threads/${encodeURIComponent(threadId)}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Auto-Submitted`
+  );
+  return (res.messages || []).map((m) => {
+    const hdrs: Array<{ name?: string; value?: string }> = m?.payload?.headers || [];
+    const getH = (name: string) =>
+      hdrs.find((h) => h.name?.toLowerCase() === name.toLowerCase())?.value || '';
+    return {
+      id: String(m.id || ''),
+      labelIds: Array.isArray(m.labelIds) ? m.labelIds : [],
+      from: getH('From'),
+      subject: getH('Subject'),
+      autoSubmitted: getH('Auto-Submitted'),
+    };
+  });
+}
+
 function buildMimeRaw(params: {
   to: string;
   subject: string;
   body: string;
   inReplyTo?: string;
+  autoReplyHeaders?: boolean;
 }): string {
   const safeTo = stripHeaderCrLf(params.to);
   const safeSubject = stripHeaderCrLf(params.subject);
@@ -265,6 +314,12 @@ function buildMimeRaw(params: {
     'Content-Transfer-Encoding: 8bit',
   ];
 
+  if (params.autoReplyHeaders) {
+    lines.push('Auto-Submitted: auto-replied');
+    lines.push('X-Auto-Response-Suppress: All');
+    lines.push('Precedence: auto_reply');
+  }
+
   if (params.inReplyTo) {
     const safeReply = stripHeaderCrLf(params.inReplyTo);
     lines.push(`In-Reply-To: ${safeReply}`);
@@ -277,7 +332,14 @@ function buildMimeRaw(params: {
 
 export async function sendGmailMessage(
   accessToken: string,
-  params: { to: string; subject: string; body: string; threadId?: string; inReplyTo?: string }
+  params: {
+    to: string;
+    subject: string;
+    body: string;
+    threadId?: string;
+    inReplyTo?: string;
+    autoReplyHeaders?: boolean;
+  }
 ): Promise<{ id: string; threadId: string }> {
   const raw = buildMimeRaw(params);
   const payload: Record<string, string> = { raw };

@@ -603,3 +603,17 @@ export const savedLocations = pgTable('saved_locations', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
+
+export const autoRepliedInquiries = pgTable('auto_replied_inquiries', {
+  id: serial('id').primaryKey(),
+  dedupeKey: text('dedupe_key').notNull().unique(),
+  channel: text('channel').notNull(), // 'website_form' | 'gmail_inbox' | 'inbound_webhook'
+  senderEmail: text('sender_email').notNull(),
+  senderName: text('sender_name'),
+  externalMessageId: text('external_message_id'),
+  threadId: text('thread_id'),
+  subject: text('subject'),
+  status: text('status').notNull().default('sent'), // 'reserved' | 'sent' | 'skipped' | 'failed'
+  skipReason: text('skip_reason'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});

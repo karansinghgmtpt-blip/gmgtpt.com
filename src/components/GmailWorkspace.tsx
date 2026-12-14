@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
+  Bot,
   Calculator,
   CheckCircle2,
   FileEdit,
@@ -12,6 +13,8 @@ import {
   Mail,
   MailOpen,
   Paperclip,
+  Pause,
+  Play,
   RefreshCw,
   Reply,
   Search,
@@ -28,6 +31,7 @@ import {
   analyzeRateInquiryEmail,
   formatToolChargesNote,
 } from '../config/rateCard2026';
+import { extractEmailAddress } from '../lib/autoReplyGuard';
 import { fetchJsonWithRetry } from '../lib/http';
 import {
   clearGmailAccessToken,
@@ -35,6 +39,7 @@ import {
   deleteGmailMessagePermanently,
   getGmailAccessToken,
   getGmailProfile,
+  getGmailThreadMessageHeaders,
   GmailAuthExpiredError,
   gmailGoogleSignIn,
   gmailLogout,
@@ -166,6 +171,24 @@ export function GmailWorkspace({ embedded = false }: { embedded?: boolean }) {
   const [aiDrafting, setAiDrafting] = useState(false);
   const [aiDraftError, setAiDraftError] = useState<string | null>(null);
 
+  // Inquiry Auto-Reply Automation state (in-memory only, gated by explicit user confirmation)
+  const [autoReplyEnabled, setAutoReplyEnabled] = useState(false);
+  const [autoReplySweeping, setAutoReplySweeping] = useState(false);
+  const [autoReplyDrawerOpen, setAutoReplyDrawerOpen] = useState(false);
+  const [autoReplyStats, setAutoReplyStats] = useState({ sent: 0, skipped: 0, failed: 0 });
+  const [lastSweepAt, setLastSweepAt] = useState<string | null>(null);
+  const [autoReplyLogs, setAutoReplyLogs] = useState<
+    Array<{
+      id: string;
+      timestamp: string;
+      senderEmail: string;
+      subject: string;
+      status: 'sent' | 'skipped' | 'failed';
+      detail: string;
+    }>
+  >([]);
+  const sweepInFlightRef = useRef(false);
+
   const flashNotice = (msg: string) => {
     setNotice(msg);
     window.setTimeout(() => {
@@ -249,6 +272,7 @@ export function GmailWorkspace({ embedded = false }: { embedded?: boolean }) {
 
   const handleDisconnect = async () => {
     setError(null);
+    setAutoReplyEnabled(false);
     try {
       await gmailLogout();
     } catch {
@@ -524,6 +548,309 @@ export function GmailWorkspace({ embedded = false }: { embedded?: boolean }) {
     });
   };
 
+  const runGmailAutoReplySweep = useCallback(
+    async (activeToken: string, activeMailboxEmail?: string) => {
+      if (sweepInFlightRef.current) return;
+      sweepInFlightRef.current = true;
+      setAutoReplySweeping(true);
+
+      const appendLogs = (
+        entries: Array<{
+          id: string;
+          timestamp: string;
+          senderEmail: string;
+          subject: string;
+          status: 'sent' | 'skipped' | 'failed';
+          detail: string;
+        }>
+      ) => {
+        if (entries.length === 0) return;
+        setAutoReplyLogs((prev) => {
+          const seen = new Set(prev.map((item) => item.id));
+          const merged = [...entries.filter((e) => !seen.has(e.id)), ...prev];
+          return merged.slice(0, 40);
+        });
+      };
+
+      try {
+        const ownMailbox = extractEmailAddress(activeMailboxEmail || profile?.emailAddress || '');
+        const inboxMessages = await listGmailMessages(activeToken, {
+          labelId: 'INBOX',
+          maxResults: 15,
+        });
+
+        if (inboxMessages.length === 0) {
+          setLastSweepAt(new Date().toLocaleTimeString());
+          return;
+        }
+
+        const { res: prepRes, data: prepData } = await fetchJsonWithRetry(
+          '/api/gmail/auto-reply/prepare',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-gmail-access-token': activeToken,
+            },
+            body: JSON.stringify({
+              mailboxEmail: ownMailbox,
+              messages: inboxMessages.map((m) => ({
+                id: m.id,
+                threadId: m.threadId,
+                from: m.from,
+                replyTo: m.replyTo,
+                subject: m.subject,
+                snippet: m.snippet,
+                bodyText: m.bodyText,
+                messageIdHeader: m.messageIdHeader,
+                autoSubmitted: m.autoSubmitted,
+                precedence: m.precedence,
+                xAutoreply: m.xAutoreply,
+                xAutorespond: m.xAutorespond,
+                xAutoResponseSuppress: m.xAutoResponseSuppress,
+                listId: m.listId,
+                listUnsubscribe: m.listUnsubscribe,
+                returnPath: m.returnPath,
+              })),
+            }),
+          }
+        );
+
+        if (!prepRes.ok) {
+          throw new Error(prepData?.error || 'Unable to evaluate inbox messages for auto-reply.');
+        }
+
+        const skippedList = Array.isArray(prepData?.skipped) ? prepData.skipped : [];
+        const approvedList = Array.isArray(prepData?.approved) ? prepData.approved : [];
+        const nowIso = new Date().toLocaleTimeString();
+
+        const batchLogs: Array<{
+          id: string;
+          timestamp: string;
+          senderEmail: string;
+          subject: string;
+          status: 'sent' | 'skipped' | 'failed';
+          detail: string;
+        }> = [];
+
+        let sentCount = 0;
+        let skippedCount = skippedList.length;
+        let failedCount = 0;
+
+        for (const sk of skippedList) {
+          batchLogs.push({
+            id: `skip-${sk.messageId}`,
+            timestamp: nowIso,
+            senderEmail: sk.senderEmail || 'unknown',
+            subject: sk.reason || 'skipped',
+            status: 'skipped',
+            detail: sk.detail || 'Skipped automated or already-replied message.',
+          });
+        }
+
+        for (const item of approvedList) {
+          let threadAlreadyReplied = false;
+          if (item.threadId) {
+            try {
+              const threadMsgs = await getGmailThreadMessageHeaders(activeToken, item.threadId);
+              threadAlreadyReplied = threadMsgs.some((tm) => {
+                const fromEmail = extractEmailAddress(tm.from);
+                const isOwnSent =
+                  (ownMailbox && fromEmail === ownMailbox) || tm.labelIds.includes('SENT');
+                const isAutoHeader =
+                  Boolean(tm.autoSubmitted) && tm.autoSubmitted.toLowerCase() !== 'no';
+                const isThankYouSubject = tm.subject
+                  .toLowerCase()
+                  .includes('we have received your enquiry');
+                return (
+                  tm.id !== item.messageId &&
+                  (isOwnSent || isAutoHeader || isThankYouSubject)
+                );
+              });
+            } catch {
+              // Proceed using server-side dedupe lock if metadata fetch fails transiently
+            }
+          }
+
+          if (threadAlreadyReplied) {
+            skippedCount += 1;
+            await fetchJsonWithRetry('/api/gmail/auto-reply/complete', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-gmail-access-token': activeToken,
+              },
+              body: JSON.stringify({
+                dedupeKeys: item.dedupeKeys,
+                status: 'skipped',
+                skipReason: 'already_replied_in_thread',
+              }),
+            }).catch(() => null);
+
+            batchLogs.push({
+              id: `skip-thread-${item.messageId}`,
+              timestamp: nowIso,
+              senderEmail: item.to,
+              subject: item.originalSubject,
+              status: 'skipped',
+              detail: 'Skipped: existing reply or auto-response detected in Gmail thread.',
+            });
+            continue;
+          }
+
+          try {
+            await sendGmailMessage(activeToken, {
+              to: item.to,
+              subject: item.subject,
+              body: item.text,
+              threadId: item.threadId,
+              inReplyTo: item.messageIdHeader,
+              autoReplyHeaders: true,
+            });
+
+            await fetchJsonWithRetry('/api/gmail/auto-reply/complete', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-gmail-access-token': activeToken,
+              },
+              body: JSON.stringify({
+                dedupeKeys: item.dedupeKeys,
+                status: 'sent',
+                to: item.to,
+                recipientName: item.recipientName,
+                originalSubject: item.originalSubject,
+                bodyPreview: item.bodyPreview,
+              }),
+            });
+
+            sentCount += 1;
+            batchLogs.push({
+              id: `sent-${item.messageId}`,
+              timestamp: nowIso,
+              senderEmail: item.to,
+              subject: item.originalSubject,
+              status: 'sent',
+              detail: `Sent exact enquiry confirmation to ${item.to}`,
+            });
+          } catch (sendErr: any) {
+            failedCount += 1;
+            await fetchJsonWithRetry('/api/gmail/auto-reply/complete', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-gmail-access-token': activeToken,
+              },
+              body: JSON.stringify({
+                dedupeKeys: item.dedupeKeys,
+                status: 'failed',
+                releaseLock: true,
+                skipReason: sendErr?.message || 'Gmail send error',
+              }),
+            }).catch(() => null);
+
+            batchLogs.push({
+              id: `fail-${item.messageId}-${Date.now()}`,
+              timestamp: nowIso,
+              senderEmail: item.to,
+              subject: item.originalSubject,
+              status: 'failed',
+              detail: sendErr?.message || 'Failed to send Gmail auto-reply.',
+            });
+
+            if (sendErr instanceof GmailAuthExpiredError) {
+              setAutoReplyEnabled(false);
+              clearGmailAccessToken();
+              setToken(null);
+              setNeedsAuth(true);
+              throw sendErr;
+            }
+          }
+        }
+
+        appendLogs(batchLogs);
+        setAutoReplyStats((prev) => ({
+          sent: prev.sent + sentCount,
+          skipped: prev.skipped + skippedCount,
+          failed: prev.failed + failedCount,
+        }));
+        setLastSweepAt(nowIso);
+
+        if (sentCount > 0) {
+          flashNotice(
+            `Auto-reply sent ${sentCount} enquiry confirmation${sentCount > 1 ? 's' : ''} to external sender${sentCount > 1 ? 's' : ''}.`
+          );
+          await loadMailbox(activeToken, activeFolder, appliedQuery);
+        }
+      } catch (err: any) {
+        if (err instanceof GmailAuthExpiredError) {
+          setAutoReplyEnabled(false);
+          clearGmailAccessToken();
+          setToken(null);
+          setNeedsAuth(true);
+        }
+        setError(err?.message || 'Auto-reply inbox sweep encountered an error.');
+      } finally {
+        setAutoReplySweeping(false);
+        sweepInFlightRef.current = false;
+      }
+    },
+    [activeFolder, appliedQuery, loadMailbox, profile?.emailAddress]
+  );
+
+  useEffect(() => {
+    if (!autoReplyEnabled || !token || needsAuth) return;
+    const interval = window.setInterval(() => {
+      void runGmailAutoReplySweep(token, profile?.emailAddress);
+    }, 30000);
+    return () => window.clearInterval(interval);
+  }, [autoReplyEnabled, token, needsAuth, profile?.emailAddress, runGmailAutoReplySweep]);
+
+  const requestToggleAutoReply = () => {
+    if (!token) {
+      setNeedsAuth(true);
+      return;
+    }
+    if (autoReplyEnabled) {
+      setAutoReplyEnabled(false);
+      flashNotice('Gmail inquiry auto-reply automation paused.');
+      return;
+    }
+    setPendingMutation({
+      title: 'Enable Inbox Auto-Reply Automation?',
+      description: `When enabled, incoming emails to ${profile?.emailAddress || 'this connected business Gmail'} from ANY external sender will automatically receive one exact "We have received your enquiry – GMG Transport" reply. Automated/no-reply addresses, mailing lists, own emails, and already-replied threads are skipped automatically.`,
+      confirmLabel: 'Enable Auto-Reply & Scan Inbox',
+      tone: 'primary',
+      execute: async () => {
+        setAutoReplyEnabled(true);
+        setAutoReplyDrawerOpen(true);
+        await runGmailAutoReplySweep(token, profile?.emailAddress);
+      },
+    });
+  };
+
+  const requestManualAutoReplySweep = () => {
+    if (!token) {
+      setNeedsAuth(true);
+      return;
+    }
+    if (autoReplyEnabled) {
+      setAutoReplyDrawerOpen(true);
+      void runGmailAutoReplySweep(token, profile?.emailAddress);
+      return;
+    }
+    setPendingMutation({
+      title: 'Run One-Time Inbox Auto-Reply Sweep?',
+      description: `Scan recent Inbox messages in ${profile?.emailAddress || 'your connected Gmail'} and automatically reply once per new external inquiry with your exact "We have received your enquiry – GMG Transport" message (skipping no-reply senders, bots, and already-replied threads)?`,
+      confirmLabel: 'Confirm & Run Sweep',
+      tone: 'primary',
+      execute: async () => {
+        setAutoReplyDrawerOpen(true);
+        await runGmailAutoReplySweep(token, profile?.emailAddress);
+      },
+    });
+  };
+
   if (needsAuth || !token) {
     return (
       <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8 shadow-sm max-w-2xl mx-auto space-y-6">
@@ -610,6 +937,27 @@ export function GmailWorkspace({ embedded = false }: { embedded?: boolean }) {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() => setAutoReplyDrawerOpen((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 border text-xs font-semibold rounded-md cursor-pointer transition-colors ${
+              autoReplyEnabled
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                : autoReplyDrawerOpen
+                ? 'border-[#10243A] bg-[#10243A] text-white'
+                : 'border-slate-300 text-[#10243A] hover:border-[#D6A83E]'
+            }`}
+          >
+            <Bot className="w-3.5 h-3.5 text-[#D6A83E]" />
+            <span>
+              Auto-Reply:{' '}
+              {autoReplyEnabled
+                ? autoReplySweeping
+                  ? 'Scanning...'
+                  : 'Active (30s)'
+                : 'Paused'}
+            </span>
+          </button>
+          <button
+            type="button"
             onClick={() => setRateDrawerOpen((prev) => !prev)}
             className={`inline-flex items-center gap-1.5 px-3 py-2 border text-xs font-semibold rounded-md cursor-pointer transition-colors ${
               rateDrawerOpen
@@ -647,6 +995,121 @@ export function GmailWorkspace({ embedded = false }: { embedded?: boolean }) {
           </button>
         </div>
       </div>
+
+      {autoReplyDrawerOpen && (
+        <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 shadow-sm space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#B68924]">
+                Universal Enquiry Confirmation Automation
+              </p>
+              <h3 className="font-display font-bold text-base text-[#10243A]">
+                Inbox Auto-Reply to Any External Sender
+              </h3>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Automatically sends your exact &ldquo;Thank you for contacting GMG Transport (Dubai, UAE)&rdquo; confirmation back to the sender&apos;s own email once per inquiry, while skipping no-reply addresses, mailing lists, and loop threads.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={requestToggleAutoReply}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+                  autoReplyEnabled
+                    ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                    : 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                }`}
+              >
+                {autoReplyEnabled ? (
+                  <>
+                    <Pause className="w-3.5 h-3.5" />
+                    Pause Automation
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-3.5 h-3.5" />
+                    Enable Auto-Reply (30s)
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                disabled={autoReplySweeping}
+                onClick={requestManualAutoReplySweep}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#10243A] text-[#10243A] rounded-md text-xs font-semibold hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${autoReplySweeping ? 'animate-spin' : ''}`} />
+                {autoReplySweeping ? 'Sweeping...' : 'Run Sweep Now'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setAutoReplyDrawerOpen(false)}
+                aria-label="Close auto-reply panel"
+                className="p-1.5 rounded-md text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+            <div className="bg-[#F2F5F8] border border-slate-200 rounded-lg p-3">
+              <p className="text-[11px] text-slate-500 uppercase font-semibold">Auto-Replies Sent</p>
+              <p className="font-mono font-bold text-lg text-emerald-700 tabular-nums">
+                {autoReplyStats.sent}
+              </p>
+            </div>
+            <div className="bg-[#F2F5F8] border border-slate-200 rounded-lg p-3">
+              <p className="text-[11px] text-slate-500 uppercase font-semibold">Skipped / Guarded</p>
+              <p className="font-mono font-bold text-lg text-[#10243A] tabular-nums">
+                {autoReplyStats.skipped}
+              </p>
+            </div>
+            <div className="bg-[#F2F5F8] border border-slate-200 rounded-lg p-3">
+              <p className="text-[11px] text-slate-500 uppercase font-semibold">Failures</p>
+              <p className="font-mono font-bold text-lg text-rose-700 tabular-nums">
+                {autoReplyStats.failed}
+              </p>
+            </div>
+            <div className="bg-[#F2F5F8] border border-slate-200 rounded-lg p-3">
+              <p className="text-[11px] text-slate-500 uppercase font-semibold">Last Inbox Scan</p>
+              <p className="font-mono font-semibold text-xs text-slate-700 mt-1">
+                {lastSweepAt || 'Not run yet'}
+              </p>
+            </div>
+          </div>
+
+          {autoReplyLogs.length > 0 && (
+            <div className="max-h-48 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-200 text-xs">
+              {autoReplyLogs.map((entry) => (
+                <div
+                  key={entry.id}
+                  className="px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <span
+                      className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold uppercase mr-2 ${
+                        entry.status === 'sent'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : entry.status === 'failed'
+                          ? 'bg-rose-100 text-rose-800'
+                          : 'bg-slate-100 text-slate-700'
+                      }`}
+                    >
+                      {entry.status}
+                    </span>
+                    <span className="font-mono font-medium text-[#10243A]">{entry.senderEmail}</span>
+                    <span className="text-slate-500"> · {entry.detail}</span>
+                  </div>
+                  <span className="font-mono text-[11px] text-slate-400 shrink-0">
+                    {entry.timestamp}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {rateDrawerOpen && (
         <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 shadow-sm space-y-4">

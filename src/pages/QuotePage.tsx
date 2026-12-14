@@ -19,6 +19,7 @@ import {
   RATE_CARD_TERMS_2026,
   type RateRegion,
 } from '../config/rateCard2026';
+import { cleanRepeatedSurname } from '../lib/autoReplyGuard';
 
 type TouchedMap = Partial<Record<keyof QuoteFieldErrors, boolean>>;
 
@@ -199,6 +200,11 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
 
     setSubmitting(true);
     try {
+      const cleanedName = cleanRepeatedSurname(name) || name.trim();
+      const submissionId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `sub-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
       const normalizedDims = validation.dimensionsMeta.normalized;
       const formattedContainerSpec = `${containerSize} (${normalizedDims})`;
       const distanceLine = route.estimatedDistanceKm
@@ -210,7 +216,7 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           enquiryType: 'Quote Request',
-          name: name.trim(),
+          name: cleanedName,
           companyName: companyName.trim(),
           email: email.trim(),
           phone: phone.trim(),
@@ -228,6 +234,7 @@ export function QuotePage({ initialService = '' }: { initialService?: string }) 
           preferredDate: validation.dateMeta.normalized,
           containerDimensions: normalizedDims,
           message: `${message.trim()}\n[Container Dimensions: ${normalizedDims}]${distanceLine}`,
+          submissionId,
           cfTurnstileToken,
         }),
       });
