@@ -703,6 +703,7 @@ export function GmailWorkspace({ embedded = false }: { embedded?: boolean }) {
               to: item.to,
               subject: item.subject,
               body: item.text,
+              html: item.html,
               threadId: item.threadId,
               inReplyTo: item.messageIdHeader,
               autoReplyHeaders: true,
@@ -1007,7 +1008,7 @@ export function GmailWorkspace({ embedded = false }: { embedded?: boolean }) {
                 Inbox Auto-Reply to Any External Sender
               </h3>
               <p className="text-xs text-slate-600 mt-0.5">
-                Automatically sends your exact &ldquo;Thank you for contacting GMG Transport (Dubai, UAE)&rdquo; confirmation back to the sender&apos;s own email once per inquiry, while skipping no-reply addresses, mailing lists, and loop threads.
+                Automatically replies from your connected business Gmail to any external sender with your exact &ldquo;Dear [Sender Name], Thank you for contacting GMG Transport...&rdquo; confirmation (including Name, Email, Subject, and first 300 characters of Message), keeps the original enquiry in Inbox, and skips no-reply senders, mailing lists, bounces, and already-replied threads.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">

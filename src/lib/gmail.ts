@@ -297,6 +297,7 @@ function buildMimeRaw(params: {
   to: string;
   subject: string;
   body: string;
+  html?: string;
   inReplyTo?: string;
   autoReplyHeaders?: boolean;
 }): string {
@@ -310,8 +311,6 @@ function buildMimeRaw(params: {
     `To: ${safeTo}`,
     `Subject: ${encodedSubject}`,
     'MIME-Version: 1.0',
-    'Content-Type: text/plain; charset="UTF-8"',
-    'Content-Transfer-Encoding: 8bit',
   ];
 
   if (params.autoReplyHeaders) {
@@ -326,7 +325,30 @@ function buildMimeRaw(params: {
     lines.push(`References: ${safeReply}`);
   }
 
-  lines.push('', params.body);
+  if (params.html) {
+    const boundary = `gmg_alt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    lines.push(`Content-Type: multipart/alternative; boundary="${boundary}"`);
+    lines.push('');
+    lines.push(`--${boundary}`);
+    lines.push('Content-Type: text/plain; charset="UTF-8"');
+    lines.push('Content-Transfer-Encoding: 8bit');
+    lines.push('');
+    lines.push(params.body);
+    lines.push('');
+    lines.push(`--${boundary}`);
+    lines.push('Content-Type: text/html; charset="UTF-8"');
+    lines.push('Content-Transfer-Encoding: 8bit');
+    lines.push('');
+    lines.push(params.html);
+    lines.push('');
+    lines.push(`--${boundary}--`);
+  } else {
+    lines.push('Content-Type: text/plain; charset="UTF-8"');
+    lines.push('Content-Transfer-Encoding: 8bit');
+    lines.push('');
+    lines.push(params.body);
+  }
+
   return encodeBase64UrlUtf8(lines.join('\r\n'));
 }
 
@@ -336,6 +358,7 @@ export async function sendGmailMessage(
     to: string;
     subject: string;
     body: string;
+    html?: string;
     threadId?: string;
     inReplyTo?: string;
     autoReplyHeaders?: boolean;

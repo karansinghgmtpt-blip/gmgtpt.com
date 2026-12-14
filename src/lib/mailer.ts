@@ -1489,6 +1489,155 @@ export async function sendEnquiryAutoReply(
   });
 }
 
+export function buildInboxEmailAutoReplyContent(params: {
+  senderName: string;
+  senderEmail: string;
+  originalSubject: string;
+  originalMessage: string;
+  companyPhone?: string;
+  companyEmail?: string;
+  companyAddress?: string;
+}): {
+  subject: string;
+  text: string;
+  html: string;
+  headers: Record<string, string>;
+} {
+  const cleanName = cleanRepeatedSurname(params.senderName) || 'Customer';
+  const cleanEmail = sanitizeHeader(params.senderEmail);
+  const cleanSubject = sanitizeHeader(params.originalSubject || '(No Subject)') || '(No Subject)';
+  const normalizedMsg = String(params.originalMessage || '')
+    .replace(/\r\n/g, '\n')
+    .trim();
+  const messagePreview = (normalizedMsg || cleanSubject).slice(0, 300);
+
+  const companyPhone = sanitizeHeader(params.companyPhone || '+971 50 2728715');
+  const companyEmail = sanitizeHeader(params.companyEmail || 'gmgtpt@gmail.com');
+  const companyAddress = sanitizeHeader(
+    params.companyAddress || 'Dubai, United Arab Emirates'
+  );
+
+  const textBody = [
+    `Dear ${cleanName},`,
+    '',
+    'Thank you for contacting GMG Transport (operating a fleet of 10 trucks and 15 trailers based in Dubai, UAE). We confirm that your enquiry has been received by our dispatch team.',
+    '',
+    'Summary of Your Enquiry',
+    '',
+    `Name: ${cleanName}`,
+    `Email: ${cleanEmail}`,
+    `Subject: ${cleanSubject}`,
+    `Message: ${messagePreview}`,
+    '',
+    'Response Time: Our team will review your request and reply within 24 hours (working days).',
+    '',
+    'Oman Ports Service Note: For Oman ports (such as Muscat Port, Salalah Port, Sohar Port, and Duqm Port), our service covers delivery of the container to the port yard (grounding) and return to the UAE only, not in-port or terminal handling.',
+    '',
+    'Contact Details',
+    `Phone: ${companyPhone}`,
+    `Email: ${companyEmail}`,
+    `Address: ${companyAddress}`,
+    '',
+    'Best regards,',
+    'GMG Transport · Dubai, UAE',
+  ].join('\n');
+
+  const safeName = escapeHtml(cleanName);
+  const safeEmail = escapeHtml(cleanEmail);
+  const safeSubject = escapeHtml(cleanSubject);
+  const safeMsg = escapeHtml(messagePreview).replace(/\n/g, '<br/>');
+  const safeCoPhone = escapeHtml(companyPhone);
+  const safeCoEmail = escapeHtml(companyEmail);
+  const safeCoAddress = escapeHtml(companyAddress);
+
+  const htmlSummaryRows: Array<[string, string]> = [
+    ['Name', safeName],
+    ['Email', safeEmail],
+    ['Subject', safeSubject],
+    ['Message', safeMsg],
+  ];
+
+  const htmlSummaryTable = htmlSummaryRows
+    .map(
+      ([label, val]) =>
+        `<tr><td style="padding:7px 10px;border-bottom:1px solid #e2e8f0;color:#475569;font-weight:600;width:160px;vertical-align:top;">${label}</td><td style="padding:7px 10px;border-bottom:1px solid #e2e8f0;color:#10243A;vertical-align:top;">${val}</td></tr>`
+    )
+    .join('');
+
+  const htmlBody = `<div style="font-family:Arial,Helvetica,sans-serif;color:#10243A;max-width:620px;margin:0 auto;line-height:1.6;">
+    <div style="background:#10243A;color:#ffffff;padding:20px 24px;border-radius:8px 8px 0 0;">
+      <p style="margin:0;font-size:11px;letter-spacing:1.2px;text-transform:uppercase;color:#F3D48B;font-weight:700;">GMG Transport · Dubai, UAE</p>
+      <h2 style="margin:6px 0 0;font-size:20px;font-weight:700;color:#ffffff;">We Have Received Your Enquiry</h2>
+    </div>
+    <div style="border:1px solid #e2e8f0;border-top:none;padding:24px;border-radius:0 0 8px 8px;background:#ffffff;">
+      <p style="margin:0 0 12px;">Dear ${safeName},</p>
+      <p style="margin:0 0 16px;">Thank you for contacting <strong>GMG Transport</strong> (operating a fleet of 10 trucks and 15 trailers based in Dubai, UAE). We confirm that your enquiry has been received by our dispatch team.</p>
+
+      <p style="margin:0 0 8px;font-weight:700;font-size:14px;">Summary of Your Enquiry</p>
+      <table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;margin-bottom:18px;font-size:13px;">${htmlSummaryTable}</table>
+
+      <p style="margin:0 0 14px;font-size:14px;"><strong>Response Time:</strong> Our team will review your request and reply within <strong>24 hours (working days)</strong>.</p>
+
+      <div style="background:#FFFBEB;border:1px solid #FDE68A;border-radius:6px;padding:12px 14px;margin-bottom:18px;font-size:13px;color:#78350F;">
+        <strong>Oman Ports Service Note:</strong> For Oman ports (such as Muscat Port, Salalah Port, Sohar Port, and Duqm Port), our service covers delivery of the container to the port yard (grounding) and return to the UAE only, not in-port or terminal handling.
+      </div>
+
+      <div style="border-top:1px solid #e2e8f0;padding-top:14px;font-size:13px;color:#334155;">
+        <p style="margin:0 0 6px;font-weight:700;color:#10243A;">Contact Details</p>
+        <p style="margin:0;"><strong>Phone:</strong> ${safeCoPhone}</p>
+        <p style="margin:0;"><strong>Email:</strong> ${safeCoEmail}</p>
+        <p style="margin:0;"><strong>Address:</strong> ${safeCoAddress}</p>
+      </div>
+
+      <p style="margin:18px 0 0;font-size:13px;color:#475569;">Best regards,<br/><strong>GMG Transport</strong> · Dubai, UAE</p>
+    </div>
+  </div>`;
+
+  return {
+    subject: 'We have received your enquiry – GMG Transport',
+    text: textBody,
+    html: htmlBody,
+    headers: {
+      'Auto-Submitted': 'auto-replied',
+      'X-Auto-Response-Suppress': 'All',
+      Precedence: 'auto_reply',
+    },
+  };
+}
+
+export async function sendInboxEmailAutoReply(params: {
+  senderName: string;
+  senderEmail: string;
+  originalSubject: string;
+  originalMessage: string;
+  companyPhone?: string;
+  companyEmail?: string;
+  companyAddress?: string;
+  inReplyTo?: string | null;
+  flow?: string;
+}): Promise<EmailResult> {
+  const content = buildInboxEmailAutoReplyContent(params);
+  const headers: Record<string, string> = {
+    ...content.headers,
+    ...(params.inReplyTo
+      ? {
+          'In-Reply-To': sanitizeHeader(params.inReplyTo),
+          References: sanitizeHeader(params.inReplyTo),
+        }
+      : {}),
+  };
+
+  return sendMail({
+    to: params.senderEmail,
+    replyTo: params.companyEmail || 'gmgtpt@gmail.com',
+    subject: content.subject,
+    text: content.text,
+    html: content.html,
+    headers,
+    flow: params.flow || 'INBOUND_EMAIL_AUTOREPLY',
+  });
+}
+
 export async function sendDriverAssignmentEmail(params: {
   driverEmail: string;
   driverName: string;

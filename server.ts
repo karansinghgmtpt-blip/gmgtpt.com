@@ -150,6 +150,7 @@ import {
 } from './src/lib/securityMonitor.ts';
 import {
   buildEnquiryAutoReplyContent,
+  buildInboxEmailAutoReplyContent,
   checkEmailDomainDnsAuth,
   getSmtpDetailedIssue,
   getSmtpDiagnosticSnapshot,
@@ -166,6 +167,7 @@ import {
   sendDriverStatusEmail,
   sendEnquiryAutoReply,
   sendEnquiryNotification,
+  sendInboxEmailAutoReply,
   sendPasswordChangedNotificationEmail,
   sendPasswordResetEmail,
   sendTripCompletedEmail,
@@ -232,6 +234,7 @@ import {
   evaluateAutoReplyCandidate,
   extractDisplayName,
   extractEmailAddress,
+  normalizeConversationSubject,
 } from './src/lib/autoReplyGuard.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -1768,17 +1771,20 @@ async function startServer() {
         .from(siteContent)
         .where(inArray(siteContent.key, ['contact_phone', 'contact_email', 'office_address']));
       const contentByKey = new Map(contentRows.map((r) => [r.key, r.value]));
-      const companyPhone = contentByKey.get('contact_phone') || '+971 50 272 8715';
-      const companyEmail = contentByKey.get('contact_email') || adminEmail;
+      const companyPhone = contentByKey.get('contact_phone') || '+971 50 2728715';
+      const companyEmail = contentByKey.get('contact_email') || 'gmgtpt@gmail.com';
       const companyAddress =
         contentByKey.get('office_address') || 'Dubai, United Arab Emirates';
 
       const toEmail = extractEmailAddress(rawTo);
       const receivingMailboxes = [
         toEmail,
+        companyEmail,
+        adminEmail,
+        'gmgtpt@gmail.com',
+        process.env.SMTP_USER,
         process.env.SMTP_FROM,
         process.env.RESEND_FROM,
-        ...(toEmail ? [] : [companyEmail, adminEmail]),
       ].filter(Boolean);
 
       const evalResult = evaluateAutoReplyCandidate({
@@ -1838,10 +1844,9 @@ async function startServer() {
         candidateKeys.push(
           `inbound-thread:${sha256Hex(`${rawThreadId}|${evalResult.recipientEmail}`).slice(0, 40)}`
         );
-      }
-      if (candidateKeys.length === 0) {
+      } else {
         candidateKeys.push(
-          `inbound-hash:${evalResult.recipientEmail}:${sha256Hex(`${rawSubject}|${rawBodyText}`).slice(0, 32)}`
+          `inbound-conv:${evalResult.recipientEmail}:${sha256Hex(normalizeConversationSubject(rawSubject)).slice(0, 32)}`
         );
       }
 
@@ -1920,23 +1925,21 @@ async function startServer() {
         .returning();
       void syncEnquiryToSupabase(createdEnquiry);
 
-      const content = buildEnquiryAutoReplyContent({
-        enquiryType: 'Email Enquiry',
-        name: senderName,
-        email: evalResult.recipientEmail,
-        phone: 'Not provided',
-        message: `[Subject: ${rawSubject}]\n${rawBodyText.slice(0, 600)}`,
+      const content = buildInboxEmailAutoReplyContent({
+        senderName,
+        senderEmail: evalResult.recipientEmail,
+        originalSubject: rawSubject,
+        originalMessage: rawBodyText,
         companyPhone,
         companyEmail,
         companyAddress,
       });
 
-      const sendResult = await sendEnquiryAutoReply({
-        enquiryType: 'Email Enquiry',
-        name: senderName,
-        email: evalResult.recipientEmail,
-        phone: 'Not provided',
-        message: `[Subject: ${rawSubject}]\n${rawBodyText.slice(0, 600)}`,
+      const sendResult = await sendInboxEmailAutoReply({
+        senderName,
+        senderEmail: evalResult.recipientEmail,
+        originalSubject: rawSubject,
+        originalMessage: rawBodyText,
         companyPhone,
         companyEmail,
         companyAddress,
@@ -2011,8 +2014,8 @@ async function startServer() {
         .from(siteContent)
         .where(inArray(siteContent.key, ['contact_phone', 'contact_email', 'office_address']));
       const contentByKey = new Map(contentRows.map((r) => [r.key, r.value]));
-      const companyPhone = contentByKey.get('contact_phone') || '+971 50 272 8715';
-      const companyEmail = contentByKey.get('contact_email') || verifiedMailboxEmail || adminEmail;
+      const companyPhone = contentByKey.get('contact_phone') || '+971 50 2728715';
+      const companyEmail = contentByKey.get('contact_email') || 'gmgtpt@gmail.com';
       const companyAddress =
         contentByKey.get('office_address') || 'Dubai, United Arab Emirates';
 
@@ -2043,6 +2046,7 @@ async function startServer() {
         recipientName: string;
         subject: string;
         text: string;
+        html: string;
         dedupeKeys: string[];
         originalSubject: string;
         bodyPreview: string;
@@ -2075,6 +2079,10 @@ async function startServer() {
           },
           receivingMailboxEmails: [
             receivingMailbox,
+            companyEmail,
+            adminEmail,
+            'gmgtpt@gmail.com',
+            process.env.SMTP_USER,
             process.env.SMTP_FROM,
             process.env.RESEND_FROM,
           ],
@@ -2112,6 +2120,10 @@ async function startServer() {
         if (threadId) {
           dedupeKeys.push(
             `gmail-thread:${sha256Hex(`${threadId}|${evalResult.recipientEmail}`).slice(0, 40)}`
+          );
+        } else {
+          dedupeKeys.push(
+            `gmail-conv:${sha256Hex(`${evalResult.recipientEmail}|${normalizeConversationSubject(origSubject)}`).slice(0, 40)}`
           );
         }
 
@@ -2175,13 +2187,12 @@ async function startServer() {
           continue;
         }
 
-        const preview = cleanString(rawMsg?.bodyText || rawMsg?.snippet || origSubject, 600);
-        const content = buildEnquiryAutoReplyContent({
-          enquiryType: 'Email Enquiry',
-          name: evalResult.recipientName,
-          email: evalResult.recipientEmail,
-          phone: 'Not provided',
-          message: `[Subject: ${origSubject}]\n${preview}`,
+        const preview = cleanString(rawMsg?.bodyText || rawMsg?.snippet || origSubject, 300);
+        const content = buildInboxEmailAutoReplyContent({
+          senderName: evalResult.recipientName,
+          senderEmail: evalResult.recipientEmail,
+          originalSubject: origSubject,
+          originalMessage: preview,
           companyPhone,
           companyEmail,
           companyAddress,
@@ -2195,6 +2206,7 @@ async function startServer() {
           recipientName: evalResult.recipientName,
           subject: content.subject,
           text: content.text,
+          html: content.html,
           dedupeKeys,
           originalSubject: origSubject,
           bodyPreview: preview,

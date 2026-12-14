@@ -79,28 +79,58 @@ export function cleanRepeatedSurname(raw?: string | null): string {
   return words.join(' ').slice(0, 120);
 }
 
+function decodeRfc2047Word(input: string): string {
+  return input.replace(/=\?UTF-8\?([BQ])\?([^?]+)\?=/gi, (_m, enc, data) => {
+    try {
+      if (String(enc).toUpperCase() === 'B') {
+        if (typeof atob === 'function') {
+          const bin = atob(data);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+        }
+        return typeof Buffer !== 'undefined' ? Buffer.from(data, 'base64').toString('utf8') : _m;
+      }
+      const q = data.replace(/_/g, ' ').replace(/=([A-Fa-f0-9]{2})/g, (_h: string, hex: string) =>
+        String.fromCharCode(parseInt(hex, 16))
+      );
+      return q;
+    } catch {
+      return _m;
+    }
+  });
+}
+
 export function extractDisplayName(raw?: string | null): string {
-  const input = String(raw || '').trim();
+  const input = decodeRfc2047Word(String(raw || '').trim());
   if (!input) return 'Customer';
 
-  const withoutAngle = input.replace(/<[^>]*>/g, '').replace(/["']/g, '').trim();
+  // Handle "user@example.com (Sender Name)" format
+  const parenMatch = input.match(/^[^\s<>()]+@[^\s<>()]+\s*\(([^()]+)\)$/);
+  if (parenMatch && parenMatch[1]) {
+    const cleanParen = parenMatch[1].replace(/["']/g, '').trim();
+    if (cleanParen && !cleanParen.includes('@')) {
+      return cleanRepeatedSurname(cleanParen) || 'Customer';
+    }
+  }
+
+  const withoutAngle = input
+    .replace(/<[^<>]*>/g, '')
+    .replace(/^["'\s]+|["'\s]+$/g, '')
+    .trim();
   if (withoutAngle && !withoutAngle.includes('@')) {
     return cleanRepeatedSurname(withoutAngle) || 'Customer';
   }
 
-  const email = extractEmailAddress(input);
-  if (email) {
-    const local = email.split('@')[0] || '';
-    const cleaned = local
-      .replace(/[._-]+/g, ' ')
-      .replace(/\b\w/g, (ch) => ch.toUpperCase())
-      .trim();
-    if (cleaned.length >= 2) {
-      return cleanRepeatedSurname(cleaned) || 'Customer';
-    }
-  }
-
   return 'Customer';
+}
+
+export function normalizeConversationSubject(subject?: string | null): string {
+  let s = String(subject || '').trim();
+  while (/^(re|fw|fwd)\s*:\s*/i.test(s)) {
+    s = s.replace(/^(re|fw|fwd)\s*:\s*/i, '').trim();
+  }
+  return s.toLowerCase().replace(/\s+/g, ' ').slice(0, 200) || '(no subject)';
 }
 
 export function isAutomatedOrNoReplyAddress(email: string): boolean {
@@ -125,7 +155,9 @@ export function evaluateAutoReplyCandidate(
   const replyToEmail = extractEmailAddress(input.replyTo);
   const fromEmail = extractEmailAddress(input.from);
   const recipientEmail = replyToEmail || fromEmail;
-  const recipientName = extractDisplayName(input.replyTo || input.from);
+  const fromName = extractDisplayName(input.from);
+  const replyToName = extractDisplayName(input.replyTo);
+  const recipientName = fromName !== 'Customer' ? fromName : replyToName;
 
   if (!recipientEmail || !EMAIL_VALIDATION_RE.test(recipientEmail)) {
     return {
