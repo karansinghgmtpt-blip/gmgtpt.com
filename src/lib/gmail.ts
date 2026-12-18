@@ -2,6 +2,7 @@ import {
   SCOPES,
   clearWorkspaceAccessToken,
   getWorkspaceAccessToken,
+  getWorkspaceUser,
   initWorkspaceAuth,
   workspaceGoogleSignIn,
   workspaceLogout,
@@ -14,6 +15,7 @@ const GMAIL_API_BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
 export const initGmailAuth = initWorkspaceAuth;
 export const gmailGoogleSignIn = workspaceGoogleSignIn;
 export const getGmailAccessToken = getWorkspaceAccessToken;
+export const getGmailUser = getWorkspaceUser;
 export const clearGmailAccessToken = clearWorkspaceAccessToken;
 export const gmailLogout = workspaceLogout;
 

@@ -18,7 +18,14 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { auth } from '../lib/firebase';
+import {
+  fetchResolvedGoogleClientConfig,
+  MISSING_CLIENT_ID_BANNER,
+  type ResolvedGoogleClientConfig,
+} from '../lib/googleWorkspaceAuth';
+import { GoogleAuthErrorCard } from './GoogleAuthErrorCard';
 import {
   appendGoogleDocText,
   archivePinnedDocInFirestore,
@@ -31,10 +38,12 @@ import {
   docsLogout,
   ensureFirestoreUserProfile,
   getDocsAccessToken,
+  getDocsUser,
   getGoogleDoc,
   initDocsAuth,
   isValidGoogleDocUrl,
   listDriveDocs,
+  loadPinnedDocsFromServer,
   pinDocToFirestore,
   renameGoogleDoc,
   replaceTextInGoogleDoc,
@@ -194,7 +203,14 @@ function GoogleSignInMaterialButton({
   );
 }
 
-export function DocsWorkspace({ embedded = false }: { embedded?: boolean }) {
+export function DocsWorkspace({
+  embedded = false,
+  onOpenSettings,
+}: {
+  embedded?: boolean;
+  onOpenSettings?: () => void;
+}) {
+  const { token: portalToken } = useAuth();
   const [needsAuth, setNeedsAuth] = useState<boolean>(() => !getDocsAccessToken());
   const [token, setToken] = useState<string | null>(() => getDocsAccessToken());
   const [isLoggingIn, setIsLoggingIn] = useState(false);
@@ -226,7 +242,17 @@ export function DocsWorkspace({ embedded = false }: { embedded?: boolean }) {
   const [pendingMutation, setPendingMutation] = useState<PendingDocMutation | null>(null);
   const [mutating, setMutating] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [googleConfig, setGoogleConfig] = useState<ResolvedGoogleClientConfig | null>(null);
+
+  const serverAuthHeaders = React.useMemo(
+    () => (portalToken ? { Authorization: `Bearer ${portalToken}` } : undefined),
+    [portalToken]
+  );
+
+  useEffect(() => {
+    void fetchResolvedGoogleClientConfig(true).then(setGoogleConfig).catch(() => null);
+  }, []);
 
   const flashNotice = (msg: string) => {
     setNotice(msg);
@@ -253,9 +279,18 @@ export function DocsWorkspace({ embedded = false }: { embedded?: boolean }) {
     return () => unsubAuth();
   }, []);
 
+  const refreshServerPins = useCallback(async () => {
+    const rows = await loadPinnedDocsFromServer(serverAuthHeaders);
+    setPinnedDocs((prev) => (auth.currentUser && prev.length > 0 ? prev : rows));
+  }, [serverAuthHeaders]);
+
   useEffect(() => {
-    if (needsAuth || !token || !auth.currentUser) {
+    if (needsAuth || !token) {
       setPinnedDocs([]);
+      return;
+    }
+    void refreshServerPins();
+    if (!auth.currentUser) {
       return;
     }
     void ensureFirestoreUserProfile().catch((err) => {
@@ -266,7 +301,7 @@ export function DocsWorkspace({ embedded = false }: { embedded?: boolean }) {
       (err) => setError(err.message)
     );
     return () => unsubPinned();
-  }, [needsAuth, token]);
+  }, [needsAuth, token, refreshServerPins]);
 
   const loadDriveDocsList = useCallback(async (activeToken: string, queryText = '') => {
     setLoadingDrive(true);
@@ -318,10 +353,10 @@ export function DocsWorkspace({ embedded = false }: { embedded?: boolean }) {
       const result = await docsGoogleSignIn();
       setToken(result.accessToken);
       setNeedsAuth(false);
-      await ensureFirestoreUserProfile();
+      await ensureFirestoreUserProfile().catch(() => null);
       flashNotice(`Connected Google Docs & Drive (${result.user.email || 'Authorized'}).`);
     } catch (err: any) {
-      setError(err?.message || 'Google Sign-In failed.');
+      setError(err || new Error('Google Sign-In failed.'));
     } finally {
       setIsLoggingIn(false);
     }
@@ -401,9 +436,11 @@ export function DocsWorkspace({ embedded = false }: { embedded?: boolean }) {
           title: created.title || cleanTitle,
           category: newDocCategory,
           documentUrl: docUrl,
+          authHeaders: serverAuthHeaders,
         });
+        await refreshServerPins();
         setCreateOpen(false);
-        flashNotice(`Created "${created.title || cleanTitle}" and saved to Firestore.`);
+        flashNotice(`Created "${created.title || cleanTitle}" and saved to workspace.`);
         await loadDriveDocsList(token, driveSearch);
         await openGoogleDoc(token, created.documentId);
       },
@@ -495,8 +532,10 @@ export function DocsWorkspace({ embedded = false }: { embedded?: boolean }) {
           title: selectedDoc.title,
           category: pinCategory,
           documentUrl: docUrl,
+          authHeaders: serverAuthHeaders,
         });
-        flashNotice(`Pinned "${selectedDoc.title}" to Cloud Firestore.`);
+        await refreshServerPins();
+        flashNotice(`Pinned "${selectedDoc.title}" to workspace.`);
       },
     });
   };
@@ -504,11 +543,12 @@ export function DocsWorkspace({ embedded = false }: { embedded?: boolean }) {
   const requestArchivePinned = (record: PinnedDocWorkspace) => {
     setPendingMutation({
       title: 'Archive Saved Document?',
-      description: `Mark "${record.title}" as archived in Cloud Firestore?`,
+      description: `Mark "${record.title}" as archived in workspace?`,
       confirmLabel: 'Confirm Archive',
       tone: 'warning',
       execute: async () => {
-        await archivePinnedDocInFirestore(record.id);
+        await archivePinnedDocInFirestore(record.id, serverAuthHeaders);
+        await refreshServerPins();
         flashNotice(`Archived "${record.title}".`);
       },
     });
@@ -517,12 +557,13 @@ export function DocsWorkspace({ embedded = false }: { embedded?: boolean }) {
   const requestDeletePinned = (record: PinnedDocWorkspace) => {
     setPendingMutation({
       title: 'Remove Saved Document from Workspace?',
-      description: `Remove "${record.title}" from your Firestore saved docs list? (Your original Google Doc in Google Drive is not deleted.)`,
+      description: `Remove "${record.title}" from your saved docs list? (Your original Google Doc in Google Drive is not deleted.)`,
       confirmLabel: 'Remove from Workspace',
       tone: 'danger',
       execute: async () => {
-        await deletePinnedDocFromFirestore(record.id);
-        flashNotice(`Removed "${record.title}" from Firestore workspace.`);
+        await deletePinnedDocFromFirestore(record.id, serverAuthHeaders);
+        await refreshServerPins();
+        flashNotice(`Removed "${record.title}" from workspace.`);
       },
     });
   };
@@ -562,10 +603,27 @@ export function DocsWorkspace({ embedded = false }: { embedded?: boolean }) {
           </div>
         </div>
 
-        {error && (
-          <div className="p-3 rounded-md bg-rose-50 border border-rose-200 text-rose-800 text-xs">
-            {error}
+        {googleConfig && !googleConfig.isValid && (
+          <div className="p-3 rounded-md bg-amber-50 border border-amber-300 text-amber-950 text-xs flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold">{MISSING_CLIENT_ID_BANNER}</span>
+            {onOpenSettings && (
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="px-2.5 py-1 bg-[#10243A] text-white text-[11px] font-semibold rounded cursor-pointer"
+              >
+                Open Settings
+              </button>
+            )}
           </div>
+        )}
+
+        {Boolean(error) && (
+          <GoogleAuthErrorCard
+            error={error}
+            onDismiss={() => setError(null)}
+            onOpenSettings={onOpenSettings}
+          />
         )}
 
         {notice && (
@@ -620,7 +678,8 @@ export function DocsWorkspace({ embedded = false }: { embedded?: boolean }) {
               </span>
             </div>
             <p className="text-xs text-slate-500 font-mono">
-              {auth.currentUser?.email || 'Authorized Google Account'} · {pinnedDocs.length} pinned in Firestore
+              {getDocsUser()?.email || auth.currentUser?.email || 'Authorized Google Account'} ·{' '}
+              {pinnedDocs.length} pinned
             </p>
           </div>
         </div>
@@ -654,13 +713,12 @@ export function DocsWorkspace({ embedded = false }: { embedded?: boolean }) {
         </div>
       </div>
 
-      {error && (
-        <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-2">
-          <span>{error}</span>
-          <button type="button" onClick={() => setError(null)} className="cursor-pointer">
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+      {Boolean(error) && (
+        <GoogleAuthErrorCard
+          error={error}
+          onDismiss={() => setError(null)}
+          onOpenSettings={onOpenSettings}
+        />
       )}
 
       {notice && (

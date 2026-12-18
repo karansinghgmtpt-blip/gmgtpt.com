@@ -14,8 +14,8 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { safeParseJson } from '../lib/http';
 import { displayLocationName } from '../lib/quoteValidation';
-import { SecurityCredentialsPanel } from '../components/SecurityCredentialsPanel';
 import { ForbiddenPage } from './ForbiddenPage';
+import { LetterAssemblyLoader } from '../components/LetterAssemblyLoader';
 import type { DriverProfileRecord, TripRecord } from '../types';
 
 const TRIP_FLOW: TripRecord['status'][] = [
@@ -247,8 +247,8 @@ export function DriverDashboard({ onNavigate }: { onNavigate: (path: string) => 
 
   if (authLoading) {
     return (
-      <div className="bg-[#F2F5F8] min-h-[calc(100vh-140px)] flex items-center justify-center text-sm text-slate-600">
-        Verifying driver session...
+      <div className="bg-[#F2F5F8] min-h-[calc(100vh-140px)] flex items-center justify-center p-6">
+        <LetterAssemblyLoader size="md" theme="light" label="Verifying driver session..." />
       </div>
     );
   }
@@ -322,8 +322,8 @@ export function DriverDashboard({ onNavigate }: { onNavigate: (path: string) => 
         {tab === 'trips' && (
           <>
             {loading ? (
-              <div className="bg-white border border-slate-200 rounded-lg p-8 text-sm text-slate-500">
-                Loading assigned trips...
+              <div className="bg-white border border-slate-200 rounded-lg p-12 flex items-center justify-center">
+                <LetterAssemblyLoader size="md" theme="light" label="Loading assigned trips..." />
               </div>
             ) : trips.length === 0 ? (
               <div className="bg-white border border-slate-200 rounded-lg p-10 text-center space-y-2">
@@ -765,11 +765,6 @@ export function DriverDashboard({ onNavigate }: { onNavigate: (path: string) => 
               {pwSaving ? 'Updating...' : 'Update Password'}
             </button>
           </form>
-        )}
-        {tab === 'security' && (
-          <div className="max-w-xl mt-6">
-            <SecurityCredentialsPanel showTotp={false} />
-          </div>
         )}
       </div>
     </div>

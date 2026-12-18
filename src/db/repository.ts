@@ -32,6 +32,7 @@ import {
   expenses,
   faqItems,
   fleet,
+  gmailAutomationState,
   invoices,
   notifications,
   passengerFleet,
@@ -40,6 +41,7 @@ import {
   publicDrivers,
   quotations,
   savedLocations,
+  sessionRefreshTokens,
   settings,
   siteContent,
   tripDocuments,
@@ -59,6 +61,7 @@ CREATE TABLE IF NOT EXISTS users (
   name TEXT NOT NULL,
   company_name TEXT,
   phone TEXT,
+  avatar_url TEXT,
   role TEXT NOT NULL DEFAULT 'customer',
   status TEXT NOT NULL DEFAULT 'active',
   password_hash TEXT,
@@ -67,12 +70,15 @@ CREATE TABLE IF NOT EXISTS users (
   totp_enabled BOOLEAN NOT NULL DEFAULT FALSE,
   totp_secret_encrypted TEXT,
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  session_version INTEGER NOT NULL DEFAULT 1,
   created_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
 
 ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_enabled BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret_encrypted TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT;
 
 CREATE TABLE IF NOT EXISTS webauthn_credentials (
   id SERIAL PRIMARY KEY,
@@ -575,6 +581,49 @@ CREATE TABLE IF NOT EXISTS auto_replied_inquiries (
   subject TEXT,
   status TEXT NOT NULL DEFAULT 'sent',
   skip_reason TEXT,
+  attempt_count INTEGER NOT NULL DEFAULT 1,
+  last_error TEXT,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE auto_replied_inquiries
+  ADD COLUMN IF NOT EXISTS attempt_count INTEGER NOT NULL DEFAULT 1,
+  ADD COLUMN IF NOT EXISTS last_error TEXT;
+
+CREATE TABLE IF NOT EXISTS gmail_automation_state (
+  id SERIAL PRIMARY KEY,
+  mailbox_email TEXT NOT NULL UNIQUE,
+  enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  encrypted_refresh_token TEXT,
+  encrypted_access_token TEXT,
+  access_token_expires_at TIMESTAMP,
+  token_status TEXT NOT NULL DEFAULT 'needs_connection',
+  token_error TEXT,
+  last_history_id TEXT,
+  watch_expiration TIMESTAMP,
+  watch_topic TEXT,
+  watch_error TEXT,
+  vacation_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  vacation_updated_at TIMESTAMP,
+  last_checked_at TIMESTAMP,
+  last_reply_sent_at TIMESTAMP,
+  poller_running BOOLEAN NOT NULL DEFAULT FALSE,
+  poller_last_heartbeat_at TIMESTAMP,
+  revoked_alert_sent_at TIMESTAMP,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS session_refresh_tokens (
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  family_id TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  session_version INTEGER NOT NULL DEFAULT 1,
+  user_agent TEXT,
+  expires_at TIMESTAMP NOT NULL,
+  revoked_at TIMESTAMP,
+  last_used_at TIMESTAMP,
   created_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
 `;
@@ -595,6 +644,8 @@ async function ensureSchemaBootstrap(): Promise<void> {
     td: string | null;
     sl: string | null;
     ari: string | null;
+    gas: string | null;
+    srt: string | null;
     col: number | null;
     jobCol: number | null;
     bkLocCol: number | null;
@@ -605,6 +656,8 @@ async function ensureSchemaBootstrap(): Promise<void> {
     enqCol: number | null;
     enqLocCol: number | null;
     pubDrvCol: number | null;
+    ariAttCol: number | null;
+    uSessVerCol: number | null;
   }>(
     `SELECT
        to_regclass('public.users') AS u,
@@ -616,6 +669,8 @@ async function ensureSchemaBootstrap(): Promise<void> {
        to_regclass('public.trip_documents') AS td,
        to_regclass('public.saved_locations') AS sl,
        to_regclass('public.auto_replied_inquiries') AS ari,
+       to_regclass('public.gmail_automation_state') AS gas,
+       to_regclass('public.session_refresh_tokens') AS srt,
        (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'bookings' AND column_name = 'loading_time' LIMIT 1) AS col,
        (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'bookings' AND column_name = 'job_number' LIMIT 1) AS "jobCol",
        (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'bookings' AND column_name = 'pickup_location_name' LIMIT 1) AS "bkLocCol",
@@ -625,7 +680,9 @@ async function ensureSchemaBootstrap(): Promise<void> {
        (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'invoices' AND column_name = 'pickup_location_name' LIMIT 1) AS "invLocCol",
        (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'enquiries' AND column_name = 'preferred_date' LIMIT 1) AS "enqCol",
        (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'enquiries' AND column_name = 'pickup_location_name' LIMIT 1) AS "enqLocCol",
-       (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'public_drivers' AND column_name = 'license_number' LIMIT 1) AS "pubDrvCol"`
+       (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'public_drivers' AND column_name = 'license_number' LIMIT 1) AS "pubDrvCol",
+       (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'auto_replied_inquiries' AND column_name = 'attempt_count' LIMIT 1) AS "ariAttCol",
+       (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'session_version' LIMIT 1) AS "uSessVerCol"`
   );
   const row = check.rows[0];
   if (
@@ -638,6 +695,8 @@ async function ensureSchemaBootstrap(): Promise<void> {
     row?.td &&
     row?.sl &&
     row?.ari &&
+    row?.gas &&
+    row?.srt &&
     row?.col === 1 &&
     row?.jobCol === 1 &&
     row?.bkLocCol === 1 &&
@@ -647,7 +706,9 @@ async function ensureSchemaBootstrap(): Promise<void> {
     row?.invLocCol === 1 &&
     row?.enqCol === 1 &&
     row?.enqLocCol === 1 &&
-    row?.pubDrvCol === 1
+    row?.pubDrvCol === 1 &&
+    row?.ariAttCol === 1 &&
+    row?.uSessVerCol === 1
   ) {
     schemaBootstrapDone = true;
     return;
@@ -787,6 +848,14 @@ export async function ensureInitialSeed(): Promise<void> {
           { key: 'authorized_admin_emails', value: getEnvAuthorizedAdminEmails().join(', ') },
           { key: 'whatsapp_number', value: process.env.WHATSAPP_NUMBER || '971500000000' },
           { key: 'office_location', value: 'Dubai, United Arab Emirates' },
+          {
+            key: 'admin_session_idle_timeout_minutes',
+            value:
+              process.env.ADMIN_SESSION_IDLE_TIMEOUT_MINUTES ||
+              process.env.SESSION_IDLE_TIMEOUT_MINUTES ||
+              '480',
+          },
+          { key: 'admin_require_reauth_sensitive', value: 'false' },
         ];
         for (const item of defaultSettings) {
           await db
@@ -2232,7 +2301,9 @@ export {
   expenses,
   enquiries,
   autoRepliedInquiries,
+  gmailAutomationState,
   savedLocations,
+  sessionRefreshTokens,
   siteContent,
   settings,
   auditLogs,

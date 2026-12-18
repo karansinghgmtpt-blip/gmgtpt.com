@@ -29,6 +29,7 @@ export const users = pgTable(
     name: text('name').notNull(),
     companyName: text('company_name'),
     phone: text('phone'),
+    avatarUrl: text('avatar_url'),
     role: text('role').notNull().default('customer'), // 'admin' | 'driver' | 'customer'
     status: text('status').notNull().default('active'), // 'active' | 'pending' | 'blocked'
     passwordHash: text('password_hash'),
@@ -37,6 +38,7 @@ export const users = pgTable(
     totpEnabled: boolean('totp_enabled').notNull().default(false),
     totpSecretEncrypted: text('totp_secret_encrypted'),
     isActive: boolean('is_active').notNull().default(true),
+    sessionVersion: integer('session_version').notNull().default(1),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
   () => [appRlsPolicy('rls_users_app')]
@@ -607,7 +609,7 @@ export const savedLocations = pgTable('saved_locations', {
 export const autoRepliedInquiries = pgTable('auto_replied_inquiries', {
   id: serial('id').primaryKey(),
   dedupeKey: text('dedupe_key').notNull().unique(),
-  channel: text('channel').notNull(), // 'website_form' | 'gmail_inbox' | 'inbound_webhook'
+  channel: text('channel').notNull(), // 'website_form' | 'gmail_inbox' | 'inbound_webhook' | 'gmail_server_poller' | 'gmail_pubsub'
   senderEmail: text('sender_email').notNull(),
   senderName: text('sender_name'),
   externalMessageId: text('external_message_id'),
@@ -615,5 +617,50 @@ export const autoRepliedInquiries = pgTable('auto_replied_inquiries', {
   subject: text('subject'),
   status: text('status').notNull().default('sent'), // 'reserved' | 'sent' | 'skipped' | 'failed'
   skipReason: text('skip_reason'),
+  attemptCount: integer('attempt_count').notNull().default(1),
+  lastError: text('last_error'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
+
+export const gmailAutomationState = pgTable('gmail_automation_state', {
+  id: serial('id').primaryKey(),
+  mailboxEmail: text('mailbox_email').notNull().unique(),
+  enabled: boolean('enabled').notNull().default(true),
+  encryptedRefreshToken: text('encrypted_refresh_token'),
+  encryptedAccessToken: text('encrypted_access_token'),
+  accessTokenExpiresAt: timestamp('access_token_expires_at'),
+  tokenStatus: text('token_status').notNull().default('needs_connection'), // 'healthy' | 'needs_connection' | 'vacation_only' | 'revoked' | 'error'
+  tokenError: text('token_error'),
+  lastHistoryId: text('last_history_id'),
+  watchExpiration: timestamp('watch_expiration'),
+  watchTopic: text('watch_topic'),
+  watchError: text('watch_error'),
+  vacationEnabled: boolean('vacation_enabled').notNull().default(false),
+  vacationUpdatedAt: timestamp('vacation_updated_at'),
+  lastCheckedAt: timestamp('last_checked_at'),
+  lastReplySentAt: timestamp('last_reply_sent_at'),
+  pollerRunning: boolean('poller_running').notNull().default(false),
+  pollerLastHeartbeatAt: timestamp('poller_last_heartbeat_at'),
+  revokedAlertSentAt: timestamp('revoked_alert_sent_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const sessionRefreshTokens = pgTable(
+  'session_refresh_tokens',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    familyId: text('family_id').notNull(),
+    tokenHash: text('token_hash').notNull().unique(),
+    sessionVersion: integer('session_version').notNull().default(1),
+    userAgent: text('user_agent'),
+    expiresAt: timestamp('expires_at').notNull(),
+    revokedAt: timestamp('revoked_at'),
+    lastUsedAt: timestamp('last_used_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  }
+);
+

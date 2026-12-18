@@ -1,6 +1,6 @@
 import React from 'react';
 import { Clock, LogOut, ShieldAlert } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
+import { formatIdleDurationLabel, useAuth } from '../context/AuthContext';
 
 function roleTitle(role: string) {
   if (role === 'admin') return 'Administrator Console';
@@ -9,11 +9,13 @@ function roleTitle(role: string) {
 }
 
 export function InactivityWarningModal() {
-  const { user, inactivityWarningSeconds, extendSession, logout } = useAuth();
+  const { user, inactivityWarningSeconds, idleTimeoutSeconds, extendSession, logout } = useAuth();
 
   if (!user || inactivityWarningSeconds === null) {
     return null;
   }
+
+  const idleLabel = formatIdleDurationLabel(idleTimeoutSeconds);
 
   return (
     <div
@@ -46,8 +48,8 @@ export function InactivityWarningModal() {
 
         <div className="p-5 space-y-4">
           <p id="gmg-idle-timeout-desc" className="text-sm text-slate-700 leading-relaxed">
-            You have been inactive for 14 minutes. To protect your account, you will be
-            automatically signed out in{' '}
+            Your session is approaching the {idleLabel} inactivity limit. To protect your account,
+            you will be automatically signed out in{' '}
             <span className="font-mono font-bold text-[#10243A]">
               {inactivityWarningSeconds} second{inactivityWarningSeconds === 1 ? '' : 's'}
             </span>
@@ -61,7 +63,7 @@ export function InactivityWarningModal() {
               onClick={() => void extendSession()}
               className="flex-1 py-2.5 px-4 bg-[#10243A] text-white text-xs font-semibold rounded-md hover:bg-[#193555] transition-colors cursor-pointer"
             >
-              Stay Signed In
+              Stay signed in
             </button>
             <button
               type="button"

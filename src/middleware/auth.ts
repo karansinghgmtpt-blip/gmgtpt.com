@@ -1,8 +1,12 @@
 import type { Request, Response, NextFunction } from 'express';
 import { adminAuth } from '../lib/firebase-admin.ts';
 import {
+  REFRESH_COOKIE_NAME,
   SESSION_COOKIE_NAME,
+  clearRefreshCookie,
   clearSessionCookie,
+  formatIdleDurationLabel,
+  getInactivityTimeoutSeconds,
   parseCookies,
   passwordVersionTag,
   verifyCsrfForCookieAuth,
@@ -47,6 +51,8 @@ export interface AuthUser {
   isOwner: boolean;
   status: 'active' | 'pending' | 'blocked';
   otpVerified?: boolean;
+  sessionVersion?: number;
+  rememberSession?: boolean;
 }
 
 export interface AuthRequest extends Request {
@@ -55,7 +61,7 @@ export interface AuthRequest extends Request {
 
 async function resolveUserFromToken(
   token: string
-): Promise<{ user: AuthUser | null; idleExpired?: boolean }> {
+): Promise<{ user: AuthUser | null; idleExpired?: boolean; sessionRevoked?: boolean }> {
   await ensureAdminCacheHydrated();
 
   // 1. Check server-signed session token (drivers, customers, or authorized admins)
@@ -65,7 +71,11 @@ async function resolveUserFromToken(
     const dbUser = await getUserById(payload.userId);
     if (!dbUser || !dbUser.isActive || dbUser.status !== 'active') return { user: null };
     if (payload.pv && payload.pv !== passwordVersionTag(dbUser.passwordHash)) {
-      return { user: null };
+      return { user: null, sessionRevoked: true };
+    }
+    const currentSv = dbUser.sessionVersion ?? 1;
+    if (typeof payload.sv === 'number' && payload.sv !== currentSv) {
+      return { user: null, sessionRevoked: true };
     }
     return {
       user: {
@@ -77,6 +87,8 @@ async function resolveUserFromToken(
         isOwner: isOwnerUser(dbUser),
         status: dbUser.status as AuthUser['status'],
         otpVerified: payload.otpVerified,
+        sessionVersion: currentSv,
+        rememberSession: Boolean(payload.remember),
       },
     };
   }
@@ -108,6 +120,8 @@ async function resolveUserFromToken(
       isOwner: isOwnerUser(dbUser),
       status: dbUser.status as AuthUser['status'],
       otpVerified: true,
+      sessionVersion: dbUser.sessionVersion ?? 1,
+      rememberSession: false,
     },
   };
 }
@@ -124,6 +138,12 @@ export function extractToken(req: Request): { token: string | null; viaCookie: b
     return { token: cookieToken, viaCookie: true };
   }
   return { token: null, viaCookie: false };
+}
+
+export function extractRefreshCookie(req: Request): string | null {
+  const cookies = parseCookies(req.headers.cookie);
+  const token = cookies[REFRESH_COOKIE_NAME];
+  return token && token.length >= 20 ? token : null;
 }
 
 export const requireAuth = async (req: AuthRequest, res: Response, next: NextFunction) => {
@@ -145,13 +165,22 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
   }
 
   try {
-    const { user, idleExpired } = await resolveUserFromToken(token);
+    const { user, idleExpired, sessionRevoked } = await resolveUserFromToken(token);
     if (!user) {
       if (idleExpired) {
         clearSessionCookie(res);
+        const label = formatIdleDurationLabel(getInactivityTimeoutSeconds());
         return res.status(401).json({
-          error: 'Your session expired after 15 minutes of inactivity. Please sign in again.',
+          error: `Your session expired after ${label} of inactivity. Please sign in again.`,
           idleExpired: true,
+        });
+      }
+      if (sessionRevoked) {
+        clearSessionCookie(res);
+        clearRefreshCookie(res);
+        return res.status(401).json({
+          error: 'This session was signed out from security settings. Please sign in again.',
+          sessionRevoked: true,
         });
       }
       return res.status(401).json({ error: 'Unauthorized: Invalid or expired session' });

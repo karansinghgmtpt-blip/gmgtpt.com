@@ -1,11 +1,9 @@
-import React, { useEffect, useState } from 'react';
-import { startAuthentication } from '@simplewebauthn/browser';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
   Clock,
-  Fingerprint,
   KeyRound,
   Lock,
   Mail,
@@ -14,17 +12,51 @@ import {
   Truck,
   User,
 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
-import { fetchJsonWithRetry, refreshProxySessionIfNeeded, safeParseJson } from '../lib/http';
+import { formatIdleDurationLabel, useAuth } from '../context/AuthContext';
+import { fetchJsonWithRetry, refreshProxySessionIfNeeded } from '../lib/http';
+import { launchConfettiBurst } from '../lib/confettiBurst';
 import { GlassOTP } from '../components/GlassOTP';
+import { GoogleAuthErrorCard } from '../components/GoogleAuthErrorCard';
+import { LiveProfilePreviewCard } from '../components/LiveProfilePreviewCard';
+import { ProfilePhotoUploadStep, type UploadedPhotoResult } from '../components/ProfilePhotoUploadStep';
 import { TurnstileWidget, resetTurnstileWidgets } from '../components/TurnstileWidget';
-import {
-  PasskeyIframeBlockedError,
-  formatWebAuthnError,
-  getPasskeyEnvironmentStatus,
-} from '../lib/webauthnClient';
 import { ForbiddenPage } from './ForbiddenPage';
 import type { UserRole } from '../types';
+
+const SIGNUP_FLOATING_CARDS = [
+  {
+    src: '/assets/aistudio/driver_DSC_4230.jpg',
+    rot: '-6deg',
+    y: '-11px',
+    dur: '7.2s',
+    delay: '0s',
+    posClass: 'top-8 left-6 xl:left-12',
+  },
+  {
+    src: '/assets/aistudio/driver_IMG_0787.jpg',
+    rot: '5deg',
+    y: '-13px',
+    dur: '6.4s',
+    delay: '-2.2s',
+    posClass: 'bottom-10 left-8 xl:left-16',
+  },
+  {
+    src: '/assets/aistudio/WhatsApp_Image_2026-12-13_at_10.46.21_AM_fc154b8a.jpeg',
+    rot: '6deg',
+    y: '-10px',
+    dur: '7.8s',
+    delay: '-3.5s',
+    posClass: 'top-10 right-6 xl:right-12',
+  },
+  {
+    src: '/assets/aistudio/driver_portrait_6.jpg',
+    rot: '-4deg',
+    y: '-14px',
+    dur: '6.8s',
+    delay: '-1.4s',
+    posClass: 'bottom-12 right-8 xl:right-16',
+  },
+];
 
 type SmtpFailureCategory =
   | 'none'
@@ -73,49 +105,6 @@ function dashboardForUser(u: { role: UserRole; isOwner?: boolean }): string {
 
 function isStrongPasswordClient(pw: string): boolean {
   return pw.length >= 8 && /[A-Z]/.test(pw) && /[a-z]/.test(pw) && /\d/.test(pw);
-}
-
-async function authenticateWithPasskey(
-  portalRole: UserRole,
-  email?: string
-): Promise<{ token: string; user: any }> {
-  const { res: optRes, data: optData } = await fetchJsonWithRetry('/api/auth/passkey/login-options', {
-    method: 'POST',
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Requested-With': 'XMLHttpRequest',
-    },
-    body: JSON.stringify({ portalRole, email: email?.trim() || '' }),
-  });
-  if (!optRes.ok) {
-    throw new Error(optData.error || 'Unable to start passkey sign-in.');
-  }
-
-  const startedAt = Date.now();
-  let assertion;
-  try {
-    assertion = await startAuthentication({ optionsJSON: optData.options });
-  } catch (err: any) {
-    throw formatWebAuthnError(err, 'login', Date.now() - startedAt);
-  }
-
-  const { res: verRes, data: verData } = await fetchJsonWithRetry('/api/auth/passkey/login-verify', {
-    method: 'POST',
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Requested-With': 'XMLHttpRequest',
-    },
-    body: JSON.stringify({
-      challengeToken: optData.challengeToken,
-      response: assertion,
-    }),
-  });
-  if (!verRes.ok) {
-    throw new Error(verData.error || 'Passkey sign-in verification failed.');
-  }
-  return { token: verData.token, user: verData.user };
 }
 
 function ForgotPasswordBox({
@@ -304,12 +293,20 @@ export function CustomerAuthPage({
   mode: 'login' | 'signup';
   onNavigate: (path: string) => void;
 }) {
-  const { user, signInWithGoogle, setSession, logoutReason, timedOutRole, clearLogoutNotice } =
-    useAuth();
+  const {
+    user,
+    signInWithGoogle,
+    setSession,
+    idleTimeoutSeconds,
+    logoutReason,
+    timedOutRole,
+    clearLogoutNotice,
+  } = useAuth();
   const [forgotMode, setForgotMode] = useState(false);
   const showIdleNotice =
     (logoutReason === 'inactivity' && (!timedOutRole || timedOutRole === 'customer')) ||
     new URLSearchParams(window.location.search).get('reason') === 'idle';
+  const idleDurationLabel = formatIdleDurationLabel(idleTimeoutSeconds);
 
   const [fullName, setFullName] = useState('');
   const [companyName, setCompanyName] = useState('');
@@ -319,6 +316,7 @@ export function CustomerAuthPage({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [googleAuthError, setGoogleAuthError] = useState<unknown>(null);
   const [signupConfirmation, setSignupConfirmation] = useState<{
     token: string;
     user: any;
@@ -329,16 +327,68 @@ export function CustomerAuthPage({
   const [resendingWelcome, setResendingWelcome] = useState(false);
   const [resendNotice, setResendNotice] = useState<string | null>(null);
   const [cfTurnstileToken, setCfTurnstileToken] = useState('');
-  const passkeyEnv = getPasskeyEnvironmentStatus('publickey-credentials-get');
-  const [passkeyIframeBlocked, setPasskeyIframeBlocked] = useState(passkeyEnv.blockedByIframePolicy);
-  const webAuthnAvailable = passkeyEnv.supported;
+  const [uploadedAvatarUrl, setUploadedAvatarUrl] = useState<string | null>(null);
+  const [avatarPreviewUrl, setAvatarPreviewUrl] = useState<string | null>(null);
+  const [avatarProgress, setAvatarProgress] = useState(0);
+  const [avatarPhase, setAvatarPhase] = useState<'idle' | 'uploading' | 'complete' | 'error'>('idle');
+  const [shimmerKey, setShimmerKey] = useState(0);
+  const [unlockPulseKey, setUnlockPulseKey] = useState(0);
+  const welcomeHeadingRef = useRef<HTMLDivElement | null>(null);
+
+  const handlePhotoProgress = useCallback(
+    (
+      nextProgress: number,
+      nextPhase: 'idle' | 'uploading' | 'complete' | 'error',
+      previewUrl: string | null
+    ) => {
+      setAvatarProgress(nextProgress);
+      setAvatarPhase(nextPhase);
+      if (previewUrl !== null || nextPhase === 'idle') {
+        setAvatarPreviewUrl(previewUrl);
+      }
+    },
+    []
+  );
+
+  const handlePhotoUploadComplete = useCallback((result: UploadedPhotoResult) => {
+    setUploadedAvatarUrl(result.serverUrl);
+    setAvatarPreviewUrl(result.previewObjectUrl);
+    setAvatarProgress(1);
+    setAvatarPhase('complete');
+    setShimmerKey((prev) => prev + 1);
+    setUnlockPulseKey((prev) => prev + 1);
+  }, []);
+
+  const handlePhotoReset = useCallback(() => {
+    setUploadedAvatarUrl(null);
+    setAvatarPreviewUrl(null);
+    setAvatarProgress(0);
+    setAvatarPhase('idle');
+  }, []);
 
   useEffect(() => {
     setError(null);
+    setGoogleAuthError(null);
     setResendNotice(null);
     setForgotMode(false);
     setSignupConfirmation(null);
+    setUploadedAvatarUrl(null);
+    setAvatarPreviewUrl(null);
+    setAvatarProgress(0);
+    setAvatarPhase('idle');
   }, [mode]);
+
+  useEffect(() => {
+    if (!signupConfirmation) return;
+    const stopConfetti = launchConfettiBurst({
+      originElement: welcomeHeadingRef.current,
+      particleCount: 72,
+      durationMs: 1750,
+    });
+    return () => {
+      stopConfetti();
+    };
+  }, [signupConfirmation]);
 
   useEffect(() => {
     if (user && !signupConfirmation) {
@@ -348,30 +398,13 @@ export function CustomerAuthPage({
 
   const handleGoogle = async () => {
     setError(null);
+    setGoogleAuthError(null);
     setLoading(true);
     try {
       const logged = await signInWithGoogle();
       onNavigate(dashboardForUser(logged));
     } catch (err: any) {
-      setError(err.message || 'Google Sign-In failed.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleCustomerPasskey = async () => {
-    setError(null);
-    setLoading(true);
-    try {
-      const result = await authenticateWithPasskey('customer', email);
-      setPasskeyIframeBlocked(false);
-      setSession(result.token, result.user);
-      onNavigate('/customer/dashboard');
-    } catch (err: any) {
-      if (err instanceof PasskeyIframeBlockedError) {
-        setPasskeyIframeBlocked(true);
-      }
-      setError(err?.message || 'Passkey sign-in failed.');
+      setGoogleAuthError(err);
     } finally {
       setLoading(false);
     }
@@ -380,6 +413,7 @@ export function CustomerAuthPage({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setGoogleAuthError(null);
 
     if (mode === 'signup') {
       if (!isStrongPasswordClient(password)) {
@@ -400,7 +434,16 @@ export function CustomerAuthPage({
         mode === 'signup' ? '/api/auth/customer/signup' : '/api/auth/customer/login';
       const payload =
         mode === 'signup'
-          ? { fullName, companyName, phone, email, password, confirmPassword, cfTurnstileToken }
+          ? {
+              fullName,
+              companyName,
+              phone,
+              email,
+              password,
+              confirmPassword,
+              avatarUrl: uploadedAvatarUrl || undefined,
+              cfTurnstileToken,
+            }
           : { email, password, cfTurnstileToken };
 
       const { res, data } = await fetchJsonWithRetry(endpoint, {
@@ -472,95 +515,160 @@ export function CustomerAuthPage({
     }
   };
 
+  const isSignupWorkspace = mode === 'signup' && !forgotMode;
+  const welcomeFirstName = (
+    signupConfirmation?.user?.name ||
+    fullName ||
+    'Customer'
+  )
+    .trim()
+    .split(/\s+/)[0];
+
   return (
-    <div className="bg-[#F2F5F8] min-h-[calc(100vh-140px)] py-12 px-4">
-      <div className="max-w-md mx-auto bg-white border border-slate-200 rounded-lg overflow-hidden shadow-sm">
-        <div className="bg-white border-b border-slate-200 px-6 py-5 flex items-center justify-between">
-          <div>
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#D6A83E]">
-              GMG Client Portal
-            </p>
-            <h1 className="font-display font-bold text-xl text-[#10243A] mt-0.5">
-              {forgotMode
-                ? 'Account Recovery'
-                : signupConfirmation
-                ? 'Customer Account Ready'
-                : mode === 'signup'
-                ? 'Customer Registration'
-                : 'Customer Sign In'}
-            </h1>
-          </div>
-          <div className="w-10 h-10 rounded-md bg-[#F2F5F8] border border-slate-200 flex items-center justify-center text-[#10243A]">
-            <User className="w-5 h-5" />
-          </div>
+    <div
+      className={[
+        'relative overflow-hidden min-h-[calc(100vh-140px)] py-12 px-4',
+        isSignupWorkspace
+          ? 'bg-gradient-to-br from-[#F2F5F8] via-[#EBF1F8] to-[#E2EAF3]'
+          : 'bg-[#F2F5F8]',
+      ].join(' ')}
+    >
+      {/* Floating Decorative Photo Cards behind Signup Workspace */}
+      {isSignupWorkspace && (
+        <div
+          aria-hidden="true"
+          className="hidden md:block pointer-events-none select-none absolute inset-0 overflow-hidden"
+        >
+          {SIGNUP_FLOATING_CARDS.map((card) => (
+            <div
+              key={card.src}
+              style={
+                {
+                  '--gmg-float-rot': card.rot,
+                  '--gmg-float-y': card.y,
+                  '--gmg-float-dur': card.dur,
+                  '--gmg-float-delay': card.delay,
+                } as React.CSSProperties
+              }
+              className={`gmg-float-card absolute ${card.posClass} w-28 lg:w-36 aspect-[4/5] rounded-lg bg-white p-1.5 shadow-[0_18px_40px_-14px_rgba(16,36,58,0.22)] border border-white/80 opacity-30 lg:opacity-40`}
+            >
+              <img
+                src={card.src}
+                alt=""
+                loading="lazy"
+                className="w-full h-full object-cover rounded"
+              />
+            </div>
+          ))}
         </div>
+      )}
 
-        <div className="p-6 space-y-5">
-          {forgotMode ? (
-            <ForgotPasswordBox
-              portalRole="customer"
-              accentClass="bg-[#10243A] text-white hover:bg-[#193555]"
-              onBack={() => setForgotMode(false)}
-            />
-          ) : signupConfirmation ? (
-            <div className="space-y-4">
-              {error && (
-                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-md">
-                  {error}
-                </div>
-              )}
-              {resendNotice && (
-                <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-md">
-                  {resendNotice}
-                </div>
-              )}
-              <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-md text-xs text-emerald-950 space-y-1">
-                <p className="font-semibold flex items-center gap-1.5">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
-                  Account Created for {signupConfirmation.user.email}
-                </p>
-                <p className="text-emerald-900">
-                  Your customer account is active. Review welcome email delivery diagnostics below or
-                  continue directly to your portal dashboard.
-                </p>
-              </div>
+      <div
+        className={
+          isSignupWorkspace
+            ? 'relative z-10 max-w-5xl mx-auto grid grid-cols-1 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.85fr)] gap-7 items-start'
+            : 'relative z-10 max-w-md mx-auto'
+        }
+      >
+        <div className="bg-white/95 backdrop-blur-sm border border-slate-200 rounded-lg overflow-hidden shadow-sm">
+          <div className="bg-white border-b border-slate-200 px-6 py-5 flex items-center justify-between">
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#D6A83E]">
+                GMG Client Portal
+              </p>
+              <h1 className="font-display font-bold text-xl text-[#10243A] mt-0.5">
+                {forgotMode
+                  ? 'Account Recovery'
+                  : signupConfirmation
+                  ? 'Customer Account Ready'
+                  : mode === 'signup'
+                  ? 'Customer Registration'
+                  : 'Customer Sign In'}
+              </h1>
+            </div>
+            <div className="w-10 h-10 rounded-md bg-[#F2F5F8] border border-slate-200 flex items-center justify-center text-[#10243A]">
+              <User className="w-5 h-5" />
+            </div>
+          </div>
 
-              {signupConfirmation.confirmationToken && signupConfirmation.diagnostic?.sent && (
+          <div className="p-6 space-y-5">
+            {forgotMode ? (
+              <ForgotPasswordBox
+                portalRole="customer"
+                accentClass="bg-[#10243A] text-white hover:bg-[#193555]"
+                onBack={() => setForgotMode(false)}
+              />
+            ) : signupConfirmation ? (
+              <div className="space-y-4">
+                {error && (
+                  <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-md">
+                    {error}
+                  </div>
+                )}
+                {resendNotice && (
+                  <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-md">
+                    {resendNotice}
+                  </div>
+                )}
+
+                <div ref={welcomeHeadingRef} className="gmg-welcome-slide-up space-y-1.5">
+                  <h2 className="font-display font-bold text-2xl text-[#10243A]">
+                    Welcome, {welcomeFirstName} 🎉
+                  </h2>
+                  <p className="text-sm text-slate-600">
+                    Your GMG Transport client portal profile is active and ready for dispatch bookings.
+                  </p>
+                </div>
+
+                <div
+                  style={{ animationDelay: '70ms' }}
+                  className="gmg-welcome-slide-up p-4 bg-emerald-50 border border-emerald-200 rounded-md text-xs text-emerald-950 space-y-1"
+                >
+                  <p className="font-semibold flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                    Account Created for {signupConfirmation.user.email}
+                  </p>
+                  <p className="text-emerald-900">
+                    Review welcome email delivery or continue directly to your portal dashboard.
+                  </p>
+                </div>
+
+                {signupConfirmation.confirmationToken && signupConfirmation.diagnostic?.sent && (
+                  <button
+                    type="button"
+                    disabled={resendingWelcome || signupCooldown > 0}
+                    onClick={() => void handleResendWelcome()}
+                    className="w-full py-2.5 px-4 border border-slate-300 rounded-md text-xs font-semibold text-[#10243A] hover:bg-slate-50 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center gap-2"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${resendingWelcome ? 'animate-spin' : ''}`} />
+                    {resendingWelcome
+                      ? 'Resending Welcome Email...'
+                      : signupCooldown > 0
+                      ? `Resend Welcome Email in ${signupCooldown}s`
+                      : 'Resend Welcome Email'}
+                  </button>
+                )}
+
                 <button
                   type="button"
-                  disabled={resendingWelcome || signupCooldown > 0}
-                  onClick={() => void handleResendWelcome()}
-                  className="w-full py-2.5 px-4 border border-slate-300 rounded-md text-xs font-semibold text-[#10243A] hover:bg-slate-50 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center gap-2"
+                  onClick={() => {
+                    setSession(signupConfirmation.token, signupConfirmation.user);
+                    onNavigate('/customer/dashboard');
+                  }}
+                  className="w-full py-2.5 bg-[#10243A] text-white text-sm font-semibold rounded-md hover:bg-[#193555] cursor-pointer"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${resendingWelcome ? 'animate-spin' : ''}`} />
-                  {resendingWelcome
-                    ? 'Resending Welcome Email...'
-                    : signupCooldown > 0
-                    ? `Resend Welcome Email in ${signupCooldown}s`
-                    : 'Resend Welcome Email'}
+                  Continue to Customer Dashboard
                 </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  setSession(signupConfirmation.token, signupConfirmation.user);
-                  onNavigate('/customer/dashboard');
-                }}
-                className="w-full py-2.5 bg-[#10243A] text-white text-sm font-semibold rounded-md hover:bg-[#193555] cursor-pointer"
-              >
-                Continue to Customer Dashboard
-              </button>
-            </div>
-          ) : (
+              </div>
+            ) : (
             <>
               {showIdleNotice && (
                 <div className="p-3 bg-amber-50 border border-amber-200 text-amber-950 text-xs rounded-md flex items-start justify-between gap-2">
                   <div className="flex items-start gap-2">
                     <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
                     <span>
-                      You were automatically signed out after 15 minutes of inactivity for your
-                      session security.
+                      You were signed out after {idleDurationLabel} of inactivity for your session
+                      security.
                     </span>
                   </div>
                   <button
@@ -573,31 +681,16 @@ export function CustomerAuthPage({
                 </div>
               )}
 
+              {googleAuthError && (
+                <GoogleAuthErrorCard
+                  error={googleAuthError}
+                  onDismiss={() => setGoogleAuthError(null)}
+                />
+              )}
+
               {error && (
                 <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-md space-y-1.5">
                   <p>{error}</p>
-                  {passkeyIframeBlocked && typeof window !== 'undefined' && (
-                    <a
-                      href={window.location.href}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-block font-semibold underline text-[#10243A]"
-                    >
-                      Open Standalone Browser Tab to Use Passkey →
-                    </a>
-                  )}
-                  {typeof window !== 'undefined' &&
-                    window.top !== window.self &&
-                    error.toLowerCase().includes('popup was blocked') && (
-                      <a
-                        href={window.location.href}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-block font-semibold underline text-[#10243A]"
-                      >
-                        Open Standalone Browser Tab for Google Sign-In →
-                      </a>
-                    )}
                 </div>
               )}
 
@@ -610,17 +703,6 @@ export function CustomerAuthPage({
                 >
                   Continue with Google Account
                 </button>
-                {mode === 'login' && webAuthnAvailable && (
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={() => void handleCustomerPasskey()}
-                    className="w-full py-2.5 px-4 border border-slate-300 rounded-md text-xs font-semibold text-[#10243A] hover:bg-slate-50 transition-colors cursor-pointer inline-flex items-center justify-center gap-2"
-                  >
-                    <Fingerprint className="w-4 h-4 text-[#D6A83E]" />
-                    Sign In with Passkey
-                  </button>
-                )}
               </div>
 
               <div className="relative flex items-center justify-center">
@@ -632,6 +714,14 @@ export function CustomerAuthPage({
               <form onSubmit={handleSubmit} className="space-y-3.5">
                 {mode === 'signup' && (
                   <>
+                    <div className="pb-2 border-b border-slate-100">
+                      <ProfilePhotoUploadStep
+                        onProgressChange={handlePhotoProgress}
+                        onUploadComplete={handlePhotoUploadComplete}
+                        onPhotoReset={handlePhotoReset}
+                        disabled={loading}
+                      />
+                    </div>
                     <div>
                       <label className="block text-xs font-semibold text-[#10243A] mb-1">
                         Full Name *
@@ -736,12 +826,20 @@ export function CustomerAuthPage({
                 <TurnstileWidget onToken={setCfTurnstileToken} />
 
                 <button
+                  key={unlockPulseKey}
                   type="submit"
-                  disabled={loading}
-                  className="w-full py-2.5 bg-[#10243A] text-white text-sm font-semibold rounded-md hover:bg-[#193555] cursor-pointer"
+                  disabled={loading || (mode === 'signup' && avatarPhase === 'uploading')}
+                  className={[
+                    'w-full py-2.5 text-sm font-semibold rounded-md cursor-pointer transition-colors disabled:opacity-60 disabled:cursor-not-allowed',
+                    unlockPulseKey > 0 && mode === 'signup'
+                      ? 'gmg-btn-unlock-pulse bg-[#10243A] text-white hover:bg-[#193555] ring-2 ring-[#D6A83E]/55 ring-offset-1'
+                      : 'bg-[#10243A] text-white hover:bg-[#193555]',
+                  ].join(' ')}
                 >
                   {loading
                     ? 'Processing...'
+                    : mode === 'signup' && avatarPhase === 'uploading'
+                    ? 'Uploading profile photo...'
                     : mode === 'signup'
                     ? 'Create Customer Account'
                     : 'Sign In to Customer Portal'}
@@ -775,7 +873,24 @@ export function CustomerAuthPage({
               </div>
             </>
           )}
+          </div>
         </div>
+
+        {/* Right Column: Live Profile Preview Card */}
+        {isSignupWorkspace && (
+          <div className="lg:sticky lg:top-8">
+            <LiveProfilePreviewCard
+              fullName={signupConfirmation?.user?.name || fullName}
+              companyName={signupConfirmation?.user?.companyName || companyName}
+              email={signupConfirmation?.user?.email || email}
+              avatarUrl={avatarPreviewUrl || signupConfirmation?.user?.avatarUrl || null}
+              uploadProgress={avatarProgress}
+              uploadPhase={avatarPhase}
+              shimmerKey={shimmerKey}
+              isAccountCreated={Boolean(signupConfirmation)}
+            />
+          </div>
+        )}
       </div>
     </div>
   );
@@ -789,11 +904,13 @@ export function DriverAuthPage({
   mode: 'login' | 'signup';
   onNavigate: (path: string) => void;
 }) {
-  const { user, setSession, logoutReason, timedOutRole, clearLogoutNotice } = useAuth();
+  const { user, setSession, idleTimeoutSeconds, logoutReason, timedOutRole, clearLogoutNotice } =
+    useAuth();
   const [forgotMode, setForgotMode] = useState(false);
   const showIdleNotice =
     (logoutReason === 'inactivity' && (!timedOutRole || timedOutRole === 'driver')) ||
     new URLSearchParams(window.location.search).get('reason') === 'idle';
+  const idleDurationLabel = formatIdleDurationLabel(idleTimeoutSeconds);
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -813,9 +930,6 @@ export function DriverAuthPage({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cfTurnstileToken, setCfTurnstileToken] = useState('');
-  const passkeyEnv = getPasskeyEnvironmentStatus('publickey-credentials-get');
-  const [passkeyIframeBlocked, setPasskeyIframeBlocked] = useState(passkeyEnv.blockedByIframePolicy);
-  const webAuthnAvailable = passkeyEnv.supported;
 
   useEffect(() => {
     setError(null);
@@ -831,24 +945,6 @@ export function DriverAuthPage({
       onNavigate(dashboardForUser(user));
     }
   }, [user, onNavigate]);
-
-  const handleDriverPasskey = async () => {
-    setError(null);
-    setLoading(true);
-    try {
-      const result = await authenticateWithPasskey('driver', email);
-      setPasskeyIframeBlocked(false);
-      setSession(result.token, result.user);
-      onNavigate('/driver/dashboard');
-    } catch (err: any) {
-      if (err instanceof PasskeyIframeBlockedError) {
-        setPasskeyIframeBlocked(true);
-      }
-      setError(err?.message || 'Passkey sign-in failed.');
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1050,8 +1146,8 @@ export function DriverAuthPage({
                   <div className="flex items-start gap-2">
                     <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
                     <span>
-                      You were automatically signed out after 15 minutes of inactivity for your
-                      session security.
+                      You were signed out after {idleDurationLabel} of inactivity for your session
+                      security.
                     </span>
                   </div>
                   <button
@@ -1067,16 +1163,6 @@ export function DriverAuthPage({
               {error && (
                 <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-md space-y-1.5">
                   <p>{error}</p>
-                  {passkeyIframeBlocked && typeof window !== 'undefined' && (
-                    <a
-                      href={window.location.href}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-block font-semibold underline text-[#10243A]"
-                    >
-                      Open Standalone Browser Tab to Use Passkey →
-                    </a>
-                  )}
                 </div>
               )}
 
@@ -1240,17 +1326,6 @@ export function DriverAuthPage({
                     ? 'Submit Driver Registration'
                     : 'Sign In to Driver Portal'}
                 </button>
-                {mode === 'login' && webAuthnAvailable && (
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={() => void handleDriverPasskey()}
-                    className="w-full py-2.5 px-4 border border-slate-300 rounded-md text-xs font-semibold text-[#10243A] hover:bg-slate-50 transition-colors cursor-pointer inline-flex items-center justify-center gap-2"
-                  >
-                    <Fingerprint className="w-4 h-4 text-[#D6A83E]" />
-                    Sign In with Passkey
-                  </button>
-                )}
               </form>
 
               <div className="pt-3 border-t border-slate-200 flex items-center justify-between text-xs text-slate-600">
@@ -1288,16 +1363,26 @@ export function DriverAuthPage({
 
 /* ---------------- ADMIN PORTAL LOGIN (NO PUBLIC SIGNUP) ---------------- */
 export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => void }) {
-  const { user, signInWithGoogle, setSession, logout, logoutReason, timedOutRole, clearLogoutNotice } =
-    useAuth();
+  const {
+    user,
+    signInWithGoogle,
+    setSession,
+    logout,
+    idleTimeoutSeconds,
+    logoutReason,
+    timedOutRole,
+    clearLogoutNotice,
+  } = useAuth();
   const [forgotMode, setForgotMode] = useState(false);
   const showIdleNotice =
     (logoutReason === 'inactivity' && (!timedOutRole || timedOutRole === 'admin')) ||
     new URLSearchParams(window.location.search).get('reason') === 'idle';
+  const idleDurationLabel = formatIdleDurationLabel(idleTimeoutSeconds);
 
   const [email, setEmail] = useState('');
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
+  const [keepSignedIn, setKeepSignedIn] = useState(false);
   const [needsAdminClaim, setNeedsAdminClaim] = useState(false);
   const [smtpConfigured, setSmtpConfigured] = useState(false);
   const [otpStepEmail, setOtpStepEmail] = useState<string | null>(null);
@@ -1306,12 +1391,15 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
   const [pendingOtpSession, setPendingOtpSession] = useState<{
     token: string;
     user: any;
+    persistent?: boolean;
+    idleTimeoutSeconds?: number;
   } | null>(null);
   const [passwordNotSet, setPasswordNotSet] = useState(false);
   const [cfTurnstileToken, setCfTurnstileToken] = useState('');
   const [turnstileStatus, setTurnstileStatus] = useState({ required: false, errored: false });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [googleAuthError, setGoogleAuthError] = useState<unknown>(null);
   const postLoginPathRef = React.useRef('/admin/dashboard');
   const [setupStatusState, setSetupStatusState] = useState<'checking' | 'ready' | 'error'>(
     'checking'
@@ -1319,9 +1407,6 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
   const [apiConnectionError, setApiConnectionError] = useState<string | null>(null);
   const [dbConfigured, setDbConfigured] = useState<boolean | null>(null);
   const [isProxyRoutingError, setIsProxyRoutingError] = useState(false);
-  const passkeyEnv = getPasskeyEnvironmentStatus('publickey-credentials-get');
-  const [passkeyIframeBlocked, setPasskeyIframeBlocked] = useState(false);
-  const webAuthnAvailable = passkeyEnv.supported;
 
   const isProxyOrNetworkMessage = React.useCallback((message: string) => {
     const lower = message.toLowerCase();
@@ -1418,12 +1503,12 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
 
   const handleGoogleAdmin = async (targetPath = '/admin/dashboard') => {
     setError(null);
+    setGoogleAuthError(null);
     setPasswordNotSet(false);
-    setPasskeyIframeBlocked(false);
     postLoginPathRef.current = targetPath;
     setLoading(true);
     try {
-      const logged = await signInWithGoogle();
+      const logged = await signInWithGoogle(keepSignedIn);
       if (!logged.isOwner) {
         await logout();
         postLoginPathRef.current = '/admin/dashboard';
@@ -1435,42 +1520,9 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
       onNavigate(targetPath);
     } catch (err: any) {
       postLoginPathRef.current = '/admin/dashboard';
-      if (err?.code === 'auth/unauthorized-domain') {
-        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
-        setError(
-          `Owner Google Sign-In is not authorized for "${host}" in Firebase Authentication yet. Add "${host}" in Firebase Console → Project "direct-drake-bl37k" → Authentication → Settings → Authorized domains, or sign in with your administrator email and password below.`
-        );
-        return;
-      }
       const msg = err?.message || 'Owner Google Sign-In failed.';
       if (!syncConnectionFailure(msg)) {
-        setError(msg);
-      }
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleAdminPasskey = async () => {
-    setError(null);
-    setPasskeyIframeBlocked(false);
-    setLoading(true);
-    try {
-      const result = await authenticateWithPasskey('admin', email);
-      if (!result.user?.isOwner) {
-        setError('Access denied: Only the account owner can access the Admin Portal.');
-        return;
-      }
-      setPasskeyIframeBlocked(false);
-      setSession(result.token, result.user);
-      onNavigate('/admin/dashboard');
-    } catch (err: any) {
-      if (err instanceof PasskeyIframeBlockedError) {
-        setPasskeyIframeBlocked(true);
-      }
-      const msg = err?.message || 'Passkey sign-in failed.';
-      if (!syncConnectionFailure(msg)) {
-        setError(msg);
+        setGoogleAuthError(err);
       }
     } finally {
       setLoading(false);
@@ -1514,13 +1566,23 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
           'Content-Type': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
         },
-        body: JSON.stringify({ email: otpStepEmail, otp: submittedCode, otpChallengeToken }),
+        body: JSON.stringify({
+          email: otpStepEmail,
+          otp: submittedCode,
+          otpChallengeToken,
+          keepSignedIn,
+        }),
       });
       if (!res.ok) {
         setError(data.error || 'OTP verification failed.');
         return false;
       }
-      setPendingOtpSession({ token: data.token, user: data.user });
+      setPendingOtpSession({
+        token: data.token,
+        user: data.user,
+        persistent: data.persistent,
+        idleTimeoutSeconds: data.idleTimeoutSeconds,
+      });
       return true;
     } catch (err: any) {
       setError(err.message || 'OTP verification failed.');
@@ -1531,12 +1593,12 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    setPasskeyIframeBlocked(false);
+    setGoogleAuthError(null);
     setPasswordNotSet(false);
     if (!needsAdminClaim && turnstileStatus.required && !cfTurnstileToken) {
       setError(
         turnstileStatus.errored
-          ? 'Cloudflare Turnstile verification failed or could not connect. Click Retry above or use Owner Google Sign-In / Passkey.'
+          ? 'Cloudflare Turnstile verification failed or could not connect. Click Retry above or use Owner Google Sign-In.'
           : 'Please wait for or complete the Cloudflare Turnstile verification check before signing in.'
       );
       return;
@@ -1554,8 +1616,8 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
         },
         body: JSON.stringify(
           needsAdminClaim
-            ? { email: trimmedEmail, name: name.trim(), password, cfTurnstileToken }
-            : { email: trimmedEmail, password, cfTurnstileToken }
+            ? { email: trimmedEmail, name: name.trim(), password, keepSignedIn, cfTurnstileToken }
+            : { email: trimmedEmail, password, keepSignedIn, cfTurnstileToken }
         ),
       });
       if (!res.ok) {
@@ -1568,7 +1630,10 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
         setOtpChallengeToken(data.otpChallengeToken || null);
         startOtpCooldown(data.cooldownSeconds ?? 60);
       } else {
-        setSession(data.token, data.user);
+        setSession(data.token, data.user, {
+          persistent: data.persistent ?? keepSignedIn,
+          idleTimeoutSeconds: data.idleTimeoutSeconds,
+        });
         onNavigate('/admin/dashboard');
       }
     } catch (err: any) {
@@ -1601,7 +1666,10 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
         }}
         onContinue={() => {
           if (pendingOtpSession) {
-            setSession(pendingOtpSession.token, pendingOtpSession.user);
+            setSession(pendingOtpSession.token, pendingOtpSession.user, {
+              persistent: pendingOtpSession.persistent ?? keepSignedIn,
+              idleTimeoutSeconds: pendingOtpSession.idleTimeoutSeconds,
+            });
             onNavigate('/admin/dashboard');
           }
         }}
@@ -1650,8 +1718,8 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
                   <div className="flex items-start gap-2">
                     <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
                     <span>
-                      You were automatically signed out after 15 minutes of inactivity for your
-                      session security.
+                      You were signed out after {idleDurationLabel} of inactivity for your session
+                      security.
                     </span>
                   </div>
                   <button
@@ -1715,31 +1783,16 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
                 </div>
               )}
 
+              {googleAuthError && (
+                <GoogleAuthErrorCard
+                  error={googleAuthError}
+                  onDismiss={() => setGoogleAuthError(null)}
+                />
+              )}
+
               {error && error !== apiConnectionError && (
                 <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-md space-y-2">
                   <p>{error}</p>
-                  {passkeyIframeBlocked && typeof window !== 'undefined' && (
-                    <a
-                      href={window.location.href}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-block font-semibold underline text-[#10243A]"
-                    >
-                      Open Standalone Browser Tab to Use Passkey →
-                    </a>
-                  )}
-                  {typeof window !== 'undefined' &&
-                    window.top !== window.self &&
-                    error.toLowerCase().includes('popup was blocked') && (
-                      <a
-                        href={window.location.href}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-block font-semibold underline text-[#10243A]"
-                      >
-                        Open Standalone Browser Tab for Google Sign-In →
-                      </a>
-                    )}
                   {passwordNotSet && (
                     <div className="flex flex-wrap items-center gap-2 pt-0.5">
                       <button
@@ -1791,17 +1844,6 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
                     >
                       Owner Google Sign-In
                     </button>
-                    {webAuthnAvailable && (
-                      <button
-                        type="button"
-                        disabled={loading}
-                        onClick={() => void handleAdminPasskey()}
-                        className="w-full py-2.5 px-4 border border-slate-300 rounded-md text-xs font-semibold text-[#10243A] hover:bg-slate-50 transition-colors cursor-pointer inline-flex items-center justify-center gap-2"
-                      >
-                        <Fingerprint className="w-4 h-4 text-[#D6A83E]" />
-                        Sign In with Passkey
-                      </button>
-                    )}
                   </div>
                   <div className="relative flex items-center justify-center">
                     <div className="border-t border-slate-200 w-full" />
@@ -1879,6 +1921,22 @@ export function AdminLoginPage({ onNavigate }: { onNavigate: (path: string) => v
                       className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
                     />
                   </div>
+
+                  <label className="flex items-start gap-2.5 p-2.5 bg-[#F2F5F8] border border-slate-200 rounded-md cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={keepSignedIn}
+                      onChange={(e) => setKeepSignedIn(e.target.checked)}
+                      className="mt-0.5 rounded border-slate-300 text-[#10243A] focus:ring-[#10243A]"
+                    />
+                    <span className="text-xs text-[#10243A] leading-snug">
+                      <strong className="block">Keep me signed in on this device</strong>
+                      <span className="text-[11px] text-slate-500">
+                        Stay signed in for 30 days on this trusted browser; otherwise signs out
+                        after {idleDurationLabel} of inactivity.
+                      </span>
+                    </span>
+                  </label>
 
                   <p className="text-[11px] text-slate-500">
                     {setupStatusState === 'checking'

@@ -12,9 +12,11 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import { resolveApiUrl } from './http';
 import {
   clearWorkspaceAccessToken,
   getWorkspaceAccessToken,
+  getWorkspaceUser,
   initWorkspaceAuth,
   SCOPES,
   workspaceGoogleSignIn,
@@ -25,6 +27,7 @@ export { SCOPES };
 export const initFormsAuth = initWorkspaceAuth;
 export const formsGoogleSignIn = workspaceGoogleSignIn;
 export const getFormsAccessToken = getWorkspaceAccessToken;
+export const getFormsUser = getWorkspaceUser;
 export const clearFormsAccessToken = clearWorkspaceAccessToken;
 export const formsLogout = workspaceLogout;
 
@@ -443,17 +446,44 @@ export function subscribePinnedForms(
   );
 }
 
+export async function loadPinnedFormsFromServer(
+  authHeaders?: Record<string, string>
+): Promise<PinnedFormWorkspace[]> {
+  try {
+    const res = await fetch(resolveApiUrl('/api/admin/workspace/pins'), {
+      credentials: 'include',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        ...(authHeaders || {}),
+      },
+    });
+    if (!res.ok) return [];
+    const data = (await res.json().catch(() => ({}))) as { forms?: any[] };
+    return Array.isArray(data.forms)
+      ? data.forms.map((raw) => ({
+          id: String(raw.id || `db_${raw.formId}`),
+          ownerId: String(raw.ownerId || ''),
+          formId: String(raw.formId || ''),
+          title: String(raw.title || 'Untitled Form'),
+          category: (FORM_CATEGORIES.includes(raw.category)
+            ? raw.category
+            : 'Container Quote Intake') as FormCategory,
+          responderUri: String(raw.responderUri || ''),
+          status: raw.status === 'archived' ? 'archived' : 'active',
+        }))
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function pinFormToFirestore(params: {
   formId: string;
   title: string;
   category: FormCategory;
   responderUri?: string;
+  authHeaders?: Record<string, string>;
 }): Promise<string> {
-  const currentUser = auth.currentUser;
-  if (!currentUser) {
-    throw new Error('Please sign in with Google before saving forms to Firestore.');
-  }
-
   const cleanFormId = params.formId.trim();
   if (!FORM_ID_REGEX.test(cleanFormId)) {
     throw new Error('Invalid Form ID format.');
@@ -465,6 +495,38 @@ export async function pinFormToFirestore(params: {
   const safeResponderUri = isValidGoogleFormResponderUri(candidateUri)
     ? candidateUri.slice(0, 500)
     : fallbackUri.slice(0, 500);
+
+  // Always persist to server PostgreSQL database so workspace pins work reliably with GIS OAuth
+  let dbPinId = `db_${cleanFormId}`;
+  try {
+    const res = await fetch(resolveApiUrl('/api/admin/workspace/pins'), {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        ...(params.authHeaders || {}),
+      },
+      body: JSON.stringify({
+        kind: 'form',
+        formId: cleanFormId,
+        title: cleanTitle,
+        category: params.category,
+        responderUri: safeResponderUri,
+      }),
+    });
+    if (res.ok) {
+      const json = (await res.json().catch(() => ({}))) as { pin?: { id?: string } };
+      if (json.pin?.id) dbPinId = json.pin.id;
+    }
+  } catch {
+    // Non-blocking DB fallback sync
+  }
+
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    return dbPinId;
+  }
 
   const docId = `${currentUser.uid.slice(0, 24)}_${cleanFormId.slice(0, 96)}`.replace(
     /[^a-zA-Z0-9_-]/g,
@@ -500,7 +562,29 @@ export async function pinFormToFirestore(params: {
   }
 }
 
-export async function archivePinnedFormInFirestore(workspaceDocId: string): Promise<void> {
+export async function archivePinnedFormInFirestore(
+  workspaceDocId: string,
+  authHeaders?: Record<string, string>
+): Promise<void> {
+  if (workspaceDocId.startsWith('db_') || !auth.currentUser) {
+    const res = await fetch(
+      resolveApiUrl(`/api/admin/workspace/pins/form/${encodeURIComponent(workspaceDocId)}`),
+      {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(authHeaders || {}),
+        },
+        body: JSON.stringify({ status: 'archived' }),
+      }
+    );
+    if (!res.ok) {
+      throw new Error('Unable to archive saved form.');
+    }
+    return;
+  }
   const path = `formsWorkspaces/${workspaceDocId}`;
   try {
     await updateDoc(doc(db, 'formsWorkspaces', workspaceDocId), {
@@ -512,7 +596,27 @@ export async function archivePinnedFormInFirestore(workspaceDocId: string): Prom
   }
 }
 
-export async function deletePinnedFormFromFirestore(workspaceDocId: string): Promise<void> {
+export async function deletePinnedFormFromFirestore(
+  workspaceDocId: string,
+  authHeaders?: Record<string, string>
+): Promise<void> {
+  if (workspaceDocId.startsWith('db_') || !auth.currentUser) {
+    const res = await fetch(
+      resolveApiUrl(`/api/admin/workspace/pins/form/${encodeURIComponent(workspaceDocId)}`),
+      {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(authHeaders || {}),
+        },
+      }
+    );
+    if (!res.ok) {
+      throw new Error('Unable to remove saved form.');
+    }
+    return;
+  }
   const path = `formsWorkspaces/${workspaceDocId}`;
   try {
     await deleteDoc(doc(db, 'formsWorkspaces', workspaceDocId));

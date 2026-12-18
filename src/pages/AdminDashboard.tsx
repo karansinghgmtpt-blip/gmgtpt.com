@@ -9,6 +9,7 @@ import {
   YAxis,
 } from 'recharts';
 import {
+  AlertTriangle,
   Ban,
   BarChart3,
   BookOpen,
@@ -44,14 +45,27 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
+import { Clock } from 'lucide-react';
+import { formatIdleDurationLabel, useAuth } from '../context/AuthContext';
 import { useSite } from '../context/SiteContext';
 import { safeParseJson } from '../lib/http';
 import { downloadInvoicePdf, downloadQuotationPdf } from '../lib/pdf';
 import { SecurityCredentialsPanel } from '../components/SecurityCredentialsPanel';
+import { SensitiveReauthModal } from '../components/SensitiveReauthModal';
 import { GmailWorkspace } from '../components/GmailWorkspace';
+import { LetterAssemblyLoader } from '../components/LetterAssemblyLoader';
+import { GoogleIntegrationPanel } from '../components/GoogleIntegrationPanel';
+import {
+  PermanentGmailAutoReplyPanel,
+  type AutoReplyStatusResponse,
+} from '../components/PermanentGmailAutoReplyPanel';
 import { FormsWorkspace } from '../components/FormsWorkspace';
 import { DocsWorkspace } from '../components/DocsWorkspace';
+import {
+  fetchResolvedGoogleClientConfig,
+  MISSING_CLIENT_ID_BANNER,
+  type ResolvedGoogleClientConfig,
+} from '../lib/googleWorkspaceAuth';
 import { FirestoreErrorBoundary } from '../components/FirestoreErrorBoundary';
 import { AdminDispatchPanel, type NewTripDraft } from '../components/AdminDispatchPanel';
 import { LocationAutocompleteInput } from '../components/LocationAutocompleteInput';
@@ -115,8 +129,19 @@ const MODULES: Array<{ id: AdminModule; label: string; icon: React.ComponentType
 ];
 
 export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => void }) {
-  const { user, token, loading: authLoading, logout, apiFetch, setSession, updateUserState } =
-    useAuth();
+  const {
+    user,
+    token,
+    loading: authLoading,
+    logout,
+    signOutAllDevices,
+    apiFetch,
+    setSession,
+    updateUserState,
+    updateSessionPolicy,
+    idleTimeoutSeconds,
+    persistentSession,
+  } = useAuth();
   const { refreshSite } = useSite();
   const [active, setActive] = useState<AdminModule>(() => {
     try {
@@ -132,6 +157,10 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [reauthOpen, setReauthOpen] = useState(false);
+  const reauthResolverRef = React.useRef<((token: string | null) => void) | null>(null);
+  const [confirmSignOutAll, setConfirmSignOutAll] = useState(false);
+  const [signingOutAll, setSigningOutAll] = useState(false);
 
   // State across modules
   const [stats, setStats] = useState<any>({});
@@ -179,32 +208,9 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
     synced: Record<string, number>;
     error?: string;
   } | null>(null);
-  const [autoReplyStatus, setAutoReplyStatus] = useState<{
-    counts: { sent: number; skipped: number; failed: number };
-    smtpConfigured: boolean;
-    smtpIssue: string | null;
-    dnsAuth?: {
-      domain: string;
-      senderSource: string;
-      senderEmail: string;
-      domainExists: boolean;
-      spf: { present: boolean; record: string | null };
-      dkim: { present: boolean; selectors: Record<string, string> };
-      dmarc: { present: boolean; record: string | null };
-      readyForExternalRecipients: boolean;
-      warnings: string[];
-    };
-    logs: Array<{
-      id: number;
-      channel: string;
-      senderEmail: string;
-      senderName: string;
-      subject: string;
-      status: string;
-      skipReason: string | null;
-      createdAt: string;
-    }>;
-  } | null>(null);
+  const [autoReplyStatus, setAutoReplyStatus] = useState<AutoReplyStatusResponse | null>(null);
+  const [googleClientConfig, setGoogleClientConfig] =
+    useState<ResolvedGoogleClientConfig | null>(null);
 
   // Directory governance state
   const [directoryCounts, setDirectoryCounts] = useState({
@@ -310,6 +316,34 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
     setNotice(msg);
     setTimeout(() => setNotice(null), 4000);
   };
+
+  const requestAdminReauthToken = useCallback((): Promise<string | null> => {
+    return new Promise((resolve) => {
+      reauthResolverRef.current = resolve;
+      setReauthOpen(true);
+    });
+  }, []);
+
+  const sensitiveApiFetch = useCallback(
+    async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const res = await apiFetch(input, init);
+      if (res.status !== 428) {
+        return res;
+      }
+      const data = await safeParseJson(res.clone());
+      if (!data?.requireReauth) {
+        return res;
+      }
+      const reauthToken = await requestAdminReauthToken();
+      if (!reauthToken) {
+        return res;
+      }
+      const retryHeaders = new Headers(init.headers || {});
+      retryHeaders.set('X-Admin-Reauth', reauthToken);
+      return apiFetch(input, { ...init, headers: retryHeaders });
+    },
+    [apiFetch, requestAdminReauthToken]
+  );
 
   const handleAcceptBooking = async (b: BookingRecord) => {
     if (bookingActionId === b.id) return;
@@ -455,6 +489,12 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
     }
   }, [apiFetch]);
 
+  const refreshGoogleClientConfig = useCallback(() => {
+    void fetchResolvedGoogleClientConfig(true)
+      .then((cfg) => setGoogleClientConfig(cfg))
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     if (authLoading) return;
     if (!user) {
@@ -463,7 +503,8 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
     }
     if (!user.isOwner) return;
     void loadAll();
-  }, [authLoading, user, loadAll, onNavigate]);
+    refreshGoogleClientConfig();
+  }, [authLoading, user, loadAll, onNavigate, refreshGoogleClientConfig]);
 
   const handleUserStatusAction = async (
     userId: number,
@@ -504,7 +545,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
     setActionLoadingId(userId);
     setError(null);
     try {
-      const res = await apiFetch(`/api/admin/users/${userId}`, {
+      const res = await sensitiveApiFetch(`/api/admin/users/${userId}`, {
         method: 'DELETE',
       });
       const data = await safeParseJson(res);
@@ -660,8 +701,8 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
   if (authLoading) {
     return (
       <div className="min-h-screen bg-[#F2F5F8] flex items-center justify-center p-6">
-        <div className="bg-white border border-slate-200 rounded-lg px-6 py-5 text-sm text-slate-600">
-          Verifying administrator session...
+        <div className="bg-white border border-slate-200 rounded-lg px-8 py-7">
+          <LetterAssemblyLoader size="md" theme="light" label="Verifying administrator session..." />
         </div>
       </div>
     );
@@ -815,9 +856,25 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
           </div>
         )}
 
+        {googleClientConfig && !googleClientConfig.isValid && (
+          <div className="p-3.5 bg-amber-50 border border-amber-300 text-amber-950 text-xs rounded-md flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 font-semibold">
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+              <span>{MISSING_CLIENT_ID_BANNER}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActive('settings')}
+              className="px-3 py-1.5 bg-[#10243A] text-white text-[11px] font-semibold rounded hover:bg-[#193555] cursor-pointer"
+            >
+              Open Settings (14)
+            </button>
+          </div>
+        )}
+
         {loading ? (
-          <div className="bg-white border border-slate-200 rounded-lg p-10 text-sm text-slate-500">
-            Loading operations console...
+          <div className="bg-white border border-slate-200 rounded-lg p-12 flex items-center justify-center">
+            <LetterAssemblyLoader size="md" theme="light" label="Loading operations console..." />
           </div>
         ) : (
           <>
@@ -1679,13 +1736,16 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                             <button
                               type="button"
                               onClick={async () => {
-                                const res = await apiFetch(`/api/admin/fleet/${u.id}`, {
+                                const res = await sensitiveApiFetch(`/api/admin/fleet/${u.id}`, {
                                   method: 'DELETE',
                                 });
                                 if (res.ok) {
                                   flash(`Removed ${u.unitCode}.`);
                                   await loadAll();
                                   await refreshSite();
+                                } else {
+                                  const d = await safeParseJson(res);
+                                  if (d?.error) setError(d.error);
                                 }
                               }}
                               className="text-rose-700 hover:underline inline-flex items-center gap-1 cursor-pointer"
@@ -2324,10 +2384,18 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                             <button
                               type="button"
                               onClick={async () => {
-                                await apiFetch(`/api/admin/expenses/${ex.id}`, {
-                                  method: 'DELETE',
-                                });
-                                await loadAll();
+                                const res = await sensitiveApiFetch(
+                                  `/api/admin/expenses/${ex.id}`,
+                                  {
+                                    method: 'DELETE',
+                                  }
+                                );
+                                if (res.ok) {
+                                  await loadAll();
+                                } else {
+                                  const d = await safeParseJson(res);
+                                  if (d?.error) setError(d.error);
+                                }
                               }}
                               className="text-rose-700 hover:underline cursor-pointer"
                             >
@@ -2507,148 +2575,11 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                   )}
                 </div>
 
-                <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
-                    <div className="flex items-start gap-2.5">
-                      <Bot className="w-5 h-5 text-[#B68924] mt-0.5 shrink-0" />
-                      <div>
-                        <h3 className="font-display font-bold text-sm text-[#10243A]">
-                          Inquiry Auto-Reply Automation (All Senders)
-                        </h3>
-                        <p className="text-xs text-slate-600">
-                          Sends your exact enquiry thank-you confirmation back to any sender&apos;s own email once per inquiry, while blocking reply loops and no-reply bots.
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setActive('gmail')}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#10243A] text-[#10243A] rounded-md text-xs font-semibold hover:bg-slate-50 cursor-pointer"
-                    >
-                      <Mail className="w-3.5 h-3.5" />
-                      Open Dispatch Gmail Auto-Reply
-                    </button>
-                  </div>
-
-                  {autoReplyStatus && (
-                    <div className="space-y-3">
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                        <div className="bg-[#F2F5F8] border border-slate-200 rounded-md p-2.5">
-                          <p className="text-[11px] text-slate-500">Auto-Replies Sent</p>
-                          <p className="font-mono font-bold text-base text-emerald-700 tabular-nums">
-                            {autoReplyStatus.counts.sent}
-                          </p>
-                        </div>
-                        <div className="bg-[#F2F5F8] border border-slate-200 rounded-md p-2.5">
-                          <p className="text-[11px] text-slate-500">Skipped / Guarded</p>
-                          <p className="font-mono font-bold text-base text-[#10243A] tabular-nums">
-                            {autoReplyStatus.counts.skipped}
-                          </p>
-                        </div>
-                        <div className="bg-[#F2F5F8] border border-slate-200 rounded-md p-2.5">
-                          <p className="text-[11px] text-slate-500">Transport Failures</p>
-                          <p className="font-mono font-bold text-base text-rose-700 tabular-nums">
-                            {autoReplyStatus.counts.failed}
-                          </p>
-                        </div>
-                        <div className="bg-[#F2F5F8] border border-slate-200 rounded-md p-2.5">
-                          <p className="text-[11px] text-slate-500">Server Mail Transport</p>
-                          <p className="font-semibold text-xs mt-1 text-[#10243A]">
-                            {autoReplyStatus.smtpConfigured ? 'Active' : 'Needs SMTP/Resend or Gmail'}
-                          </p>
-                        </div>
-                      </div>
-
-                      {autoReplyStatus.dnsAuth && (
-                        <div className="p-3 rounded-md border border-slate-200 bg-slate-50 text-xs space-y-2">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="font-semibold text-[#10243A]">
-                              Sending Domain DNS Auth ({autoReplyStatus.dnsAuth.domain} · Sender: {autoReplyStatus.dnsAuth.senderEmail})
-                            </span>
-                            <div className="flex flex-wrap gap-1.5 font-mono text-[11px]">
-                              <span
-                                className={`px-2 py-0.5 rounded font-semibold ${
-                                  autoReplyStatus.dnsAuth.spf.present
-                                    ? 'bg-emerald-100 text-emerald-800'
-                                    : 'bg-rose-100 text-rose-800'
-                                }`}
-                              >
-                                SPF: {autoReplyStatus.dnsAuth.spf.present ? 'OK' : 'Missing'}
-                              </span>
-                              <span
-                                className={`px-2 py-0.5 rounded font-semibold ${
-                                  autoReplyStatus.dnsAuth.dkim.present
-                                    ? 'bg-emerald-100 text-emerald-800'
-                                    : 'bg-rose-100 text-rose-800'
-                                }`}
-                              >
-                                DKIM: {autoReplyStatus.dnsAuth.dkim.present ? 'OK' : 'Missing'}
-                              </span>
-                              <span
-                                className={`px-2 py-0.5 rounded font-semibold ${
-                                  autoReplyStatus.dnsAuth.dmarc.present
-                                    ? 'bg-emerald-100 text-emerald-800'
-                                    : 'bg-rose-100 text-rose-800'
-                                }`}
-                              >
-                                DMARC: {autoReplyStatus.dnsAuth.dmarc.present ? 'OK' : 'Missing'}
-                              </span>
-                            </div>
-                          </div>
-                          {autoReplyStatus.dnsAuth.warnings.length > 0 && (
-                            <ul className="list-disc pl-4 space-y-0.5 text-amber-900">
-                              {autoReplyStatus.dnsAuth.warnings.map((w, idx) => (
-                                <li key={idx}>{w}</li>
-                              ))}
-                            </ul>
-                          )}
-                        </div>
-                      )}
-
-                      {!autoReplyStatus.smtpConfigured && autoReplyStatus.smtpIssue && (
-                        <div className="p-3 rounded-md bg-amber-50 border border-amber-200 text-amber-900 text-xs">
-                          <strong>Delivery note:</strong> {autoReplyStatus.smtpIssue} You can also sign into <strong>Dispatch Gmail</strong> to auto-reply from your connected business Gmail to any external address.
-                        </div>
-                      )}
-
-                      {autoReplyStatus.logs.length > 0 && (
-                        <div className="max-h-44 overflow-y-auto border border-slate-200 rounded-md divide-y divide-slate-200 text-xs">
-                          {autoReplyStatus.logs.slice(0, 15).map((item) => (
-                            <div
-                              key={item.id}
-                              className="px-3 py-2 flex flex-wrap items-center justify-between gap-2"
-                            >
-                              <div className="min-w-0">
-                                <span
-                                  className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold uppercase mr-2 ${
-                                    item.status === 'sent'
-                                      ? 'bg-emerald-100 text-emerald-800'
-                                      : item.status === 'failed'
-                                      ? 'bg-rose-100 text-rose-800'
-                                      : 'bg-slate-100 text-slate-700'
-                                  }`}
-                                >
-                                  {item.status}
-                                </span>
-                                <span className="font-mono font-medium text-[#10243A]">
-                                  {item.senderEmail}
-                                </span>
-                                <span className="text-slate-500">
-                                  {' '}
-                                  · {item.channel}
-                                  {item.skipReason ? ` (${item.skipReason})` : ''}
-                                </span>
-                              </div>
-                              <span className="font-mono text-[11px] text-slate-400">
-                                {new Date(item.createdAt).toLocaleString()}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
+                <PermanentGmailAutoReplyPanel
+                  status={autoReplyStatus}
+                  onStatusUpdated={(next) => setAutoReplyStatus(next)}
+                  onOpenDispatchGmail={() => setActive('gmail')}
+                />
 
                 <div className="bg-white border border-slate-200 rounded-lg overflow-x-auto">
                   <div className="p-4 border-b border-slate-200">
@@ -3027,27 +2958,209 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
             )}
 
             {/* 14. SETTINGS */}
-            {active === 'settings' && (
+            {active === 'settings' && (() => {
+              const idleTimeoutRow = settingsRows.find(
+                (r) => r.key === 'admin_session_idle_timeout_minutes'
+              );
+              const requireReauthRow = settingsRows.find(
+                (r) => r.key === 'admin_require_reauth_sensitive'
+              );
+              const idleMinutesVal = idleTimeoutRow?.value || String(Math.round(idleTimeoutSeconds / 60));
+              const requireReauthVal =
+                (requireReauthRow?.value || 'false').trim().toLowerCase() === 'true';
+
+              const setSettingDraftValue = (key: string, nextVal: string) => {
+                setSettingsRows((prev) => {
+                  const idx = prev.findIndex((r) => r.key === key);
+                  if (idx === -1) return [...prev, { key, value: nextVal }];
+                  const copy = [...prev];
+                  copy[idx] = { ...copy[idx], value: nextVal };
+                  return copy;
+                });
+              };
+
+              const saveSettingsItems = async (itemsToSave: Array<{ key: string; value: string }>) => {
+                setError(null);
+                const res = await sensitiveApiFetch('/api/admin/settings', {
+                  method: 'PUT',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ items: itemsToSave }),
+                });
+                const data = await safeParseJson(res);
+                if (!res.ok) {
+                  setError(data.error || 'Failed to save settings.');
+                  return;
+                }
+                if (Array.isArray(data.settings)) {
+                  setSettingsRows(data.settings);
+                }
+                if (typeof data.idleTimeoutSeconds === 'number') {
+                  updateSessionPolicy(data.idleTimeoutSeconds);
+                }
+                flash('Company VAT, accounting & admin security settings saved.');
+                await refreshSite();
+                await loadAll();
+              };
+
+              return (
               <div className="space-y-6">
+                {/* Google Integration (OAuth Client ID, Origins, Diagnostics & Connection) */}
+                <GoogleIntegrationPanel
+                  sensitiveApiFetch={sensitiveApiFetch}
+                  onConfigChanged={refreshGoogleClientConfig}
+                />
+
+                {/* Administrator Session & Security Controls */}
+                <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-5">
+                  <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-4">
+                    <div>
+                      <h2 className="font-display font-bold text-base text-[#10243A] flex items-center gap-2">
+                        <Clock className="w-4 h-4 text-[#D6A83E]" />
+                        Administrator Session &amp; Security Policy
+                      </h2>
+                      <p className="text-xs text-slate-600 mt-1">
+                        Current session mode:{' '}
+                        <strong className="text-[#10243A]">
+                          {persistentSession
+                            ? '30-Day Persistent Trusted Device (silent refresh rotation)'
+                            : `${formatIdleDurationLabel(idleTimeoutSeconds)} Inactivity Timeout`}
+                        </strong>
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {confirmSignOutAll ? (
+                        <div className="inline-flex items-center gap-2 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-md">
+                          <span className="text-[11px] font-semibold text-rose-900">
+                            Revoke all browsers &amp; devices?
+                          </span>
+                          <button
+                            type="button"
+                            disabled={signingOutAll}
+                            onClick={async () => {
+                              setSigningOutAll(true);
+                              await signOutAllDevices();
+                              setSigningOutAll(false);
+                              onNavigate('/admin/login');
+                            }}
+                            className="px-2.5 py-1 bg-rose-700 text-white text-[11px] font-semibold rounded cursor-pointer"
+                          >
+                            {signingOutAll ? 'Signing out...' : 'Confirm'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmSignOutAll(false)}
+                            className="px-2 py-1 border border-slate-300 bg-white text-[11px] rounded cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmSignOutAll(true)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-rose-300 text-rose-800 bg-rose-50 hover:bg-rose-100 rounded-md text-xs font-semibold cursor-pointer"
+                        >
+                          <LogOut className="w-3.5 h-3.5" />
+                          Sign out of all devices
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="bg-[#F2F5F8] border border-slate-200 rounded-md p-4 space-y-2.5">
+                      <label className="block text-xs font-bold text-[#10243A]">
+                        Inactivity Timeout (Minutes)
+                      </label>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="number"
+                          min={5}
+                          max={43200}
+                          value={idleMinutesVal}
+                          onChange={(e) =>
+                            setSettingDraftValue('admin_session_idle_timeout_minutes', e.target.value)
+                          }
+                          className="w-28 px-3 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                        />
+                        {[
+                          { label: '1h', mins: '60' },
+                          { label: '4h', mins: '240' },
+                          { label: '8h (Default)', mins: '480' },
+                          { label: '24h', mins: '1440' },
+                        ].map((preset) => (
+                          <button
+                            key={preset.mins}
+                            type="button"
+                            onClick={() =>
+                              setSettingDraftValue('admin_session_idle_timeout_minutes', preset.mins)
+                            }
+                            className={`px-2.5 py-1 rounded text-[11px] font-semibold border cursor-pointer ${
+                              idleMinutesVal === preset.mins
+                                ? 'bg-[#10243A] text-white border-[#10243A]'
+                                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                      <p className="text-[11px] text-slate-500">
+                        Applies when &quot;Keep me signed in on this device&quot; is unticked.
+                        Active clicks, typing, navigation, and API calls reset this timer.
+                      </p>
+                    </div>
+
+                    <div className="bg-[#F2F5F8] border border-slate-200 rounded-md p-4 flex flex-col justify-between gap-3">
+                      <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={requireReauthVal}
+                          onChange={(e) =>
+                            setSettingDraftValue(
+                              'admin_require_reauth_sensitive',
+                              e.target.checked ? 'true' : 'false'
+                            )
+                          }
+                          className="mt-0.5 rounded border-slate-300 text-[#10243A]"
+                        />
+                        <span className="text-xs text-[#10243A]">
+                          <strong className="block">Require re-login for sensitive actions</strong>
+                          <span className="text-[11px] text-slate-500">
+                            Prompts for password or authenticator code before changing
+                            admin emails/settings, changing passwords, or deleting accounts/fleet.
+                          </span>
+                        </span>
+                      </label>
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void saveSettingsItems([
+                              {
+                                key: 'admin_session_idle_timeout_minutes',
+                                value: idleMinutesVal,
+                              },
+                              {
+                                key: 'admin_require_reauth_sensitive',
+                                value: requireReauthVal ? 'true' : 'false',
+                              },
+                            ])
+                          }
+                          className="px-4 py-1.5 bg-[#10243A] text-white text-xs font-semibold rounded-md hover:bg-[#193555] cursor-pointer"
+                        >
+                          Save Session Policy
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                </div>
+
                 <form
-                  onSubmit={async (e) => {
+                  onSubmit={(e) => {
                     e.preventDefault();
-                    setError(null);
-                    const res = await apiFetch('/api/admin/settings', {
-                      method: 'PUT',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ items: settingsRows }),
-                    });
-                    const data = await safeParseJson(res);
-                    if (!res.ok) {
-                      setError(data.error || 'Failed to save settings.');
-                      return;
-                    }
-                    if (Array.isArray(data.settings)) {
-                      setSettingsRows(data.settings);
-                    }
-                    flash('Company VAT, accounting & admin access settings saved.');
-                    await refreshSite();
+                    void saveSettingsItems(settingsRows);
                   }}
                   className="bg-white border border-slate-200 rounded-lg p-6 space-y-4"
                 >
@@ -3347,7 +3460,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                       <p>
                         <strong>Session Idle Timeout:</strong>{' '}
                         {securityStatus.controls?.sessionIdleTimeout ||
-                          '15 minutes inactivity auto-logout'}
+                          '8 hours inactivity auto-logout (30-day persistent device option)'}
                       </p>
                       <p className="md:col-span-2">
                         <strong>HTTP Security Headers:</strong>{' '}
@@ -3401,7 +3514,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                     }
                     setPwSubmitting(true);
                     try {
-                      const res = await apiFetch('/api/auth/change-password', {
+                      const res = await sensitiveApiFetch('/api/auth/change-password', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify(pwForm),
@@ -3498,12 +3611,13 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                   </button>
                 </form>
               </div>
-            )}
+              );
+            })()}
 
             {active === 'gmail' && (
               <div className="space-y-4">
                 <FirestoreErrorBoundary>
-                  <GmailWorkspace embedded />
+                  <GmailWorkspace embedded onOpenSettings={() => setActive('settings')} />
                 </FirestoreErrorBoundary>
               </div>
             )}
@@ -3511,7 +3625,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
             {active === 'forms' && (
               <div className="space-y-4">
                 <FirestoreErrorBoundary>
-                  <FormsWorkspace embedded />
+                  <FormsWorkspace embedded onOpenSettings={() => setActive('settings')} />
                 </FirestoreErrorBoundary>
               </div>
             )}
@@ -3519,7 +3633,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
             {active === 'docs' && (
               <div className="space-y-4">
                 <FirestoreErrorBoundary>
-                  <DocsWorkspace embedded />
+                  <DocsWorkspace embedded onOpenSettings={() => setActive('settings')} />
                 </FirestoreErrorBoundary>
               </div>
             )}
@@ -3697,6 +3811,21 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
             </div>
           </div>
         )}
+
+        <SensitiveReauthModal
+          open={reauthOpen}
+          hasPassword={user?.hasPassword}
+          onCancel={() => {
+            setReauthOpen(false);
+            reauthResolverRef.current?.(null);
+            reauthResolverRef.current = null;
+          }}
+          onVerified={(reauthToken) => {
+            setReauthOpen(false);
+            reauthResolverRef.current?.(reauthToken);
+            reauthResolverRef.current = null;
+          }}
+        />
       </main>
     </div>
   );

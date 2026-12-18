@@ -21,6 +21,7 @@ import { useAuth } from '../context/AuthContext';
 import { auth, storage } from '../lib/firebase';
 import { safeParseJson } from '../lib/http';
 import { downloadInvoicePdf } from '../lib/pdf';
+import { LetterAssemblyLoader } from './LetterAssemblyLoader';
 import type {
   BookingRecord,
   CustomerDocumentCategory,
@@ -872,8 +873,8 @@ export function CustomerDocumentCenter({
 
       {/* Document Grid / List */}
       {loading ? (
-        <div className="py-10 text-center text-xs text-slate-500">
-          Loading your Document Center...
+        <div className="py-12 flex items-center justify-center">
+          <LetterAssemblyLoader size="md" theme="light" label="Loading your Document Center..." />
         </div>
       ) : filteredDocuments.length === 0 ? (
         <div className="border border-dashed border-slate-300 rounded-lg p-10 text-center space-y-3 bg-[#F8FAFC]">
@@ -1086,7 +1087,7 @@ export function CustomerDocumentCenter({
             </div>
             <div className="flex-1 bg-slate-100 p-4 overflow-auto flex items-center justify-center min-h-[420px]">
               {previewLoading || !previewUrl ? (
-                <p className="text-xs text-slate-600">Loading secure document preview...</p>
+                <LetterAssemblyLoader size="md" theme="light" label="Loading secure document preview..." />
               ) : previewDoc.mimeType === 'application/pdf' ? (
                 <iframe
                   src={previewUrl}

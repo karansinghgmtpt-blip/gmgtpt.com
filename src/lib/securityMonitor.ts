@@ -3,7 +3,9 @@ import fs from 'fs';
 import path from 'path';
 import { logAudit } from '../db/repository.ts';
 import {
+  formatIdleDurationLabel,
   getActiveLockedAccountCount,
+  getInactivityTimeoutSeconds,
   isClamAvEnabled,
   isSafeExternalWebhookUrl,
   isTurnstileConfigured,
@@ -235,7 +237,7 @@ export function getSecurityMonitoringSnapshot() {
       ],
       uploadMalwareScanner: true,
       accountLockoutPolicy: '5 failed attempts / 15-minute persistent lock',
-      sessionIdleTimeout: '15 minutes inactivity auto-logout (Customer, Driver, Admin)',
+      sessionIdleTimeout: `${formatIdleDurationLabel(getInactivityTimeoutSeconds())} inactivity auto-logout (30-day persistent device option)`,
     },
   };
 }

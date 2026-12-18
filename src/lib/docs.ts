@@ -13,9 +13,11 @@ import {
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { ensureFirestoreUserProfile } from './forms';
+import { resolveApiUrl } from './http';
 import {
   clearWorkspaceAccessToken,
   getWorkspaceAccessToken,
+  getWorkspaceUser,
   initWorkspaceAuth,
   SCOPES,
   workspaceGoogleSignIn,
@@ -26,6 +28,7 @@ export { SCOPES, ensureFirestoreUserProfile };
 export const initDocsAuth = initWorkspaceAuth;
 export const docsGoogleSignIn = workspaceGoogleSignIn;
 export const getDocsAccessToken = getWorkspaceAccessToken;
+export const getDocsUser = getWorkspaceUser;
 export const clearDocsAccessToken = clearWorkspaceAccessToken;
 export const docsLogout = workspaceLogout;
 
@@ -378,17 +381,44 @@ export function subscribePinnedDocs(
   );
 }
 
+export async function loadPinnedDocsFromServer(
+  authHeaders?: Record<string, string>
+): Promise<PinnedDocWorkspace[]> {
+  try {
+    const res = await fetch(resolveApiUrl('/api/admin/workspace/pins'), {
+      credentials: 'include',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        ...(authHeaders || {}),
+      },
+    });
+    if (!res.ok) return [];
+    const data = (await res.json().catch(() => ({}))) as { docs?: any[] };
+    return Array.isArray(data.docs)
+      ? data.docs.map((raw) => ({
+          id: String(raw.id || `db_${raw.documentId}`),
+          ownerId: String(raw.ownerId || ''),
+          documentId: String(raw.documentId || ''),
+          title: String(raw.title || 'Untitled Doc'),
+          category: (DOC_CATEGORIES.includes(raw.category)
+            ? raw.category
+            : 'Operations SOP') as DocCategory,
+          documentUrl: String(raw.documentUrl || ''),
+          status: raw.status === 'archived' ? 'archived' : 'active',
+        }))
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function pinDocToFirestore(params: {
   documentId: string;
   title: string;
   category: DocCategory;
   documentUrl?: string;
+  authHeaders?: Record<string, string>;
 }): Promise<string> {
-  const currentUser = auth.currentUser;
-  if (!currentUser) {
-    throw new Error('Please sign in with Google before pinning documents to Firestore.');
-  }
-
   const cleanDocId = params.documentId.trim();
   if (!DOC_ID_REGEX.test(cleanDocId)) {
     throw new Error('Invalid Google Doc ID format.');
@@ -400,6 +430,37 @@ export async function pinDocToFirestore(params: {
   const safeDocUrl = isValidGoogleDocUrl(candidateUrl)
     ? candidateUrl.slice(0, 500)
     : fallbackUrl.slice(0, 500);
+
+  let dbPinId = `db_${cleanDocId}`;
+  try {
+    const res = await fetch(resolveApiUrl('/api/admin/workspace/pins'), {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        ...(params.authHeaders || {}),
+      },
+      body: JSON.stringify({
+        kind: 'doc',
+        documentId: cleanDocId,
+        title: cleanTitle,
+        category: params.category,
+        documentUrl: safeDocUrl,
+      }),
+    });
+    if (res.ok) {
+      const json = (await res.json().catch(() => ({}))) as { pin?: { id?: string } };
+      if (json.pin?.id) dbPinId = json.pin.id;
+    }
+  } catch {
+    // Non-blocking DB fallback sync
+  }
+
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    return dbPinId;
+  }
 
   const docKey = `${currentUser.uid.slice(0, 24)}_${cleanDocId.slice(0, 96)}`.replace(
     /[^a-zA-Z0-9_-]/g,
@@ -435,7 +496,29 @@ export async function pinDocToFirestore(params: {
   }
 }
 
-export async function archivePinnedDocInFirestore(workspaceDocId: string): Promise<void> {
+export async function archivePinnedDocInFirestore(
+  workspaceDocId: string,
+  authHeaders?: Record<string, string>
+): Promise<void> {
+  if (workspaceDocId.startsWith('db_') || !auth.currentUser) {
+    const res = await fetch(
+      resolveApiUrl(`/api/admin/workspace/pins/doc/${encodeURIComponent(workspaceDocId)}`),
+      {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(authHeaders || {}),
+        },
+        body: JSON.stringify({ status: 'archived' }),
+      }
+    );
+    if (!res.ok) {
+      throw new Error('Unable to archive saved document.');
+    }
+    return;
+  }
   const path = `docsWorkspaces/${workspaceDocId}`;
   try {
     await updateDoc(doc(db, 'docsWorkspaces', workspaceDocId), {
@@ -447,7 +530,27 @@ export async function archivePinnedDocInFirestore(workspaceDocId: string): Promi
   }
 }
 
-export async function deletePinnedDocFromFirestore(workspaceDocId: string): Promise<void> {
+export async function deletePinnedDocFromFirestore(
+  workspaceDocId: string,
+  authHeaders?: Record<string, string>
+): Promise<void> {
+  if (workspaceDocId.startsWith('db_') || !auth.currentUser) {
+    const res = await fetch(
+      resolveApiUrl(`/api/admin/workspace/pins/doc/${encodeURIComponent(workspaceDocId)}`),
+      {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(authHeaders || {}),
+        },
+      }
+    );
+    if (!res.ok) {
+      throw new Error('Unable to remove saved document.');
+    }
+    return;
+  }
   const path = `docsWorkspaces/${workspaceDocId}`;
   try {
     await deleteDoc(doc(db, 'docsWorkspaces', workspaceDocId));

@@ -22,8 +22,8 @@ import {
   subscribeForegroundPush,
 } from '../lib/pushNotifications';
 import { ForbiddenPage } from './ForbiddenPage';
-import { SecurityCredentialsPanel } from '../components/SecurityCredentialsPanel';
 import { CustomerDocumentCenter } from '../components/CustomerDocumentCenter';
+import { LetterAssemblyLoader } from '../components/LetterAssemblyLoader';
 import type {
   BookingRecord,
   InvoiceRecord,
@@ -337,8 +337,8 @@ export function CustomerDashboard({ onNavigate }: { onNavigate: (path: string) =
 
   if (authLoading) {
     return (
-      <div className="bg-[#F2F5F8] min-h-[calc(100vh-140px)] flex items-center justify-center text-sm text-slate-600">
-        Verifying customer session...
+      <div className="bg-[#F2F5F8] min-h-[calc(100vh-140px)] flex items-center justify-center p-6">
+        <LetterAssemblyLoader size="md" theme="light" label="Verifying customer session..." />
       </div>
     );
   }
@@ -463,8 +463,8 @@ export function CustomerDashboard({ onNavigate }: { onNavigate: (path: string) =
         </div>
 
         {loading ? (
-          <div className="bg-white border border-slate-200 rounded-lg p-8 text-sm text-slate-500">
-            Loading your logistics records...
+          <div className="bg-white border border-slate-200 rounded-lg p-12 flex items-center justify-center">
+            <LetterAssemblyLoader size="md" theme="light" label="Loading your logistics records..." />
           </div>
         ) : (
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
@@ -954,10 +954,6 @@ export function CustomerDashboard({ onNavigate }: { onNavigate: (path: string) =
                     {pwSaving ? 'Updating...' : 'Update Password'}
                   </button>
                 </form>
-
-                <div className="border-t border-slate-200 pt-6 max-w-2xl">
-                  <SecurityCredentialsPanel showTotp={false} />
-                </div>
               </div>
             )}
           </div>

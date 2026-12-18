@@ -52,6 +52,7 @@ export const EFFECTS_CONFIG = {
 
   // Cursor & Hover Micro-Interactions
   customCursor: true,
+  cursorFluidTrail: true,
   magneticButtonsAndGrid: true,
   hoverLinkImagePreview: true,
   tiltGlareCards: true,

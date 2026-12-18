@@ -7,6 +7,7 @@ export interface AuthUser {
   name: string;
   companyName?: string | null;
   phone?: string | null;
+  avatarUrl?: string | null;
   role: UserRole;
   isOwner?: boolean;
   status?: UserStatus;

@@ -322,9 +322,8 @@ export function TurnstileWidget({
               adminFallbackHint ? (
                 <>
                   Security verification is not authorized for <strong>{currentHostname}</strong>{' '}
-                  (code 110200). Use <strong>Owner Google Sign-In</strong> or{' '}
-                  <strong>Passkey</strong> above, or authorize <code>{currentHostname}</code> in
-                  your Cloudflare Turnstile Allowed Hostnames.
+                  (code 110200). Use <strong>Owner Google Sign-In</strong> above, or authorize{' '}
+                  <code>{currentHostname}</code> in your Cloudflare Turnstile Allowed Hostnames.
                 </>
               ) : (
                 <>

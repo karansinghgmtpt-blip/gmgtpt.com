@@ -5,7 +5,7 @@ import dotenv from 'dotenv';
 import express from 'express';
 import multer from 'multer';
 import { createServer as createViteServer } from 'vite';
-import { and, desc, eq, gt, inArray, ne, or } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 
 dotenv.config();
 
@@ -59,11 +59,13 @@ import {
   saveOrBumpLocation,
   savedLocations,
   searchSavedLocations,
+  sessionRefreshTokens,
   settings,
   siteContent,
   syncAuthorizedAdminEmailsCache,
   tripDocuments,
   trips,
+  upsertFirebaseUser,
   users,
   webauthnCredentials,
 } from './src/db/repository.ts';
@@ -94,13 +96,14 @@ import {
   syncUserToSupabase,
 } from './src/lib/supabaseSync.ts';
 import {
-  INACTIVITY_TIMEOUT_SECONDS,
+  PERSISTENT_SESSION_TTL_SECONDS,
   SESSION_COOKIE_NAME,
   apiRateLimiter,
   checkAccountLockout,
   checkResendCooldown,
   cleanSingleLineString,
   cleanString,
+  clearRefreshCookie,
   clearSessionCookie,
   constantTimeEqualStrings,
   decryptBackupPayload,
@@ -108,9 +111,14 @@ import {
   defaultTtlForRole,
   encryptBackupPayload,
   encryptSecretValue,
+  formatIdleDurationLabel,
+  generateRefreshTokenSecret,
+  getInactivityTimeoutMinutes,
+  getInactivityTimeoutSeconds,
   hashOtp,
   getTurnstileSiteKeyEnv,
   hashPassword,
+  hashRefreshToken,
   hashResetToken,
   inspectUploadedFileOnDisk,
   isSafeImageOrAssetUrl,
@@ -131,13 +139,18 @@ import {
   revokeSessionToken,
   revokeWebAuthnChallenge,
   scanFileWithClamAv,
+  setConfiguredInactivityTimeoutMinutes,
+  setRefreshCookie,
   setSessionCookie,
   sha256Hex,
   signActionChallengeToken,
+  signGoogleOAuthState,
   signSessionToken,
   signWebAuthnChallenge,
   trackRateLimiter,
   verifyActionChallengeToken,
+  verifyCsrfForCookieAuth,
+  verifyGoogleOAuthState,
   verifyPassword,
   verifySessionToken,
   verifyTurnstile,
@@ -176,6 +189,7 @@ import {
 } from './src/lib/mailer.ts';
 import {
   type AuthRequest,
+  extractRefreshCookie,
   extractToken,
   getAuthorizedAdminEmails,
   getOwnerEmail,
@@ -236,6 +250,23 @@ import {
   extractEmailAddress,
   normalizeConversationSubject,
 } from './src/lib/autoReplyGuard.ts';
+import {
+  configureGmailServerAutoReplyHooks,
+  connectGmailWithAuthCode,
+  connectGmailWithSessionAccessToken,
+  disconnectGmailServerIntegration,
+  getConfiguredGoogleRedirectUri,
+  getGmailAutomationStatus,
+  getOAuthClientSecret,
+  getPubSubWebhookToken,
+  GMAIL_AUTOREPLY_REQUIRED_SCOPES,
+  handleGmailPubSubPush,
+  isValidGoogleClientIdFormat,
+  resolveEffectiveGoogleClientId,
+  runServerGmailAutoReplyCycle,
+  setGmailAutoReplyEnabled,
+  startPermanentGmailAutoReplyService,
+} from './src/lib/gmailServerAutoReply.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const UPLOAD_ROOT = path.resolve(process.cwd(), 'uploads');
@@ -243,6 +274,7 @@ const BOOKING_UPLOAD_DIR = path.join(UPLOAD_ROOT, 'bookings');
 const TRIP_UPLOAD_DIR = path.join(UPLOAD_ROOT, 'trips');
 const POD_UPLOAD_DIR = path.join(UPLOAD_ROOT, 'pod');
 const CUSTOMER_DOC_UPLOAD_DIR = path.join(UPLOAD_ROOT, 'documents');
+const AVATAR_UPLOAD_DIR = path.join(UPLOAD_ROOT, 'avatars');
 
 const ALLOWED_CUSTOMER_DOC_CATEGORIES = new Set([
   'Bill of Lading',
@@ -397,31 +429,307 @@ function injectRouteSeoMeta(html: string, req: express.Request, cspNonce?: strin
   return { html: updatedHtml, seoMeta };
 }
 
+function normalizeOriginValue(raw: string): string | null {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return null;
+  try {
+    const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    return new URL(withScheme).origin;
+  } catch {
+    return null;
+  }
+}
+
 function getWebAuthnRpConfig(req: express.Request): {
   rpName: string;
   rpID: string;
-  expectedOrigin: string;
+  expectedOrigin: string[];
 } {
   const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  let parsedHeaderOrigin: URL | null = null;
   if (originHeader && /^https?:\/\//i.test(originHeader)) {
     try {
-      const parsedOrigin = new URL(originHeader);
-      return {
-        rpName: 'GMG TRANSPORT LLC',
-        rpID: parsedOrigin.hostname,
-        expectedOrigin: parsedOrigin.origin,
-      };
+      parsedHeaderOrigin = new URL(originHeader);
     } catch {
-      // Fallback to getAppBaseUrl
+      parsedHeaderOrigin = null;
     }
   }
-  const baseUrl = getAppBaseUrl(req);
-  const parsed = new URL(baseUrl);
+
+  const baseParsed = new URL(getAppBaseUrl(req));
+  const requestHost = (parsedHeaderOrigin?.hostname || baseParsed.hostname).toLowerCase();
+
+  const configuredRpId = (process.env.WEBAUTHN_RP_ID || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .split('/')[0]
+    .split(':')[0];
+
+  const rpID =
+    configuredRpId &&
+    (requestHost === configuredRpId || requestHost.endsWith(`.${configuredRpId}`))
+      ? configuredRpId
+      : requestHost;
+
+  const allowedOrigins = new Set<string>();
+  const addOrigin = (candidate: string | null | undefined) => {
+    const norm = candidate ? normalizeOriginValue(candidate) : null;
+    if (norm) allowedOrigins.add(norm);
+  };
+
+  addOrigin(parsedHeaderOrigin?.origin);
+  addOrigin(baseParsed.origin);
+  addOrigin(DEFAULT_PUBLIC_ORIGIN);
+  addOrigin('https://ais-dev-tsnnx7pdycb7dqnucpipbp-440085888753.europe-west2.run.app');
+  addOrigin(process.env.APP_URL);
+  addOrigin(process.env.FRONTEND_URL);
+  if (configuredRpId) {
+    addOrigin(`https://${configuredRpId}`);
+    if (!configuredRpId.startsWith('www.')) {
+      addOrigin(`https://www.${configuredRpId}`);
+    }
+  }
+  const extraOrigins = (process.env.WEBAUTHN_ALLOWED_ORIGINS || '')
+    .split(/[\s,;]+/)
+    .map((v) => v.trim())
+    .filter(Boolean);
+  for (const extra of extraOrigins) {
+    addOrigin(extra);
+  }
+
   return {
     rpName: 'GMG TRANSPORT LLC',
-    rpID: parsed.hostname,
-    expectedOrigin: parsed.origin,
+    rpID,
+    expectedOrigin: Array.from(allowedOrigins),
   };
+}
+
+const GOOGLE_WORKSPACE_SCOPES = [
+  'openid',
+  'email',
+  'profile',
+  'https://www.googleapis.com/auth/gmail.send',
+  'https://www.googleapis.com/auth/gmail.readonly',
+  'https://www.googleapis.com/auth/forms.body',
+  'https://www.googleapis.com/auth/forms.responses.readonly',
+  'https://www.googleapis.com/auth/documents',
+  'https://www.googleapis.com/auth/drive.file',
+] as const;
+
+const INTERNAL_INTEGRATION_SETTING_KEYS = new Set([
+  'google_oauth_client_id',
+  'google_redirect_uri',
+  'google_workspace_pinned_forms',
+  'google_workspace_pinned_docs',
+]);
+
+async function resolveGoogleIntegrationConfig(req?: express.Request, explicitOrigin?: string) {
+  const effective = await resolveEffectiveGoogleClientId();
+  const envRedirect = getConfiguredGoogleRedirectUri();
+  const dbRedirect = (await getSettingValue('google_redirect_uri', '').catch(() => '')).trim();
+
+  const knownOrigins = new Set<string>();
+  const addKnownOrigin = (candidate: string | null | undefined) => {
+    const trimmed = (candidate || '').trim().replace(/\/+$/, '');
+    if (!trimmed) return;
+    if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(trimmed)) {
+      knownOrigins.add(trimmed);
+      return;
+    }
+    const norm = normalizeOriginValue(trimmed);
+    if (norm) knownOrigins.add(norm);
+  };
+
+  let requestOrigin: string | null = explicitOrigin ? normalizeOriginValue(explicitOrigin) : null;
+  if (explicitOrigin && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(explicitOrigin.trim())) {
+    requestOrigin = explicitOrigin.trim().replace(/\/+$/, '');
+  }
+
+  if (req) {
+    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    addKnownOrigin(originHeader);
+    if (!requestOrigin && originHeader) {
+      requestOrigin = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(originHeader)
+        ? originHeader.replace(/\/+$/, '')
+        : normalizeOriginValue(originHeader);
+    }
+    const rawForwardedHost = Array.isArray(req.headers['x-forwarded-host'])
+      ? req.headers['x-forwarded-host'][0]
+      : req.headers['x-forwarded-host'];
+    const rawHost = (rawForwardedHost || req.get('host') || '').split(',')[0].trim();
+    if (rawHost) {
+      const hostOrigin = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(rawHost)
+        ? `http://${rawHost}`
+        : `https://${rawHost}`;
+      addKnownOrigin(hostOrigin);
+      if (!requestOrigin) {
+        requestOrigin = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(rawHost)
+          ? hostOrigin
+          : normalizeOriginValue(hostOrigin);
+      }
+    }
+  }
+
+  addKnownOrigin(process.env.APP_URL);
+  addKnownOrigin(process.env.FRONTEND_URL);
+  addKnownOrigin('https://ais-dev-tsnnx7pdycb7dqnucpipbp-440085888753.europe-west2.run.app');
+  addKnownOrigin('https://ais-pre-tsnnx7pdycb7dqnucpipbp-440085888753.europe-west2.run.app');
+  addKnownOrigin('https://gmgtpt-com.onrender.com');
+  addKnownOrigin('https://gmgtpt.com');
+  addKnownOrigin('https://www.gmgtpt.com');
+  addKnownOrigin('https://gmgtransport.ae');
+  addKnownOrigin('https://www.gmgtransport.ae');
+  addKnownOrigin('http://localhost:3000');
+  addKnownOrigin('http://localhost:5173');
+
+  const origins = Array.from(knownOrigins);
+  const activeOrigin = requestOrigin || origins[0] || getAppBaseUrl(req);
+  const configuredRedirect = envRedirect || dbRedirect;
+  let redirectUri = configuredRedirect || `${activeOrigin}/api/auth/google/callback`;
+  if (
+    configuredRedirect &&
+    requestOrigin &&
+    !requestOrigin.startsWith('http://127.0.0.1') &&
+    origins.includes(requestOrigin)
+  ) {
+    try {
+      const cfgUrl = new URL(configuredRedirect);
+      if (cfgUrl.origin !== requestOrigin) {
+        redirectUri = `${requestOrigin}${cfgUrl.pathname || '/api/auth/google/callback'}`;
+      }
+    } catch {
+      redirectUri = `${activeOrigin}/api/auth/google/callback`;
+    }
+  }
+
+  const redirectUris = Array.from(
+    new Set([
+      ...(configuredRedirect ? [configuredRedirect] : []),
+      redirectUri,
+      ...origins.map((o) => `${o}/api/auth/google/callback`),
+    ])
+  );
+
+  return {
+    clientId: effective.clientId,
+    source: effective.source,
+    isValid: effective.isValid,
+    configured: Boolean(effective.clientId),
+    clientSecretConfigured: Boolean(getOAuthClientSecret()),
+    configuredRedirectUri: configuredRedirect || '',
+    redirectUri,
+    redirectUris,
+    origins,
+    scopes: [...GOOGLE_WORKSPACE_SCOPES],
+  };
+}
+
+let runtimeSessionSettingsHydrated = false;
+async function hydrateRuntimeSessionSettings(force = false) {
+  if (runtimeSessionSettingsHydrated && !force) return;
+  runtimeSessionSettingsHydrated = true;
+  if (
+    process.env.ADMIN_SESSION_IDLE_TIMEOUT_MINUTES ||
+    process.env.SESSION_IDLE_TIMEOUT_MINUTES
+  ) {
+    return;
+  }
+  try {
+    const rawMinutes = await getSettingValue('admin_session_idle_timeout_minutes', '');
+    if (rawMinutes) {
+      setConfiguredInactivityTimeoutMinutes(rawMinutes);
+    }
+  } catch {
+    // DB may not be ready on cold start
+  }
+}
+
+async function issueSessionWithCookies(
+  res: express.Response,
+  req: express.Request,
+  user: {
+    id: number;
+    uid: string;
+    email: string;
+    name: string;
+    role: string;
+    passwordHash?: string | null;
+    sessionVersion?: number | null;
+  },
+  keepSignedIn: boolean
+): Promise<{ token: string; persistent: boolean; idleTimeoutSeconds: number }> {
+  const role = (user.role || 'customer') as 'admin' | 'driver' | 'customer';
+  const remember = Boolean(keepSignedIn);
+  const sv = user.sessionVersion ?? 1;
+  const token = signSessionToken({
+    userId: user.id,
+    uid: user.uid,
+    email: user.email,
+    name: user.name,
+    role,
+    otpVerified: true,
+    remember,
+    sv,
+    pv: passwordVersionTag(user.passwordHash),
+  });
+  setSessionCookie(res, token, defaultTtlForRole(role, remember));
+
+  if (remember) {
+    try {
+      const rawRefresh = generateRefreshTokenSecret();
+      const tokenHash = hashRefreshToken(rawRefresh);
+      const familyId = crypto.randomUUID();
+      const expiresAt = new Date(Date.now() + PERSISTENT_SESSION_TTL_SECONDS * 1000);
+      await db.insert(sessionRefreshTokens).values({
+        userId: user.id,
+        familyId,
+        tokenHash,
+        sessionVersion: sv,
+        userAgent: cleanSingleLineString(req.headers['user-agent'], 250) || null,
+        expiresAt,
+      });
+      setRefreshCookie(res, rawRefresh, PERSISTENT_SESSION_TTL_SECONDS);
+    } catch (err) {
+      console.warn('Unable to persist refresh token row:', (err as Error)?.message || err);
+    }
+  } else {
+    clearRefreshCookie(res);
+  }
+
+  return {
+    token,
+    persistent: remember,
+    idleTimeoutSeconds: getInactivityTimeoutSeconds(),
+  };
+}
+
+async function verifySensitiveActionReauth(
+  req: AuthRequest,
+  res: express.Response
+): Promise<boolean> {
+  const required =
+    (await getSettingValue('admin_require_reauth_sensitive', 'false')).trim().toLowerCase() ===
+    'true';
+  if (!required) return true;
+
+  const reauthToken = cleanSingleLineString(req.headers['x-admin-reauth'], 1200);
+  const payload = reauthToken
+    ? verifyActionChallengeToken(reauthToken, 'sensitive-reauth')
+    : null;
+
+  const currentSv = req.user?.sessionVersion ?? 1;
+  if (
+    !payload ||
+    payload.userId !== req.user?.id ||
+    (typeof payload.sv === 'number' && payload.sv !== currentSv)
+  ) {
+    res.status(428).json({
+      error: 'Please re-verify your identity to complete this sensitive action.',
+      requireReauth: true,
+    });
+    return false;
+  }
+  return true;
 }
 
 function verifyTotpCodeForUser(encryptedSecret: string | null | undefined, code: string): boolean {
@@ -502,6 +810,7 @@ fs.mkdirSync(BOOKING_UPLOAD_DIR, { recursive: true });
 fs.mkdirSync(TRIP_UPLOAD_DIR, { recursive: true });
 fs.mkdirSync(POD_UPLOAD_DIR, { recursive: true });
 fs.mkdirSync(CUSTOMER_DOC_UPLOAD_DIR, { recursive: true });
+fs.mkdirSync(AVATAR_UPLOAD_DIR, { recursive: true });
 
 const ALLOWED_DOC_MIMES = new Set([
   'application/pdf',
@@ -567,6 +876,33 @@ const bookingUpload = multer({
 });
 const podUpload = makeMulter(POD_UPLOAD_DIR, ALLOWED_IMG_MIMES);
 const customerDocUpload = makeMulter(CUSTOMER_DOC_UPLOAD_DIR, ALLOWED_DOC_MIMES);
+const avatarUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, AVATAR_UPLOAD_DIR),
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname).toLowerCase().replace(/[^a-z0-9.]/g, '');
+      const safeExt = ext === '.jpg' || ext === '.jpeg' || ext === '.png' || ext === '.webp' ? ext : '.webp';
+      cb(null, `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${safeExt}`);
+    },
+  }),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, cb) => {
+    if (ALLOWED_IMG_MIMES.has((file.mimetype || '').toLowerCase())) {
+      cb(null, true);
+    } else {
+      cb(new Error('Unsupported profile photo format. Please upload a JPG, PNG, or WEBP image.'));
+    }
+  },
+});
+
+function sanitizeUploadedAvatarUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!/^\/api\/uploads\/avatars\/[0-9]+-[a-f0-9]+\.(jpg|jpeg|png|webp)$/i.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
 const tripUpload = multer({
   storage: multer.diskStorage({
     destination: (_req, _file, cb) => cb(null, TRIP_UPLOAD_DIR),
@@ -635,8 +971,8 @@ async function startServer() {
     }
     const isProd = process.env.NODE_ENV === 'production';
     const scriptSrc = isProd
-      ? `script-src 'self' 'nonce-${cspNonce}' https://maps.googleapis.com https://apis.google.com https://challenges.cloudflare.com`
-      : `script-src 'self' 'unsafe-inline' 'unsafe-eval' https://maps.googleapis.com https://apis.google.com https://challenges.cloudflare.com`;
+      ? `script-src 'self' 'nonce-${cspNonce}' https://maps.googleapis.com https://apis.google.com https://accounts.google.com https://challenges.cloudflare.com`
+      : `script-src 'self' 'unsafe-inline' 'unsafe-eval' https://maps.googleapis.com https://apis.google.com https://accounts.google.com https://challenges.cloudflare.com`;
     const configuredApiOrigin = (() => {
       const raw = (process.env.VITE_API_URL || '').trim();
       if (!raw || !/^https?:\/\//i.test(raw)) return '';
@@ -651,6 +987,8 @@ async function startServer() {
       configuredApiOrigin,
       'ws:',
       'wss:',
+      'https://accounts.google.com',
+      'https://oauth2.googleapis.com',
       'https://firestore.googleapis.com',
       'https://maps.googleapis.com',
       'https://routes.googleapis.com',
@@ -786,7 +1124,7 @@ async function startServer() {
         res.setHeader('Access-Control-Allow-Credentials', 'true');
         res.setHeader(
           'Access-Control-Allow-Headers',
-          'Content-Type, Authorization, X-Requested-With, X-Turnstile-Token'
+          'Content-Type, Authorization, X-Requested-With, X-Turnstile-Token, X-Admin-Reauth, X-Keep-Signed-In, X-Gmail-Access-Token'
         );
         res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
       }
@@ -1982,6 +2320,26 @@ async function startServer() {
     }
   });
 
+  // Google Cloud Pub/Sub Push Webhook for real-time Gmail inbox notifications (Option A)
+  app.post('/api/webhooks/gmail-pubsub', publicWriteRateLimiter, async (req, res) => {
+    try {
+      const expectedToken = getPubSubWebhookToken();
+      if (expectedToken) {
+        const queryToken = cleanSingleLineString(req.query?.token, 256);
+        const headerToken = cleanSingleLineString(extractToken(req), 256);
+        const provided = queryToken || headerToken;
+        if (!provided || !constantTimeEqualStrings(provided, expectedToken)) {
+          return res.status(401).json({ error: 'Invalid Pub/Sub webhook verification token.' });
+        }
+      }
+      const summary = await handleGmailPubSubPush(req.body);
+      return res.status(200).json({ ok: true, ...summary });
+    } catch (error: any) {
+      console.error('Gmail Pub/Sub push handler error:', error?.message || error);
+      return res.status(200).json({ ok: false, error: 'Pub/Sub processing error logged.' });
+    }
+  });
+
   // Gmail Inbox Auto-Reply Sweep Preparation & Completion (for connected Dispatch Gmail mailbox)
   app.post('/api/gmail/auto-reply/prepare', publicWriteRateLimiter, optionalAuth, async (req: AuthRequest, res) => {
     try {
@@ -2552,6 +2910,231 @@ DETERMINISTIC PRE-CHECK REFERENCE:
     }
   });
 
+  // Public Google Identity Services configuration (non-secret: never exposes GOOGLE_OAUTH_CLIENT_SECRET)
+  app.get('/api/auth/google-config', async (req, res) => {
+    try {
+      const cfg = await resolveGoogleIntegrationConfig(req);
+      res.json({
+        clientId: cfg.clientId,
+        configured: cfg.configured,
+        isValid: cfg.isValid,
+        source: cfg.source,
+        redirectUri: cfg.redirectUri,
+        redirectUris: cfg.redirectUris,
+        origins: cfg.origins,
+        scopes: cfg.scopes,
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to load Google OAuth configuration.' });
+    }
+  });
+
+  // Google Identity Services token sign-in (verifies Google accessToken + aud/azp + email_verified)
+  app.post('/api/auth/google-gis', loginRateLimiter, async (req, res) => {
+    try {
+      await ensureInitialSeed();
+      const accessToken = cleanSingleLineString(req.body?.accessToken, 4096);
+      const keepSignedIn =
+        Boolean(req.body?.keepSignedIn) || req.headers['x-keep-signed-in'] === '1';
+
+      if (!accessToken || accessToken.length < 20) {
+        return res.status(400).json({ error: 'Missing or invalid Google access token.' });
+      }
+
+      const cfg = await resolveGoogleIntegrationConfig(req);
+      if (!cfg.isValid || !cfg.clientId) {
+        return res.status(503).json({
+          error: 'Google Client ID missing or invalid – see Settings.',
+          code: 'missing_client_id',
+        });
+      }
+
+      const [tokenInfoRes, userInfoRes] = await Promise.all([
+        fetch(
+          `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(accessToken)}`
+        ),
+        fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        }),
+      ]);
+
+      if (!tokenInfoRes.ok || !userInfoRes.ok) {
+        return res.status(401).json({
+          error: 'Google access token could not be verified. Please sign in with Google again.',
+          code: 'invalid_token',
+        });
+      }
+
+      const tokenInfo = (await tokenInfoRes.json().catch(() => ({}))) as {
+        aud?: string;
+        azp?: string;
+        email?: string;
+        email_verified?: string | boolean;
+        sub?: string;
+      };
+      const userInfo = (await userInfoRes.json().catch(() => ({}))) as {
+        sub?: string;
+        email?: string;
+        email_verified?: boolean;
+        name?: string;
+      };
+
+      const tokenAudience = (tokenInfo.aud || '').trim();
+      const tokenAzp = (tokenInfo.azp || '').trim();
+      if (tokenAudience !== cfg.clientId && tokenAzp !== cfg.clientId) {
+        return res.status(401).json({
+          error:
+            'Google token audience mismatch (invalid_client). Ensure VITE_GOOGLE_CLIENT_ID matches the active Google Cloud OAuth Client.',
+          code: 'invalid_client',
+        });
+      }
+
+      const email = cleanString(userInfo.email || tokenInfo.email, 160).toLowerCase();
+      const sub = cleanSingleLineString(userInfo.sub || tokenInfo.sub, 128);
+      const emailVerified =
+        userInfo.email_verified === true ||
+        tokenInfo.email_verified === true ||
+        tokenInfo.email_verified === 'true';
+
+      if (!email || !isValidEmail(email) || !sub || !emailVerified) {
+        return res.status(403).json({
+          error: 'A verified Google account email address is required to sign in.',
+          code: 'email_not_verified',
+        });
+      }
+
+      const isAdminEmail = isOwnerEmailAddress(email) || isPrimaryOwnerEmail(email);
+      const dbUser = await upsertFirebaseUser({
+        uid: `google_${sub}`,
+        email,
+        name: cleanString(userInfo.name, 120) || email.split('@')[0] || 'GMG User',
+        defaultRole: isAdminEmail ? 'admin' : 'customer',
+        emailVerified: true,
+      });
+
+      if (!dbUser || !dbUser.isActive || dbUser.status === 'blocked') {
+        return res.status(403).json({
+          error: 'This account is inactive or blocked. Contact GMG Transport support.',
+          code: 'account_blocked',
+        });
+      }
+
+      const sessionMeta = await issueSessionWithCookies(res, req, dbUser, keepSignedIn);
+      const owner = isOwnerUser(dbUser);
+
+      await logAudit({
+        actorEmail: dbUser.email,
+        actorRole: dbUser.role,
+        action: 'GOOGLE_GIS_SIGNIN',
+        entityType: 'user',
+        entityId: String(dbUser.id),
+        details: `Verified GIS Google Sign-In (keepSignedIn=${sessionMeta.persistent})`,
+        ipAddress: req.ip,
+      });
+
+      return res.json({
+        token: sessionMeta.token,
+        persistent: sessionMeta.persistent,
+        idleTimeoutSeconds: sessionMeta.idleTimeoutSeconds,
+        user: {
+          id: dbUser.id,
+          uid: dbUser.uid,
+          email: dbUser.email,
+          name: dbUser.name,
+          role: dbUser.role,
+          status: dbUser.status,
+          phone: dbUser.phone,
+          companyName: dbUser.companyName,
+          isOwner: owner,
+          isPrimaryOwner: isPrimaryOwnerEmail(dbUser.email),
+        },
+      });
+    } catch (error: any) {
+      console.error('Google GIS sign-in error:', error?.message || error);
+      return res.status(500).json({ error: 'Unable to complete Google Sign-In.' });
+    }
+  });
+
+  // Server-side OAuth code exchange (when GOOGLE_OAUTH_CLIENT_SECRET is configured)
+  app.post('/api/auth/google/exchange', requireAuth, requireOwner, async (req: AuthRequest, res) => {
+    try {
+      const code = cleanSingleLineString(req.body?.code, 2048);
+      const redirectUri = cleanSingleLineString(req.body?.redirectUri, 400);
+      if (!code) {
+        return res.status(400).json({ error: 'Missing Google authorization code.' });
+      }
+      const result = await connectGmailWithAuthCode({
+        code,
+        redirectUri: redirectUri || undefined,
+        actorEmail: req.user?.email || getOwnerEmail(),
+        ipAddress: req.ip,
+      });
+      if (!result.ok) {
+        return res.status(400).json({ error: result.error || 'OAuth code exchange failed.' });
+      }
+      return res.json({
+        ok: true,
+        mailboxEmail: result.mailboxEmail,
+        gmailAutomation: await getGmailAutomationStatus(),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Unable to exchange OAuth code.' });
+    }
+  });
+
+  // OAuth redirect callback handler (supports redirect-mode code flow across ais-dev and ais-pre)
+  app.get('/api/auth/google/callback', optionalAuth, async (req: AuthRequest, res) => {
+    const rawError = cleanSingleLineString(req.query?.error, 120);
+    const rawCode = cleanSingleLineString(req.query?.code, 2048);
+    const rawState = cleanSingleLineString(req.query?.state, 4096);
+    const parsedState = rawState ? verifyGoogleOAuthState(rawState) : null;
+    const cfg = await resolveGoogleIntegrationConfig(req, parsedState?.returnOrigin);
+
+    const safeReturnOrigin =
+      parsedState?.returnOrigin && cfg.origins.includes(parsedState.returnOrigin)
+        ? parsedState.returnOrigin
+        : '';
+    const safeTab =
+      parsedState?.returnTab && ['reports', 'gmail', 'settings'].includes(parsedState.returnTab)
+        ? parsedState.returnTab
+        : 'reports';
+    const baseDashboardPath = `${safeReturnOrigin}/admin/dashboard?tab=${encodeURIComponent(safeTab)}`;
+
+    if (rawError) {
+      return res.redirect(
+        302,
+        `${baseDashboardPath}&gmail_error_code=${encodeURIComponent(rawError)}&gmail_oauth_error=${encodeURIComponent(rawError)}`
+      );
+    }
+
+    if (rawCode && (parsedState || isOwnerUser(req.user))) {
+      const effectiveRedirectUri = parsedState?.redirectUri || cfg.redirectUri;
+      const actorEmail = parsedState?.actorEmail || req.user!.email;
+      const result = await connectGmailWithAuthCode({
+        code: rawCode,
+        redirectUri: effectiveRedirectUri,
+        actorEmail,
+        ipAddress: req.ip,
+      });
+      if (!result.ok) {
+        return res.redirect(
+          302,
+          `${baseDashboardPath}&gmail_error_code=${encodeURIComponent(result.errorCode || 'exchange_failed')}&gmail_oauth_error=${encodeURIComponent(result.error || 'OAuth code exchange failed.')}`
+        );
+      }
+      return res.redirect(302, `${baseDashboardPath}&gmail_connected=1`);
+    }
+
+    if (rawCode && !parsedState && !isOwnerUser(req.user)) {
+      return res.redirect(
+        302,
+        `${baseDashboardPath}&gmail_error_code=invalid_state&gmail_oauth_error=${encodeURIComponent('OAuth state expired or administrator session not present on this domain. Please click Reconnect Gmail again.')}`
+      );
+    }
+
+    return res.redirect(302, baseDashboardPath);
+  });
+
   // First-run atomic owner claim (locked once claimed, if ADMIN_PASSCODE/ADMIN_PASSWORD is set, or for any non-owner email)
   app.post('/api/auth/admin/claim', loginRateLimiter, async (req, res) => {
     try {
@@ -2624,16 +3207,8 @@ DETERMINISTIC PRE-CHECK REFERENCE:
       if (adminUser) void syncUserToSupabase(adminUser);
 
       await clearCombinedAccountLockout(req, adminUser.email);
-      const token = signSessionToken({
-        userId: adminUser.id,
-        uid: adminUser.uid,
-        email: adminUser.email,
-        name: adminUser.name,
-        role: 'admin',
-        otpVerified: true,
-        pv: passwordVersionTag(adminUser.passwordHash),
-      });
-      setSessionCookie(res, token, defaultTtlForRole('admin'));
+      const keepSignedIn = Boolean(req.body?.keepSignedIn);
+      const issued = await issueSessionWithCookies(res, req, adminUser, keepSignedIn);
 
       await logAudit({
         actorEmail: adminUser.email,
@@ -2645,7 +3220,9 @@ DETERMINISTIC PRE-CHECK REFERENCE:
       });
 
       res.json({
-        token,
+        token: issued.token,
+        persistent: issued.persistent,
+        idleTimeoutSeconds: issued.idleTimeoutSeconds,
         user: {
           id: adminUser.id,
           email: adminUser.email,
@@ -2811,6 +3388,8 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         });
       }
 
+      await hydrateRuntimeSessionSettings();
+      const keepSignedIn = Boolean(req.body?.keepSignedIn);
       let authSmtpDiagnostic = null;
       const hasTotpBackup = Boolean(adminUser.totpEnabled && adminUser.totpSecretEncrypted);
 
@@ -2818,7 +3397,12 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         // If TOTP is active and Email OTP is disabled OR SMTP is unavailable, challenge directly with Authenticator App TOTP
         if (hasTotpBackup && (!adminUser.otpEnabled || !isSmtpConfigured())) {
           const otpChallengeToken = signActionChallengeToken(
-            { email: adminUser.email, role: 'admin', purpose: 'admin-otp-resend' },
+            {
+              email: adminUser.email,
+              role: 'admin',
+              purpose: 'admin-otp-resend',
+              ...(keepSignedIn ? { name: 'keep-signed-in' } : {}),
+            },
             600
           );
           return res.json({
@@ -2826,6 +3410,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
             twoFactorMode: 'totp',
             email: adminUser.email,
             otpChallengeToken,
+            keepSignedIn,
             cooldownSeconds: 0,
             message: 'Enter the 6-digit code from your Authenticator app.',
           });
@@ -2865,7 +3450,12 @@ DETERMINISTIC PRE-CHECK REFERENCE:
           }
           if (hasTotpBackup) {
             const otpChallengeToken = signActionChallengeToken(
-              { email: adminUser.email, role: 'admin', purpose: 'admin-otp-resend' },
+              {
+                email: adminUser.email,
+                role: 'admin',
+                purpose: 'admin-otp-resend',
+                ...(keepSignedIn ? { name: 'keep-signed-in' } : {}),
+              },
               600
             );
             return res.json({
@@ -2873,6 +3463,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
               twoFactorMode: 'totp',
               email: adminUser.email,
               otpChallengeToken,
+              keepSignedIn,
               cooldownSeconds: 0,
               message: 'Email verification unavailable; enter the 6-digit code from your Authenticator app.',
             });
@@ -2895,7 +3486,12 @@ DETERMINISTIC PRE-CHECK REFERENCE:
 
         markResendCooldown(`admin-otp:${adminUser.email}`, 60);
         const otpChallengeToken = signActionChallengeToken(
-          { email: adminUser.email, role: 'admin', purpose: 'admin-otp-resend' },
+          {
+            email: adminUser.email,
+            role: 'admin',
+            purpose: 'admin-otp-resend',
+            ...(keepSignedIn ? { name: 'keep-signed-in' } : {}),
+          },
           600
         );
 
@@ -2904,6 +3500,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
           twoFactorMode: hasTotpBackup ? 'email_or_totp' : 'email',
           email: adminUser.email,
           otpChallengeToken,
+          keepSignedIn,
           cooldownSeconds: 60,
           smtpDiagnostic: mailResult.diagnostic || null,
           message: 'A 6-digit verification code has been sent to your administrator email.',
@@ -2911,16 +3508,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
       }
 
       await clearCombinedAccountLockout(req, adminUser.email);
-      const token = signSessionToken({
-        userId: adminUser.id,
-        uid: adminUser.uid,
-        email: adminUser.email,
-        name: adminUser.name,
-        role: 'admin',
-        otpVerified: true,
-        pv: passwordVersionTag(adminUser.passwordHash),
-      });
-      setSessionCookie(res, token, defaultTtlForRole('admin'));
+      const issued = await issueSessionWithCookies(res, req, adminUser, keepSignedIn);
 
       await logAudit({
         actorEmail: adminUser.email,
@@ -2931,7 +3519,9 @@ DETERMINISTIC PRE-CHECK REFERENCE:
       });
 
       res.json({
-        token,
+        token: issued.token,
+        persistent: issued.persistent,
+        idleTimeoutSeconds: issued.idleTimeoutSeconds,
         smtpDiagnostic: authSmtpDiagnostic,
         user: {
           id: adminUser.id,
@@ -3010,9 +3600,11 @@ DETERMINISTIC PRE-CHECK REFERENCE:
   app.post('/api/auth/admin/verify-otp', loginRateLimiter, async (req, res) => {
     try {
       await ensureInitialSeed();
+      await hydrateRuntimeSessionSettings();
       const email = cleanString(req.body.email, 160).toLowerCase();
       const otp = cleanString(req.body.otp, 12);
       const otpChallengeToken = cleanString(req.body.otpChallengeToken, 800);
+      let keepSignedIn = Boolean(req.body?.keepSignedIn);
 
       if (!isValidEmail(email) || !/^\d{6}$/.test(otp)) {
         return res.status(400).json({ error: 'Enter a valid email and 6-digit OTP code.' });
@@ -3024,6 +3616,9 @@ DETERMINISTIC PRE-CHECK REFERENCE:
           return res.status(401).json({
             error: 'OTP challenge expired or mismatched. Please sign in again.',
           });
+        }
+        if (challenge.name === 'keep-signed-in') {
+          keepSignedIn = true;
         }
       }
 
@@ -3094,16 +3689,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
       }
 
       await clearCombinedAccountLockout(req, adminUser.email);
-      const token = signSessionToken({
-        userId: adminUser.id,
-        uid: adminUser.uid,
-        email: adminUser.email,
-        name: adminUser.name,
-        role: 'admin',
-        otpVerified: true,
-        pv: passwordVersionTag(adminUser.passwordHash),
-      });
-      setSessionCookie(res, token, defaultTtlForRole('admin'));
+      const issued = await issueSessionWithCookies(res, req, adminUser, keepSignedIn);
 
       await logAudit({
         actorEmail: adminUser.email,
@@ -3114,7 +3700,9 @@ DETERMINISTIC PRE-CHECK REFERENCE:
       });
 
       res.json({
-        token,
+        token: issued.token,
+        persistent: issued.persistent,
+        idleTimeoutSeconds: issued.idleTimeoutSeconds,
         user: {
           id: adminUser.id,
           email: adminUser.email,
@@ -3129,6 +3717,88 @@ DETERMINISTIC PRE-CHECK REFERENCE:
       console.error('OTP verification failed:', error);
       res.status(500).json({ error: 'Failed to verify OTP code.' });
     }
+  });
+
+  // Profile Avatar Upload for Signup (Strict Magic-Byte + Size Guard + Real XHR Progress Compatible)
+  app.post('/api/auth/upload-avatar', publicWriteRateLimiter, (req, res) => {
+    avatarUpload.single('avatar')(req, res, async (err: any) => {
+      if (err) {
+        if (err instanceof multer.MulterError) {
+          if (err.code === 'LIMIT_FILE_SIZE') {
+            return res.status(400).json({ error: 'Profile photo exceeds the 5 MB upload limit.' });
+          }
+          return res.status(400).json({ error: err.message || 'Invalid profile photo upload.' });
+        }
+        return res.status(400).json({ error: err?.message || 'Unsupported profile photo upload.' });
+      }
+
+      if (!req.file) {
+        return res.status(400).json({ error: 'Please select a profile photo to upload.' });
+      }
+
+      const cleanupUploaded = () => {
+        try {
+          if (req.file && fs.existsSync(req.file.path)) {
+            fs.unlinkSync(req.file.path);
+          }
+        } catch {
+          // Ignore cleanup errors
+        }
+      };
+
+      try {
+        const inspection = inspectUploadedFileOnDisk(req.file.path, req.file.originalname, false);
+        const avScan = inspection.safe
+          ? await scanFileWithClamAv(req.file.path)
+          : { clean: true, scanned: false };
+
+        if (!inspection.safe || !avScan.clean) {
+          const reason =
+            (!inspection.safe ? inspection.reason : avScan.reason) ||
+            'Uploaded image rejected by security verification.';
+          cleanupUploaded();
+          await recordSecurityEvent({
+            severity: 'high',
+            category: 'MALICIOUS_UPLOAD',
+            action: 'UPLOAD_BLOCKED',
+            entityType: 'upload',
+            entityId: req.file.originalname,
+            details: `Profile avatar blocked: ${reason}`,
+            ipAddress: req.ip,
+          });
+          return res.status(400).json({ error: reason });
+        }
+
+        const storedFilename = path.basename(req.file.path);
+        return res.status(201).json({
+          ok: true,
+          filename: storedFilename,
+          url: `/api/uploads/avatars/${storedFilename}`,
+          mime: inspection.detectedMime,
+          bytes: req.file.size,
+        });
+      } catch (uploadErr) {
+        cleanupUploaded();
+        console.error('Avatar upload error:', uploadErr);
+        return res.status(500).json({ error: 'Unable to save profile photo.' });
+      }
+    });
+  });
+
+  // Public Safe Avatar Delivery (X-Content-Type-Options: nosniff + Strict Filename Resolution)
+  app.get('/api/uploads/avatars/:filename', (req, res) => {
+    const filename = req.params.filename || '';
+    if (!/^[0-9]+-[a-f0-9]+\.(jpg|jpeg|png|webp)$/i.test(filename)) {
+      return res.status(400).json({ error: 'Invalid avatar filename.' });
+    }
+    const safePath = resolveSafeUploadPath(AVATAR_UPLOAD_DIR, filename);
+    if (!safePath || !fs.existsSync(safePath)) {
+      return res.status(404).json({ error: 'Avatar not found.' });
+    }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    return res.sendFile(safePath);
   });
 
   // Driver Public Sign Up (starts as 'pending', requires Owner approval before login)
@@ -3194,6 +3864,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         return res.status(409).json({ error: 'This driving license number is already registered.' });
       }
 
+      const avatarUrl = sanitizeUploadedAvatarUrl(req.body.avatarUrl);
       const passwordHash = await hashPassword(password);
       const [createdUser] = await db
         .insert(users)
@@ -3202,6 +3873,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
           email,
           name: fullName,
           phone,
+          avatarUrl,
           role: 'driver',
           status: 'pending',
           isActive: false,
@@ -3367,15 +4039,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
       }
 
       await clearCombinedAccountLockout(req, activeUser.email);
-      const token = signSessionToken({
-        userId: activeUser.id,
-        uid: activeUser.uid,
-        email: activeUser.email,
-        name: activeUser.name,
-        role: 'driver',
-        pv: passwordVersionTag(activeUser.passwordHash),
-      });
-      setSessionCookie(res, token, defaultTtlForRole('driver'));
+      const issued = await issueSessionWithCookies(res, req, activeUser, Boolean(req.body?.keepSignedIn));
 
       await logAudit({
         actorEmail: user.email,
@@ -3386,7 +4050,9 @@ DETERMINISTIC PRE-CHECK REFERENCE:
       });
 
       res.json({
-        token,
+        token: issued.token,
+        persistent: issued.persistent,
+        idleTimeoutSeconds: issued.idleTimeoutSeconds,
         user: {
           id: user.id,
           email: user.email,
@@ -3447,6 +4113,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         return res.status(409).json({ error: 'An account with this phone number already exists.' });
       }
 
+      const avatarUrl = sanitizeUploadedAvatarUrl(req.body.avatarUrl);
       const passwordHash = await hashPassword(password);
       const [created] = await db
         .insert(users)
@@ -3456,6 +4123,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
           name,
           companyName: companyName || null,
           phone,
+          avatarUrl,
           role: 'customer',
           status: 'active',
           isActive: true,
@@ -3506,6 +4174,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
           name: created.name,
           companyName: created.companyName,
           phone: created.phone,
+          avatarUrl: created.avatarUrl || null,
           role: created.role,
           status: created.status,
         },
@@ -3664,18 +4333,12 @@ DETERMINISTIC PRE-CHECK REFERENCE:
       }
 
       await clearCombinedAccountLockout(req, activeUser.email);
-      const token = signSessionToken({
-        userId: activeUser.id,
-        uid: activeUser.uid,
-        email: activeUser.email,
-        name: activeUser.name,
-        role: 'customer',
-        pv: passwordVersionTag(activeUser.passwordHash),
-      });
-      setSessionCookie(res, token, defaultTtlForRole('customer'));
+      const issued = await issueSessionWithCookies(res, req, activeUser, Boolean(req.body?.keepSignedIn));
 
       res.json({
-        token,
+        token: issued.token,
+        persistent: issued.persistent,
+        idleTimeoutSeconds: issued.idleTimeoutSeconds,
         user: {
           id: user.id,
           email: user.email,
@@ -3693,9 +4356,133 @@ DETERMINISTIC PRE-CHECK REFERENCE:
     }
   });
 
-  // Logout (revokes session token & clears HttpOnly session cookie)
-  app.post('/api/auth/logout', (req, res) => {
+  // Silent 30-day persistent refresh-token rotation (HttpOnly cookie + CSRF protected)
+  app.post('/api/auth/refresh', publicWriteRateLimiter, async (req, res) => {
+    try {
+      await hydrateRuntimeSessionSettings();
+      if (!verifyCsrfForCookieAuth(req)) {
+        return res.status(403).json({ error: 'Forbidden: Cross-site request check failed.' });
+      }
+      const rawRefresh = extractRefreshCookie(req);
+      if (!rawRefresh) {
+        return res.status(401).json({ error: 'No persistent session found.' });
+      }
+      const tokenHash = hashRefreshToken(rawRefresh);
+      const rows = await db
+        .select()
+        .from(sessionRefreshTokens)
+        .where(eq(sessionRefreshTokens.tokenHash, tokenHash))
+        .limit(1);
+      const row = rows[0];
+      if (!row) {
+        clearRefreshCookie(res);
+        return res.status(401).json({ error: 'Invalid or expired refresh session.' });
+      }
+      if (row.revokedAt) {
+        // Refresh token reuse detected -> revoke entire token family immediately
+        await db
+          .update(sessionRefreshTokens)
+          .set({ revokedAt: new Date() })
+          .where(and(eq(sessionRefreshTokens.familyId, row.familyId), isNull(sessionRefreshTokens.revokedAt)));
+        clearSessionCookie(res);
+        clearRefreshCookie(res);
+        await recordSecurityEvent({
+          severity: 'high',
+          category: 'UNAUTHORIZED_ACCESS',
+          action: 'REFRESH_TOKEN_REUSE_DETECTED',
+          entityType: 'session',
+          entityId: String(row.userId),
+          details: 'Revoked refresh token family after reuse detection',
+          ipAddress: req.ip,
+        });
+        return res.status(401).json({
+          error: 'This session was signed out for security. Please sign in again.',
+          sessionRevoked: true,
+        });
+      }
+      if (row.expiresAt < new Date()) {
+        await db
+          .update(sessionRefreshTokens)
+          .set({ revokedAt: new Date() })
+          .where(eq(sessionRefreshTokens.id, row.id));
+        clearRefreshCookie(res);
+        return res.status(401).json({ error: 'Persistent session expired. Please sign in again.' });
+      }
+
+      const dbUser = await getUserById(row.userId);
+      const currentSv = dbUser?.sessionVersion ?? 1;
+      if (!dbUser || !dbUser.isActive || dbUser.status !== 'active' || row.sessionVersion !== currentSv) {
+        await db
+          .update(sessionRefreshTokens)
+          .set({ revokedAt: new Date() })
+          .where(eq(sessionRefreshTokens.id, row.id));
+        clearSessionCookie(res);
+        clearRefreshCookie(res);
+        return res.status(401).json({
+          error: 'This session is no longer active. Please sign in again.',
+          sessionRevoked: true,
+        });
+      }
+
+      const now = new Date();
+      await db
+        .update(sessionRefreshTokens)
+        .set({ revokedAt: now, lastUsedAt: now })
+        .where(eq(sessionRefreshTokens.id, row.id));
+
+      const nextRawRefresh = generateRefreshTokenSecret();
+      const nextTokenHash = hashRefreshToken(nextRawRefresh);
+      const nextExpiresAt = new Date(Date.now() + PERSISTENT_SESSION_TTL_SECONDS * 1000);
+      await db.insert(sessionRefreshTokens).values({
+        userId: dbUser.id,
+        familyId: row.familyId,
+        tokenHash: nextTokenHash,
+        sessionVersion: currentSv,
+        userAgent: cleanSingleLineString(req.headers['user-agent'], 250) || row.userAgent,
+        expiresAt: nextExpiresAt,
+      });
+
+      const role = dbUser.role as 'admin' | 'driver' | 'customer';
+      const nextJwt = signSessionToken({
+        userId: dbUser.id,
+        uid: dbUser.uid,
+        email: dbUser.email,
+        name: dbUser.name,
+        role,
+        otpVerified: true,
+        remember: true,
+        sv: currentSv,
+        pv: passwordVersionTag(dbUser.passwordHash),
+      });
+      setSessionCookie(res, nextJwt, defaultTtlForRole(role, true));
+      setRefreshCookie(res, nextRawRefresh, PERSISTENT_SESSION_TTL_SECONDS);
+
+      res.json({
+        token: nextJwt,
+        persistent: true,
+        idleTimeoutSeconds: getInactivityTimeoutSeconds(),
+        user: {
+          id: dbUser.id,
+          email: dbUser.email,
+          name: dbUser.name,
+          companyName: dbUser.companyName,
+          phone: dbUser.phone,
+          role: dbUser.role,
+          isOwner: isOwnerUser(dbUser),
+          status: dbUser.status,
+          hasPassword: Boolean(dbUser.passwordHash),
+        },
+      });
+    } catch (error) {
+      console.error('Session refresh failed:', error);
+      res.status(500).json({ error: 'Unable to refresh session.' });
+    }
+  });
+
+  // Logout (revokes session token, refresh token & clears HttpOnly cookies)
+  app.post('/api/auth/logout', async (req, res) => {
     const { token } = extractToken(req);
+    const rawRefresh = extractRefreshCookie(req);
     const reason = cleanSingleLineString(req.body?.reason, 32);
     if (reason === 'inactivity' && token) {
       const payload = verifySessionToken(token, { touchIdle: false, enforceIdle: false });
@@ -3706,21 +4493,195 @@ DETERMINISTIC PRE-CHECK REFERENCE:
           action: 'SESSION_INACTIVITY_TIMEOUT',
           entityType: 'session',
           entityId: String(payload.userId),
-          details: `Auto-logged out after ${Math.round(INACTIVITY_TIMEOUT_SECONDS / 60)} minutes of inactivity`,
+          details: `Auto-logged out after ${formatIdleDurationLabel(getInactivityTimeoutSeconds())} of inactivity`,
           ipAddress: req.ip,
         });
       }
     }
+    if (rawRefresh) {
+      try {
+        await db
+          .update(sessionRefreshTokens)
+          .set({ revokedAt: new Date() })
+          .where(eq(sessionRefreshTokens.tokenHash, hashRefreshToken(rawRefresh)));
+      } catch {
+        // Non-blocking DB cleanup
+      }
+    }
     revokeSessionToken(token);
     clearSessionCookie(res);
+    clearRefreshCookie(res);
     res.json({ success: true });
   });
 
-  // Session Keepalive (extends server-side inactivity timer on active user confirmation)
-  app.post('/api/auth/keepalive', requireAuth, (req: AuthRequest, res) => {
+  // Sign out of all devices (increments session_version & revokes all refresh tokens)
+  app.post('/api/auth/logout-all', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      if (req.headers.cookie && !verifyCsrfForCookieAuth(req)) {
+        return res.status(403).json({ error: 'Forbidden: Cross-site request check failed.' });
+      }
+      const userId = req.user!.id;
+      const { token } = extractToken(req);
+      await db
+        .update(users)
+        .set({ sessionVersion: sql`${users.sessionVersion} + 1` })
+        .where(eq(users.id, userId));
+      await db
+        .update(sessionRefreshTokens)
+        .set({ revokedAt: new Date() })
+        .where(and(eq(sessionRefreshTokens.userId, userId), isNull(sessionRefreshTokens.revokedAt)));
+      revokeSessionToken(token);
+      clearSessionCookie(res);
+      clearRefreshCookie(res);
+
+      await logAudit({
+        actorEmail: req.user!.email,
+        actorRole: req.user!.role,
+        action: 'SIGN_OUT_ALL_DEVICES',
+        entityType: 'session',
+        entityId: String(userId),
+        details: 'Revoked all active sessions and refresh tokens across devices',
+        ipAddress: req.ip,
+      });
+      res.json({ success: true, message: 'Signed out of all devices.' });
+    } catch (error) {
+      console.error('Logout all devices error:', error);
+      res.status(500).json({ error: 'Unable to sign out of all devices.' });
+    }
+  });
+
+  // Sensitive action re-verification (Password, TOTP, Passkey, or Firebase ID token)
+  app.post('/api/auth/reverify', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const dbUser = await getUserById(req.user!.id);
+      if (!dbUser || !dbUser.isActive || dbUser.status !== 'active') {
+        return res.status(401).json({ error: 'Account unavailable.' });
+      }
+
+      let verifiedMethod: string | null = null;
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const totpCode = cleanSingleLineString(req.body?.totpCode, 12);
+      const passkeyChallengeToken = cleanString(req.body?.passkeyChallengeToken, 1200);
+      const passkeyResponse = req.body?.passkeyResponse;
+
+      if (password && dbUser.passwordHash) {
+        const ok = await verifyPassword(password, dbUser.passwordHash);
+        if (ok) verifiedMethod = 'password';
+      }
+
+      if (!verifiedMethod && totpCode && dbUser.totpEnabled && dbUser.totpSecretEncrypted) {
+        if (verifyTotpCodeForUser(dbUser.totpSecretEncrypted, totpCode)) {
+          verifiedMethod = 'totp';
+        }
+      }
+
+      if (!verifiedMethod && passkeyChallengeToken && passkeyResponse?.id) {
+        const challengePayload = verifyWebAuthnChallenge(passkeyChallengeToken, 'login');
+        if (challengePayload) {
+          const credRows = await db
+            .select()
+            .from(webauthnCredentials)
+            .where(
+              and(
+                eq(webauthnCredentials.credentialId, String(passkeyResponse.id)),
+                eq(webauthnCredentials.userId, dbUser.id)
+              )
+            )
+            .limit(1);
+          const cred = credRows[0];
+          if (cred) {
+            const { rpID, expectedOrigin } = getWebAuthnRpConfig(req);
+            const verification = await verifyAuthenticationResponse({
+              response: passkeyResponse,
+              expectedChallenge: challengePayload.challenge,
+              expectedOrigin,
+              expectedTopOrigin: ['https://aistudio.google.com', ...expectedOrigin],
+              expectedRPID: rpID,
+              requireUserVerification: false,
+              credential: {
+                id: cred.credentialId,
+                publicKey: new Uint8Array(Buffer.from(cred.publicKey, 'base64url')),
+                counter: cred.counter,
+                transports: cred.transports ? JSON.parse(cred.transports) : undefined,
+              },
+            });
+            if (verification.verified) {
+              revokeWebAuthnChallenge(challengePayload);
+              await db
+                .update(webauthnCredentials)
+                .set({
+                  counter: verification.authenticationInfo.newCounter,
+                  lastUsedAt: new Date(),
+                })
+                .where(eq(webauthnCredentials.id, cred.id));
+              verifiedMethod = 'passkey';
+            }
+          }
+        }
+      }
+
+      if (!verifiedMethod) {
+        return res.status(401).json({
+          error: 'Identity verification failed. Enter your current password, authenticator code, or use a Passkey.',
+        });
+      }
+
+      const reauthToken = signActionChallengeToken(
+        {
+          email: dbUser.email,
+          role: dbUser.role as 'admin' | 'driver' | 'customer',
+          userId: dbUser.id,
+          sv: dbUser.sessionVersion ?? 1,
+          purpose: 'sensitive-reauth',
+        },
+        300
+      );
+
+      await logAudit({
+        actorEmail: dbUser.email,
+        actorRole: dbUser.role,
+        action: 'ADMIN_SENSITIVE_REAUTH',
+        entityType: 'session',
+        entityId: String(dbUser.id),
+        details: `Verified via ${verifiedMethod}`,
+        ipAddress: req.ip,
+      });
+
+      res.json({ reauthToken, expiresInSeconds: 300, method: verifiedMethod });
+    } catch (error) {
+      console.error('Sensitive reverify failed:', error);
+      res.status(500).json({ error: 'Unable to complete re-verification.' });
+    }
+  });
+
+  // Session Keepalive (slides HttpOnly cookie TTL & extends server-side inactivity timer)
+  app.post('/api/auth/keepalive', requireAuth, async (req: AuthRequest, res) => {
+    await hydrateRuntimeSessionSettings();
+    const { token } = extractToken(req);
+    let nextToken: string | undefined;
+    if (token && token.startsWith('gmg.') && req.user) {
+      const dbUser = await getUserById(req.user.id);
+      const role = req.user.role;
+      const remember = Boolean(req.user.rememberSession);
+      nextToken = signSessionToken({
+        userId: req.user.id,
+        uid: req.user.uid,
+        email: req.user.email,
+        name: req.user.name,
+        role,
+        otpVerified: req.user.otpVerified ?? true,
+        remember,
+        sv: dbUser?.sessionVersion ?? req.user.sessionVersion ?? 1,
+        pv: passwordVersionTag(dbUser?.passwordHash),
+      });
+      setSessionCookie(res, nextToken, defaultTtlForRole(role, remember));
+      revokeSessionToken(token);
+    }
     res.json({
       ok: true,
-      idleTimeoutSeconds: INACTIVITY_TIMEOUT_SECONDS,
+      ...(nextToken ? { token: nextToken } : {}),
+      persistent: Boolean(req.user?.rememberSession),
+      idleTimeoutSeconds: getInactivityTimeoutSeconds(),
       role: req.user?.role,
     });
   });
@@ -3968,6 +4929,9 @@ DETERMINISTIC PRE-CHECK REFERENCE:
   // Change Password (Self-Service for logged-in Customer, Driver, or Admin)
   app.post('/api/auth/change-password', requireAuth, async (req: AuthRequest, res) => {
     try {
+      if (req.user!.role === 'admin' && !(await verifySensitiveActionReauth(req, res))) {
+        return;
+      }
       const currentPassword =
         typeof req.body.currentPassword === 'string' ? req.body.currentPassword : '';
       const newPassword = typeof req.body.newPassword === 'string' ? req.body.newPassword : '';
@@ -4011,6 +4975,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
       }
 
       const nextRole = (updatedUser?.role || req.user!.role) as 'admin' | 'driver' | 'customer';
+      const remember = Boolean(req.user!.rememberSession);
       const nextSessionToken = signSessionToken({
         userId: req.user!.id,
         uid: updatedUser?.uid || req.user!.uid,
@@ -4018,9 +4983,11 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         name: updatedUser?.name || req.user!.name,
         role: nextRole,
         otpVerified: req.user!.otpVerified ?? true,
+        remember,
+        sv: updatedUser?.sessionVersion ?? req.user!.sessionVersion ?? 1,
         pv: passwordVersionTag(passwordHash),
       });
-      setSessionCookie(res, nextSessionToken, defaultTtlForRole(nextRole));
+      setSessionCookie(res, nextSessionToken, defaultTtlForRole(nextRole, remember));
 
       await logAudit({
         actorEmail: req.user!.email,
@@ -4034,6 +5001,8 @@ DETERMINISTIC PRE-CHECK REFERENCE:
       res.json({
         success: true,
         token: nextSessionToken,
+        persistent: remember,
+        idleTimeoutSeconds: getInactivityTimeoutSeconds(),
         message: 'Password updated successfully.',
       });
     } catch (error) {
@@ -4045,6 +5014,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
   // Current Authenticated Profile (works for HttpOnly Cookie, Bearer Token, & Firebase Google Sign-In)
   app.get('/api/auth/me', requireAuth, async (req: AuthRequest, res) => {
     try {
+      await hydrateRuntimeSessionSettings();
       const fullUser = await db
         .select({
           id: users.id,
@@ -4053,9 +5023,11 @@ DETERMINISTIC PRE-CHECK REFERENCE:
           name: users.name,
           companyName: users.companyName,
           phone: users.phone,
+          avatarUrl: users.avatarUrl,
           role: users.role,
           status: users.status,
           totpEnabled: users.totpEnabled,
+          sessionVersion: users.sessionVersion,
           createdAt: users.createdAt,
           passwordHash: users.passwordHash,
         })
@@ -4064,27 +5036,29 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         .limit(1);
       if (fullUser[0]) {
         const { token, viaCookie } = extractToken(req);
+        const keepSignedInRequested =
+          req.query.keepSignedIn === '1' || req.headers['x-keep-signed-in'] === '1';
+        let persistent = Boolean(req.user?.rememberSession);
         if (!viaCookie && token && !token.startsWith('gmg.')) {
           const cookies = parseCookies(req.headers.cookie);
           const existingCookiePayload = cookies[SESSION_COOKIE_NAME]
             ? verifySessionToken(cookies[SESSION_COOKIE_NAME], { touchIdle: false, enforceIdle: false })
             : null;
-          if (!existingCookiePayload || existingCookiePayload.userId !== fullUser[0].id) {
-            const role = fullUser[0].role as 'admin' | 'driver' | 'customer';
-            const sessionJwt = signSessionToken({
-              userId: fullUser[0].id,
-              uid: fullUser[0].uid,
-              email: fullUser[0].email,
-              name: fullUser[0].name,
-              role,
-              otpVerified: true,
-              pv: passwordVersionTag(fullUser[0].passwordHash),
-            });
-            setSessionCookie(res, sessionJwt, defaultTtlForRole(role));
+          if (
+            !existingCookiePayload ||
+            existingCookiePayload.userId !== fullUser[0].id ||
+            (keepSignedInRequested && !existingCookiePayload.remember)
+          ) {
+            const issued = await issueSessionWithCookies(res, req, fullUser[0], keepSignedInRequested);
+            persistent = issued.persistent;
+          } else {
+            persistent = Boolean(existingCookiePayload.remember);
           }
         }
-        const { passwordHash, uid: _uid, ...safeUser } = fullUser[0];
+        const { passwordHash, uid: _uid, sessionVersion: _sv, ...safeUser } = fullUser[0];
         return res.json({
+          persistent,
+          idleTimeoutSeconds: getInactivityTimeoutSeconds(),
           user: {
             ...safeUser,
             isOwner: isOwnerUser(fullUser[0]),
@@ -4092,7 +5066,11 @@ DETERMINISTIC PRE-CHECK REFERENCE:
           },
         });
       }
-      res.json({ user: req.user });
+      res.json({
+        user: req.user,
+        persistent: Boolean(req.user?.rememberSession),
+        idleTimeoutSeconds: getInactivityTimeoutSeconds(),
+      });
     } catch (error) {
       res.status(500).json({ error: 'Unable to load account profile.' });
     }
@@ -4359,6 +5337,9 @@ DETERMINISTIC PRE-CHECK REFERENCE:
 
   app.delete('/api/auth/passkeys/:id', requireAuth, async (req: AuthRequest, res) => {
     try {
+      if (req.user!.role === 'admin' && !(await verifySensitiveActionReauth(req, res))) {
+        return;
+      }
       const id = parsePositiveId(req.params.id);
       if (!id) return res.status(400).json({ error: 'Invalid passkey ID.' });
 
@@ -4523,7 +5504,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         response: assertionResponse,
         expectedChallenge: challengePayload.challenge,
         expectedOrigin,
-        expectedTopOrigin: ['https://aistudio.google.com', expectedOrigin],
+        expectedTopOrigin: ['https://aistudio.google.com', ...expectedOrigin],
         expectedRPID: rpID,
         requireUserVerification: false,
         credential: {
@@ -4548,29 +5529,23 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         })
         .where(eq(webauthnCredentials.id, cred.id));
 
+      await hydrateRuntimeSessionSettings();
       await clearCombinedAccountLockout(req, user.email);
-      const role = user.role as 'admin' | 'driver' | 'customer';
-      const token = signSessionToken({
-        userId: user.id,
-        uid: user.uid,
-        email: user.email,
-        name: user.name,
-        role,
-        otpVerified: true,
-        pv: passwordVersionTag(user.passwordHash),
-      });
-      setSessionCookie(res, token, defaultTtlForRole(role));
+      const keepSignedIn = Boolean(req.body?.keepSignedIn);
+      const issued = await issueSessionWithCookies(res, req, user, keepSignedIn);
 
       await logAudit({
         actorEmail: user.email,
-        actorRole: role,
+        actorRole: user.role,
         action: 'PASSKEY_LOGIN',
         entityType: 'session',
         ipAddress: req.ip,
       });
 
       res.json({
-        token,
+        token: issued.token,
+        persistent: issued.persistent,
+        idleTimeoutSeconds: issued.idleTimeoutSeconds,
         user: {
           id: user.id,
           email: user.email,
@@ -6670,6 +7645,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
 
   app.delete('/api/admin/fleet/:id', async (req: AuthRequest, res) => {
     try {
+      if (!(await verifySensitiveActionReauth(req, res))) return;
       const id = parsePositiveId(req.params.id);
       if (!id) return res.status(400).json({ error: 'Invalid fleet ID.' });
       const [deleted] = await db.delete(fleet).where(eq(fleet.id, id)).returning();
@@ -6850,6 +7826,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
 
   app.delete('/api/admin/drivers/:id', async (req: AuthRequest, res) => {
     try {
+      if (!(await verifySensitiveActionReauth(req, res))) return;
       const id = parsePositiveId(req.params.id);
       if (!id) return res.status(400).json({ error: 'Invalid driver ID.' });
       const [deleted] = await db.delete(drivers).where(eq(drivers.id, id)).returning();
@@ -7840,8 +8817,9 @@ DETERMINISTIC PRE-CHECK REFERENCE:
     }
   });
 
-  app.delete('/api/admin/expenses/:id', async (req, res) => {
+  app.delete('/api/admin/expenses/:id', async (req: AuthRequest, res) => {
     try {
+      if (!(await verifySensitiveActionReauth(req, res))) return;
       const id = parsePositiveId(req.params.id);
       if (!id) return res.status(400).json({ error: 'Invalid expense ID.' });
       await db.delete(expenses).where(eq(expenses.id, id));
@@ -8054,10 +9032,25 @@ DETERMINISTIC PRE-CHECK REFERENCE:
   });
 
   // Security Monitoring & File Integrity Status
-  app.get('/api/admin/security-status', async (_req, res) => {
+  app.get('/api/admin/security-status', async (req, res) => {
     try {
+      await hydrateRuntimeSessionSettings();
       const snapshot = getSecurityMonitoringSnapshot();
-      res.json(snapshot);
+      const rpConfig = getWebAuthnRpConfig(req);
+      const requireReauthSensitive =
+        (await getSettingValue('admin_require_reauth_sensitive', 'false')).trim().toLowerCase() ===
+        'true';
+      res.json({
+        ...snapshot,
+        webauthn: {
+          rpID: rpConfig.rpID,
+          allowedOrigins: rpConfig.expectedOrigin,
+        },
+        sessionPolicy: {
+          idleTimeoutMinutes: getInactivityTimeoutMinutes(),
+          requireReauthSensitive,
+        },
+      });
     } catch {
       res.status(500).json({ error: 'Unable to compute security monitoring status.' });
     }
@@ -8082,16 +9075,17 @@ DETERMINISTIC PRE-CHECK REFERENCE:
     }
   });
 
-  // Inquiry Auto-Reply Automation Logs, Transport & SPF/DKIM/DMARC DNS Status
+  // Inquiry Auto-Reply Automation Logs, Permanent Gmail Worker Status & SPF/DKIM/DMARC DNS Status
   app.get('/api/admin/auto-reply/status', async (_req, res) => {
     try {
-      const [logs, dnsAuth] = await Promise.all([
+      const [logs, dnsAuth, gmailAutomation] = await Promise.all([
         db
           .select()
           .from(autoRepliedInquiries)
           .orderBy(desc(autoRepliedInquiries.createdAt))
           .limit(50),
         checkEmailDomainDnsAuth(),
+        getGmailAutomationStatus(),
       ]);
       const counts = logs.reduce(
         (acc, row) => {
@@ -8108,9 +9102,192 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         smtpConfigured: isSmtpConfigured(),
         smtpIssue: getSmtpValidationIssue(),
         dnsAuth,
+        gmailAutomation,
       });
     } catch {
       res.status(500).json({ error: 'Unable to load auto-reply automation status.' });
+    }
+  });
+
+  // Server-generated Gmail OAuth authorization URL using GOOGLE_REDIRECT_URI / origin-matched callback
+  app.get('/api/admin/gmail/oauth-url', async (req: AuthRequest, res) => {
+    try {
+      const requestedOrigin = cleanSingleLineString(req.query?.origin, 300);
+      const requestedTab = cleanSingleLineString(req.query?.returnTab, 40) || 'reports';
+      const safeTab = ['reports', 'gmail', 'settings'].includes(requestedTab)
+        ? requestedTab
+        : 'reports';
+      const cfg = await resolveGoogleIntegrationConfig(req, requestedOrigin || undefined);
+
+      if (!cfg.clientId || !cfg.isValid) {
+        return res.status(400).json({
+          errorCode: 'missing_client_id',
+          error: 'VITE_GOOGLE_CLIENT_ID is missing or invalid on the server.',
+        });
+      }
+      if (!cfg.clientSecretConfigured) {
+        return res.status(400).json({
+          errorCode: 'missing_client_secret',
+          error:
+            'Missing Google OAuth Client Secret (GOOGLE_CLIENT_SECRET or GOOGLE_OAUTH_CLIENT_SECRET). Add it in your server environment variables first.',
+        });
+      }
+
+      const returnOrigin =
+        (requestedOrigin && cfg.origins.includes(normalizeOriginValue(requestedOrigin) || ''))
+          ? normalizeOriginValue(requestedOrigin)!
+          : cfg.origins[0] || getAppBaseUrl(req);
+
+      const state = signGoogleOAuthState({
+        actorEmail: req.user?.email || getOwnerEmail(),
+        redirectUri: cfg.redirectUri,
+        returnOrigin,
+        returnTab: safeTab,
+      });
+
+      const params = new URLSearchParams({
+        client_id: cfg.clientId,
+        redirect_uri: cfg.redirectUri,
+        response_type: 'code',
+        scope: GMAIL_AUTOREPLY_REQUIRED_SCOPES.join(' '),
+        access_type: 'offline',
+        prompt: 'consent select_account',
+        include_granted_scopes: 'true',
+        login_hint: getOwnerEmail(),
+        state,
+      });
+
+      return res.json({
+        url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
+        redirectUri: cfg.redirectUri,
+        scopes: [...GMAIL_AUTOREPLY_REQUIRED_SCOPES],
+      });
+    } catch (error: any) {
+      return res.status(500).json({
+        errorCode: 'oauth_error',
+        error: error?.message || 'Unable to generate Gmail OAuth authorization URL.',
+      });
+    }
+  });
+
+  // One-time Gmail Connection (GIS offline authorization code OR Google session access token)
+  app.post('/api/admin/gmail/connect', async (req: AuthRequest, res) => {
+    try {
+      const actorEmail = req.user?.email || getOwnerEmail();
+      const code = cleanSingleLineString(req.body?.code, 2048);
+      const flow = cleanSingleLineString(req.body?.flow, 30);
+      const explicitRedirectUri = cleanSingleLineString(req.body?.redirectUri, 400);
+
+      if (code) {
+        const cfg = await resolveGoogleIntegrationConfig(req);
+        const redirectUri =
+          flow === 'popup'
+            ? 'postmessage'
+            : explicitRedirectUri || cfg.redirectUri || 'postmessage';
+
+        const result = await connectGmailWithAuthCode({
+          code,
+          redirectUri,
+          actorEmail,
+          ipAddress: req.ip,
+        });
+        if (!result.ok) {
+          return res.status(400).json({
+            errorCode: result.errorCode || 'oauth_error',
+            error: result.error || 'Unable to connect Gmail.',
+          });
+        }
+        return res.json({
+          ok: true,
+          mode: 'offline_refresh_token',
+          mailboxEmail: result.mailboxEmail,
+          gmailAutomation: await getGmailAutomationStatus(),
+        });
+      }
+
+      const accessToken =
+        cleanSingleLineString(req.headers['x-gmail-access-token'], 4096) ||
+        cleanSingleLineString(req.body?.accessToken, 4096);
+      if (!accessToken) {
+        if (!getOAuthClientSecret()) {
+          return res.status(400).json({
+            errorCode: 'missing_client_secret',
+            error:
+              'Missing Google OAuth Client Secret (GOOGLE_CLIENT_SECRET or GOOGLE_OAUTH_CLIENT_SECRET) on the server, and no authorization code or access token was provided.',
+          });
+        }
+        return res.status(400).json({
+          errorCode: 'missing_code_or_token',
+          error: 'Missing Google authorization code or access token.',
+        });
+      }
+
+      const sessionResult = await connectGmailWithSessionAccessToken({
+        accessToken,
+        actorEmail,
+        ipAddress: req.ip,
+      });
+      if (!sessionResult.ok) {
+        return res.status(400).json({
+          errorCode: 'oauth_error',
+          error: sessionResult.error || 'Unable to verify Gmail access.',
+        });
+      }
+      return res.json({
+        ok: true,
+        mode: sessionResult.hasOfflineRefreshToken ? 'offline_refresh_token' : 'vacation_backup',
+        mailboxEmail: sessionResult.mailboxEmail,
+        hasOfflineRefreshToken: sessionResult.hasOfflineRefreshToken,
+        gmailAutomation: await getGmailAutomationStatus(),
+      });
+    } catch (error: any) {
+      console.error('Connect Gmail error:', error?.message || error);
+      res.status(500).json({ error: 'Unable to connect Gmail automation.' });
+    }
+  });
+
+  // Persistent ON/OFF Kill Switch for Permanent Gmail Auto-Reply
+  app.post('/api/admin/gmail/auto-reply/toggle', async (req: AuthRequest, res) => {
+    try {
+      const enabled = Boolean(req.body?.enabled);
+      const overrideToken = cleanSingleLineString(req.headers['x-gmail-access-token'], 4096) || null;
+      const status = await setGmailAutoReplyEnabled({
+        enabled,
+        actorEmail: req.user?.email || getOwnerEmail(),
+        overrideAccessToken: overrideToken,
+        ipAddress: req.ip,
+      });
+      res.json({ ok: true, gmailAutomation: status });
+    } catch (error: any) {
+      console.error('Toggle Gmail auto-reply error:', error?.message || error);
+      res.status(500).json({ error: 'Unable to update Gmail auto-reply toggle.' });
+    }
+  });
+
+  // Immediate server-side Gmail inbox auto-reply sweep (uses GMAIL_REFRESH_TOKEN automatically)
+  app.post('/api/admin/gmail/auto-reply/sweep', async (req: AuthRequest, res) => {
+    try {
+      const overrideToken = cleanSingleLineString(req.headers['x-gmail-access-token'], 4096) || undefined;
+      const summary = await runServerGmailAutoReplyCycle('admin_manual_sweep', overrideToken);
+      const gmailAutomation = await getGmailAutomationStatus();
+      if (!summary.ran && summary.errorCode) {
+        return res.status(400).json({
+          ok: false,
+          errorCode: summary.errorCode,
+          error: summary.note || 'Unable to run Gmail inbox check.',
+          needsReconnect: Boolean(summary.needsReconnect),
+          summary,
+          gmailAutomation,
+        });
+      }
+      res.json({
+        ok: true,
+        summary,
+        gmailAutomation,
+      });
+    } catch (error: any) {
+      console.error('Manual Gmail sweep error:', error?.message || error);
+      res.status(500).json({ error: 'Unable to run Gmail auto-reply sweep.' });
     }
   });
 
@@ -8398,6 +9575,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
   // Admin Delete User
   app.delete('/api/admin/users/:id', async (req: AuthRequest, res) => {
     try {
+      if (!(await verifySensitiveActionReauth(req, res))) return;
       const id = parsePositiveId(req.params.id);
       if (!id) return res.status(400).json({ error: 'Invalid user ID.' });
       const target = await getUserById(id);
@@ -8576,11 +9754,365 @@ DETERMINISTIC PRE-CHECK REFERENCE:
     }
   });
 
+  // Google Integration Settings Panel (Module 14) & Workspace Pin Persistence
+  app.get('/api/admin/google-integration', async (req, res) => {
+    try {
+      const [cfg, gmailAutomation] = await Promise.all([
+        resolveGoogleIntegrationConfig(req),
+        getGmailAutomationStatus(),
+      ]);
+      res.json({
+        ...cfg,
+        gmailAutomation,
+      });
+    } catch {
+      res.status(500).json({ error: 'Failed to load Google integration settings.' });
+    }
+  });
+
+  app.put('/api/admin/google-integration', async (req: AuthRequest, res) => {
+    try {
+      if (!(await verifySensitiveActionReauth(req, res))) return;
+      const rawClientId = cleanSingleLineString(req.body?.clientId, 240).replace(/^["']|["']$/g, '');
+      const rawRedirectUri = cleanSingleLineString(req.body?.redirectUri, 400);
+
+      if (rawClientId && !isValidGoogleClientIdFormat(rawClientId)) {
+        return res.status(400).json({
+          error:
+            'Google Client ID must not contain spaces and must end with ".apps.googleusercontent.com".',
+        });
+      }
+
+      if (rawRedirectUri) {
+        try {
+          const parsed = new URL(rawRedirectUri);
+          if (!['http:', 'https:'].includes(parsed.protocol)) {
+            return res.status(400).json({ error: 'Redirect URI must use https:// or http://.' });
+          }
+        } catch {
+          return res.status(400).json({ error: 'Redirect URI must be a valid URL.' });
+        }
+      }
+
+      await db
+        .insert(settings)
+        .values({ key: 'google_oauth_client_id', value: rawClientId })
+        .onConflictDoUpdate({
+          target: settings.key,
+          set: { value: rawClientId, updatedAt: new Date() },
+        });
+
+      await db
+        .insert(settings)
+        .values({ key: 'google_redirect_uri', value: rawRedirectUri })
+        .onConflictDoUpdate({
+          target: settings.key,
+          set: { value: rawRedirectUri, updatedAt: new Date() },
+        });
+
+      await logAudit({
+        actorEmail: req.user!.email,
+        actorRole: 'admin',
+        action: 'UPDATE_GOOGLE_INTEGRATION',
+        entityType: 'settings',
+        entityId: 'google_oauth_client_id',
+        details: rawClientId
+          ? `Saved Google Client ID (${rawClientId.slice(0, 12)}...)`
+          : 'Cleared database Google Client ID override',
+        ipAddress: req.ip,
+      });
+
+      const [cfg, gmailAutomation] = await Promise.all([
+        resolveGoogleIntegrationConfig(req),
+        getGmailAutomationStatus(),
+      ]);
+      res.json({
+        ok: true,
+        ...cfg,
+        gmailAutomation,
+      });
+    } catch {
+      res.status(500).json({ error: 'Failed to save Google integration settings.' });
+    }
+  });
+
+  app.post('/api/admin/google-integration/test', async (req: AuthRequest, res) => {
+    try {
+      const cfg = await resolveGoogleIntegrationConfig(req);
+      const tokenFromBody = cleanSingleLineString(req.body?.accessToken, 4096);
+      const tokenFromHeader = cleanSingleLineString(req.headers['x-gmail-access-token'], 4096);
+      const accessToken = tokenFromHeader || tokenFromBody;
+
+      if (!cfg.clientId || !cfg.isValid) {
+        return res.json({
+          ok: false,
+          status: 'Not configured',
+          clientIdValid: false,
+          error: 'Google Client ID missing or invalid – see Settings',
+          diagnostics: {
+            origin: req.headers.origin || getAppBaseUrl(req),
+            redirectUri: cfg.redirectUri,
+            clientIdPrefix: cfg.clientId ? `${cfg.clientId.slice(0, 12)}...` : '(missing)',
+            scopes: cfg.scopes,
+          },
+        });
+      }
+
+      if (!accessToken) {
+        return res.json({
+          ok: false,
+          status: 'Configured (Not Signed In)',
+          clientIdValid: true,
+          tokenVerified: false,
+          error: 'Client ID format is valid, but no active Google OAuth token is connected yet. Click "Sign in with Google" to test live API calls.',
+          diagnostics: {
+            origin: req.headers.origin || getAppBaseUrl(req),
+            redirectUri: cfg.redirectUri,
+            clientIdPrefix: `${cfg.clientId.slice(0, 12)}...`,
+            scopes: cfg.scopes,
+          },
+        });
+      }
+
+      const [tokenInfoRes, gmailRes, driveRes] = await Promise.all([
+        fetch(
+          `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(accessToken)}`
+        ),
+        fetch('https://gmail.googleapis.com/gmail/v1/users/me/profile', {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        }),
+        fetch('https://www.googleapis.com/drive/v3/about?fields=user', {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        }),
+      ]);
+
+      const tokenInfo = (await tokenInfoRes.json().catch(() => ({}))) as {
+        aud?: string;
+        azp?: string;
+        scope?: string;
+        email?: string;
+        error_description?: string;
+      };
+      const gmailData = (await gmailRes.json().catch(() => ({}))) as {
+        emailAddress?: string;
+        error?: { message?: string };
+      };
+      const driveData = (await driveRes.json().catch(() => ({}))) as {
+        user?: { emailAddress?: string };
+        error?: { message?: string };
+      };
+
+      const grantedScopes = String(tokenInfo.scope || '')
+        .split(/\s+/)
+        .filter(Boolean);
+      const missingScopes = GOOGLE_WORKSPACE_SCOPES.filter((s) => !grantedScopes.includes(s));
+
+      const tokenOk = tokenInfoRes.ok;
+      const gmailOk = gmailRes.ok;
+      const driveOk = driveRes.ok;
+      const allOk = tokenOk && gmailOk && driveOk && missingScopes.length === 0;
+
+      res.json({
+        ok: allOk,
+        status: allOk ? 'Connected' : tokenOk ? 'Partial' : 'Error',
+        clientIdValid: true,
+        tokenVerified: tokenOk,
+        connectedEmail: gmailData.emailAddress || driveData.user?.emailAddress || tokenInfo.email || null,
+        gmailOk,
+        gmailError: gmailOk ? null : gmailData.error?.message || `HTTP ${gmailRes.status}`,
+        driveOk,
+        driveError: driveOk ? null : driveData.error?.message || `HTTP ${driveRes.status}`,
+        grantedScopes,
+        missingScopes,
+        error: allOk
+          ? null
+          : !tokenOk
+          ? tokenInfo.error_description || 'Google access token expired or invalid.'
+          : missingScopes.length > 0
+          ? `Missing required scopes: ${missingScopes.join(', ')}`
+          : gmailData.error?.message || driveData.error?.message || 'Workspace API check failed.',
+        diagnostics: {
+          origin: req.headers.origin || getAppBaseUrl(req),
+          redirectUri: cfg.redirectUri,
+          clientIdPrefix: `${cfg.clientId.slice(0, 12)}...`,
+          scopes: cfg.scopes,
+        },
+      });
+    } catch (err: any) {
+      res.status(500).json({
+        ok: false,
+        status: 'Error',
+        error: err?.message || 'Failed to test Google Workspace connection.',
+      });
+    }
+  });
+
+  app.post('/api/admin/google-integration/disconnect', async (req: AuthRequest, res) => {
+    try {
+      const gmailAutomation = await disconnectGmailServerIntegration({
+        actorEmail: req.user?.email || getOwnerEmail(),
+        ipAddress: req.ip,
+      });
+      res.json({ ok: true, gmailAutomation });
+    } catch {
+      res.status(500).json({ error: 'Failed to disconnect Google integration.' });
+    }
+  });
+
+  app.get('/api/admin/workspace/pins', async (_req, res) => {
+    try {
+      const [rawForms, rawDocs] = await Promise.all([
+        getSettingValue('google_workspace_pinned_forms', '[]'),
+        getSettingValue('google_workspace_pinned_docs', '[]'),
+      ]);
+      const parseArr = (raw: string) => {
+        try {
+          const parsed = JSON.parse(raw);
+          return Array.isArray(parsed) ? parsed : [];
+        } catch {
+          return [];
+        }
+      };
+      res.json({
+        forms: parseArr(rawForms),
+        docs: parseArr(rawDocs),
+      });
+    } catch {
+      res.status(500).json({ error: 'Failed to load workspace pins.' });
+    }
+  });
+
+  app.post('/api/admin/workspace/pins', async (req: AuthRequest, res) => {
+    try {
+      const kind = req.body?.kind === 'doc' ? 'doc' : 'form';
+      const settingKey =
+        kind === 'doc' ? 'google_workspace_pinned_docs' : 'google_workspace_pinned_forms';
+      const externalId = cleanSingleLineString(
+        kind === 'doc' ? req.body?.documentId : req.body?.formId,
+        140
+      );
+      if (!externalId || !/^[a-zA-Z0-9_-]{5,128}$/.test(externalId)) {
+        return res.status(400).json({ error: 'Invalid Google Workspace ID.' });
+      }
+      const title = cleanSingleLineString(req.body?.title, 200) || 'Untitled';
+      const category = cleanSingleLineString(req.body?.category, 80) || 'General';
+      const url = cleanSingleLineString(
+        kind === 'doc' ? req.body?.documentUrl : req.body?.responderUri,
+        500
+      );
+      const rawExisting = await getSettingValue(settingKey, '[]');
+      let list: any[] = [];
+      try {
+        const parsed = JSON.parse(rawExisting);
+        if (Array.isArray(parsed)) list = parsed;
+      } catch {
+        list = [];
+      }
+
+      const id = `db_${externalId}`;
+      const record =
+        kind === 'doc'
+          ? {
+              id,
+              ownerId: req.user!.email,
+              documentId: externalId,
+              title,
+              category,
+              documentUrl:
+                url || `https://docs.google.com/document/d/${encodeURIComponent(externalId)}/edit`,
+              status: 'active',
+            }
+          : {
+              id,
+              ownerId: req.user!.email,
+              formId: externalId,
+              title,
+              category,
+              responderUri:
+                url || `https://docs.google.com/forms/d/${encodeURIComponent(externalId)}/viewform`,
+              status: 'active',
+            };
+
+      const nextList = [record, ...list.filter((item) => item?.id !== id)].slice(0, 100);
+      await db
+        .insert(settings)
+        .values({ key: settingKey, value: JSON.stringify(nextList) })
+        .onConflictDoUpdate({
+          target: settings.key,
+          set: { value: JSON.stringify(nextList), updatedAt: new Date() },
+        });
+      res.status(201).json({ pin: record, items: nextList });
+    } catch {
+      res.status(500).json({ error: 'Failed to save workspace pin.' });
+    }
+  });
+
+  app.patch('/api/admin/workspace/pins/:kind/:id', async (req, res) => {
+    try {
+      const kind = req.params.kind === 'doc' ? 'doc' : 'form';
+      const settingKey =
+        kind === 'doc' ? 'google_workspace_pinned_docs' : 'google_workspace_pinned_forms';
+      const targetId = cleanSingleLineString(req.params.id, 160);
+      const status = req.body?.status === 'archived' ? 'archived' : 'active';
+      const rawExisting = await getSettingValue(settingKey, '[]');
+      let list: any[] = [];
+      try {
+        const parsed = JSON.parse(rawExisting);
+        if (Array.isArray(parsed)) list = parsed;
+      } catch {
+        list = [];
+      }
+      const nextList = list.map((item) =>
+        item?.id === targetId ? { ...item, status } : item
+      );
+      await db
+        .insert(settings)
+        .values({ key: settingKey, value: JSON.stringify(nextList) })
+        .onConflictDoUpdate({
+          target: settings.key,
+          set: { value: JSON.stringify(nextList), updatedAt: new Date() },
+        });
+      res.json({ ok: true, items: nextList });
+    } catch {
+      res.status(500).json({ error: 'Failed to update workspace pin.' });
+    }
+  });
+
+  app.delete('/api/admin/workspace/pins/:kind/:id', async (req, res) => {
+    try {
+      const kind = req.params.kind === 'doc' ? 'doc' : 'form';
+      const settingKey =
+        kind === 'doc' ? 'google_workspace_pinned_docs' : 'google_workspace_pinned_forms';
+      const targetId = cleanSingleLineString(req.params.id, 160);
+      const rawExisting = await getSettingValue(settingKey, '[]');
+      let list: any[] = [];
+      try {
+        const parsed = JSON.parse(rawExisting);
+        if (Array.isArray(parsed)) list = parsed;
+      } catch {
+        list = [];
+      }
+      const nextList = list.filter((item) => item?.id !== targetId);
+      await db
+        .insert(settings)
+        .values({ key: settingKey, value: JSON.stringify(nextList) })
+        .onConflictDoUpdate({
+          target: settings.key,
+          set: { value: JSON.stringify(nextList), updatedAt: new Date() },
+        });
+      res.json({ ok: true, items: nextList });
+    } catch {
+      res.status(500).json({ error: 'Failed to remove workspace pin.' });
+    }
+  });
+
   // Settings
   app.get('/api/admin/settings', async (_req, res) => {
     try {
       await ensureInitialSeed();
-      const rows = await db.select().from(settings).orderBy(settings.id);
+      const rows = (await db.select().from(settings).orderBy(settings.id)).filter(
+        (r) => !INTERNAL_INTEGRATION_SETTING_KEYS.has(r.key)
+      );
       res.json({
         settings: rows,
         smtpConfigured: isSmtpConfigured(),
@@ -8594,6 +10126,28 @@ DETERMINISTIC PRE-CHECK REFERENCE:
   app.put('/api/admin/settings', async (req: AuthRequest, res) => {
     try {
       const items = Array.isArray(req.body.items) ? req.body.items : [];
+      const sensitiveSettingKeys = new Set([
+        'authorized_admin_emails',
+        'admin_notification_email',
+        'admin_session_idle_timeout_minutes',
+        'admin_require_reauth_sensitive',
+      ]);
+      let touchesSensitiveSetting = false;
+      for (const item of items) {
+        const key = cleanSingleLineString(item?.key, 80);
+        const value = cleanSingleLineString(item?.value, 500);
+        if (sensitiveSettingKeys.has(key)) {
+          const existingVal = await getSettingValue(key, '');
+          if (existingVal.trim() !== value.trim()) {
+            touchesSensitiveSetting = true;
+            break;
+          }
+        }
+      }
+      if (touchesSensitiveSetting && !(await verifySensitiveActionReauth(req, res))) {
+        return;
+      }
+
       for (const item of items) {
         const key = cleanSingleLineString(item.key, 80);
         let value = cleanSingleLineString(item.value, 500);
@@ -8612,6 +10166,28 @@ DETERMINISTIC PRE-CHECK REFERENCE:
           }
         } else if (key === 'admin_notification_email' && !isValidEmail(value)) {
           return res.status(400).json({ error: 'Admin notification email must be a valid email address.' });
+        } else if (key === 'admin_session_idle_timeout_minutes') {
+          const mins = Number(value);
+          if (!Number.isInteger(mins) || mins < 5 || mins > 43200) {
+            return res.status(400).json({
+              error: 'Session idle timeout must be a whole number of minutes between 5 and 43200.',
+            });
+          }
+          value = String(mins);
+          if (
+            !process.env.ADMIN_SESSION_IDLE_TIMEOUT_MINUTES &&
+            !process.env.SESSION_IDLE_TIMEOUT_MINUTES
+          ) {
+            setConfiguredInactivityTimeoutMinutes(mins);
+          }
+        } else if (
+          key === 'admin_require_reauth_sensitive' &&
+          value !== 'true' &&
+          value !== 'false'
+        ) {
+          return res.status(400).json({
+            error: 'admin_require_reauth_sensitive must be true or false.',
+          });
         } else if (key === 'authorized_admin_emails') {
           const rawTokens = value
             .split(/[\s,;]+/)
@@ -8639,6 +10215,9 @@ DETERMINISTIC PRE-CHECK REFERENCE:
           }
           value = Array.from(nextSet).join(', ');
         }
+        if (INTERNAL_INTEGRATION_SETTING_KEYS.has(key)) {
+          continue;
+        }
         await db
           .insert(settings)
           .values({ key, value })
@@ -8655,9 +10234,14 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         entityType: 'settings',
         ipAddress: req.ip,
       });
-      const rows = await db.select().from(settings).orderBy(settings.id);
+      const rows = (await db.select().from(settings).orderBy(settings.id)).filter(
+        (r) => !INTERNAL_INTEGRATION_SETTING_KEYS.has(r.key)
+      );
       for (const row of rows) void syncSettingToSupabase(row);
-      res.json({ settings: rows });
+      res.json({
+        settings: rows,
+        idleTimeoutSeconds: getInactivityTimeoutSeconds(),
+      });
     } catch {
       res.status(500).json({ error: 'Failed to update settings.' });
     }
@@ -8862,8 +10446,25 @@ DETERMINISTIC PRE-CHECK REFERENCE:
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`GMG TRANSPORT LLC server running on port ${PORT}`);
+    configureGmailServerAutoReplyHooks({
+      onAudit: (params) =>
+        logAudit({
+          actorEmail: params.actorEmail,
+          actorRole: params.actorRole,
+          action: params.action,
+          entityType: params.entityType,
+          entityId: params.entityId ?? undefined,
+          details: params.details ?? undefined,
+          ipAddress: params.ipAddress ?? undefined,
+        }),
+      onEnquiryCreated: (enq) => void syncEnquiryToSupabase(enq),
+    });
     void ensureInitialSeed()
-      .then(() => void syncAllPortalDataToSupabase())
+      .then(async () => {
+        await hydrateRuntimeSessionSettings(true);
+        void syncAllPortalDataToSupabase();
+        void startPermanentGmailAutoReplyService();
+      })
       .catch((err) => {
         console.warn('Initial DB seed deferred (database not ready yet):', err?.message || err);
       });

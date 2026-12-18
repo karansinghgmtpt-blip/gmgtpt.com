@@ -9,6 +9,8 @@ import {
   triggerGlobalGlassShatter,
 } from './ImmersiveVisuals';
 import { LogoRevealCinema } from './LogoRevealCinema';
+import { LetterAssemblyLoader } from './LetterAssemblyLoader';
+import { FluidCursorTrail } from './FluidCursorTrail';
 
 gsap.registerPlugin(ScrollTrigger);
 
@@ -191,13 +193,13 @@ export function MotionShell({
     const obj = { val: 0 };
     const tween = gsap.to(obj, {
       val: 100,
-      duration: 0.72,
+      duration: 1.15,
       ease: 'power3.out',
       onUpdate: () => setProgressNum(Math.round(obj.val)),
       onComplete: finishPreloader,
     });
 
-    const failsafeTimer = window.setTimeout(finishPreloader, 1100);
+    const failsafeTimer = window.setTimeout(finishPreloader, 1500);
 
     return () => {
       tween.kill();
@@ -363,6 +365,7 @@ export function MotionShell({
   return (
     <>
       <GlassShatterOverlay />
+      {enabled && EFFECTS_CONFIG.cursorFluidTrail && <FluidCursorTrail enabled={enabled} />}
       {enabled && <PourScrollStream />}
       {enabled && EFFECTS_CONFIG.scrollProgressBar && (
         <div ref={progressBarRef} className="gmg-scroll-progress" aria-hidden="true" />
@@ -433,6 +436,13 @@ export function MotionShell({
                 />
               </div>
 
+              <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[151] pointer-events-none hidden sm:flex items-center gap-3 rounded-md border border-white/10 bg-[#07111E]/75 backdrop-blur-md px-3.5 py-2">
+                <LetterAssemblyLoader size="sm" theme="dark" />
+                <span className="text-[11px] font-medium tracking-wider uppercase text-slate-300">
+                  Loading Fleet Experience
+                </span>
+              </div>
+
               <button
                 type="button"
                 onClick={() => finishPreloaderRef.current?.()}
@@ -444,8 +454,8 @@ export function MotionShell({
             </>
           ) : (
             <div className="w-full max-w-sm space-y-5 text-center">
-              <div className="mx-auto w-16 h-16 flex items-center justify-center">
-                <svg viewBox="0 0 80 80" className="w-16 h-16" aria-hidden="true">
+              <div className="mx-auto w-14 h-14 flex items-center justify-center">
+                <svg viewBox="0 0 80 80" className="w-14 h-14" aria-hidden="true">
                   <polygon
                     points="40,4 72,22 72,54 40,76 8,54 8,22"
                     fill="#10243A"
@@ -473,10 +483,10 @@ export function MotionShell({
                   </text>
                 </svg>
               </div>
+              <div className="flex justify-center py-2">
+                <LetterAssemblyLoader size="lg" theme="dark" text="GMG TRANSPORT" />
+              </div>
               <div className="space-y-1">
-                <p className="font-display font-bold text-xl tracking-wide text-white">
-                  GMG TRANSPORT LLC
-                </p>
                 <p className="font-light text-xs tracking-wider text-slate-300">
                   Book a Truck, Anytime.
                 </p>

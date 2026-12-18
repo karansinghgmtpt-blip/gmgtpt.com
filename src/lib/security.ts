@@ -130,13 +130,56 @@ export interface SessionPayload {
   name: string;
   role: 'admin' | 'driver' | 'customer';
   otpVerified?: boolean;
+  remember?: boolean;
+  sv?: number;
   jti?: string;
   pv?: string;
   iat?: number;
   exp: number;
 }
 
-export const INACTIVITY_TIMEOUT_SECONDS = 15 * 60; // 15 minutes
+export const DEFAULT_INACTIVITY_TIMEOUT_MINUTES = 480; // 8 hours
+export const PERSISTENT_SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
+
+function parsePositiveMinutes(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const n = Number(raw.trim());
+  if (!Number.isFinite(n) || n < 5 || n > 43200) return null;
+  return Math.round(n);
+}
+
+let configuredInactivityTimeoutMinutes =
+  parsePositiveMinutes(process.env.ADMIN_SESSION_IDLE_TIMEOUT_MINUTES) ??
+  parsePositiveMinutes(process.env.ADMIN_SESSION_IDLE_TIMEOUT) ??
+  parsePositiveMinutes(process.env.SESSION_IDLE_TIMEOUT_MINUTES) ??
+  DEFAULT_INACTIVITY_TIMEOUT_MINUTES;
+
+export function getInactivityTimeoutMinutes(): number {
+  return configuredInactivityTimeoutMinutes;
+}
+
+export function getInactivityTimeoutSeconds(): number {
+  return configuredInactivityTimeoutMinutes * 60;
+}
+
+export function setConfiguredInactivityTimeoutMinutes(rawMinutes: unknown): number {
+  const parsed = Number(rawMinutes);
+  if (Number.isFinite(parsed) && parsed >= 5 && parsed <= 43200) {
+    configuredInactivityTimeoutMinutes = Math.round(parsed);
+  }
+  return configuredInactivityTimeoutMinutes;
+}
+
+export function formatIdleDurationLabel(seconds: number): string {
+  const mins = Math.max(1, Math.round(seconds / 60));
+  if (mins >= 60 && mins % 60 === 0) {
+    const hrs = mins / 60;
+    return `${hrs} hour${hrs === 1 ? '' : 's'}`;
+  }
+  return `${mins} minute${mins === 1 ? '' : 's'}`;
+}
+
+export const INACTIVITY_TIMEOUT_SECONDS = getInactivityTimeoutSeconds();
 
 const revokedTokenIds = new Map<string, number>();
 const idleExpiredTokenIds = new Map<string, number>();
@@ -163,17 +206,19 @@ function recordSessionActivity(jti: string, exp: number, nowSec: number) {
   sessionLastActivity.set(jti, { lastActiveAt: nowSec, exp });
 }
 
-export function defaultTtlForRole(role: SessionPayload['role']): number {
-  if (role === 'admin') return 4 * 3600; // 4h hard max lifetime for admin sessions (idle timeout is 15m)
-  if (role === 'driver') return 12 * 3600; // 12h shift hard max lifetime for drivers (idle timeout is 15m)
-  return 24 * 3600; // 24h hard max lifetime for customers (idle timeout is 15m)
+export function defaultTtlForRole(role: SessionPayload['role'], remember = false): number {
+  if (remember) return 12 * 3600; // 12h rolling access cookie paired with 30-day rotating refresh cookie
+  const idlePlusBuffer = getInactivityTimeoutSeconds() + 3600;
+  if (role === 'admin') return Math.max(12 * 3600, idlePlusBuffer);
+  if (role === 'driver') return Math.max(12 * 3600, idlePlusBuffer);
+  return Math.max(24 * 3600, idlePlusBuffer);
 }
 
 export function signSessionToken(
   payload: Omit<SessionPayload, 'exp' | 'jti' | 'iat'>,
   ttlSeconds?: number
 ): string {
-  const ttl = ttlSeconds ?? defaultTtlForRole(payload.role);
+  const ttl = ttlSeconds ?? defaultTtlForRole(payload.role, Boolean(payload.remember));
   const nowSec = Math.floor(Date.now() / 1000);
   const jti = crypto.randomBytes(12).toString('hex');
   const fullPayload: SessionPayload = {
@@ -231,11 +276,9 @@ export function verifySessionTokenDetailed(
     }
     if (parsed.jti) {
       const activity = sessionLastActivity.get(parsed.jti);
-      if (
-        options?.enforceIdle !== false &&
-        activity &&
-        nowSec - activity.lastActiveAt > INACTIVITY_TIMEOUT_SECONDS
-      ) {
+      const enforceIdle = options?.enforceIdle !== false && !parsed.remember;
+      const timeoutSec = getInactivityTimeoutSeconds();
+      if (enforceIdle && activity && nowSec - activity.lastActiveAt > timeoutSec) {
         pruneTokenMap(revokedTokenIds);
         pruneTokenMap(idleExpiredTokenIds);
         revokedTokenIds.set(parsed.jti, parsed.exp);
@@ -284,7 +327,9 @@ export interface ActionChallengePayload {
   email: string;
   name?: string;
   role?: 'admin' | 'driver' | 'customer';
-  purpose: 'admin-otp-resend' | 'resend-confirmation';
+  purpose: 'admin-otp-resend' | 'resend-confirmation' | 'sensitive-reauth';
+  userId?: number;
+  sv?: number;
   exp: number;
 }
 
@@ -333,6 +378,73 @@ export function verifyActionChallengeToken(
   } catch {
     return null;
   }
+}
+
+export interface GoogleOAuthStatePayload {
+  nonce: string;
+  actorEmail: string;
+  redirectUri: string;
+  returnOrigin: string;
+  returnTab: string;
+  exp: number;
+}
+
+export function signGoogleOAuthState(
+  payload: Omit<GoogleOAuthStatePayload, 'nonce' | 'exp'>,
+  ttlSeconds = 600
+): string {
+  const fullPayload: GoogleOAuthStatePayload = {
+    ...payload,
+    nonce: crypto.randomBytes(16).toString('base64url'),
+    exp: Math.floor(Date.now() / 1000) + ttlSeconds,
+  };
+  const encoded = Buffer.from(JSON.stringify(fullPayload)).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(`gstate:${encoded}`)
+    .digest('base64url');
+  return `gst.${encoded}.${sig}`;
+}
+
+export function verifyGoogleOAuthState(state: string): GoogleOAuthStatePayload | null {
+  if (!state || !state.startsWith('gst.')) return null;
+  const parts = state.split('.');
+  if (parts.length !== 3) return null;
+  const [, encoded, sig] = parts;
+  if (!encoded || !sig) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(`gstate:${encoded}`)
+    .digest('base64url');
+
+  const sigBuf = Buffer.from(sig);
+  const expectedBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(encoded, 'base64url').toString('utf8')
+    ) as GoogleOAuthStatePayload;
+    if (!parsed.exp || parsed.exp < Math.floor(Date.now() / 1000)) return null;
+    if (!parsed.actorEmail || !parsed.redirectUri || !parsed.returnOrigin) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function generateRefreshTokenSecret(): string {
+  return crypto.randomBytes(48).toString('base64url');
+}
+
+export function hashRefreshToken(rawToken: string): string {
+  return crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(`refresh:${rawToken}`)
+    .digest('hex');
 }
 
 /* ---------------- BOUNDED RATE LIMITING & ACCOUNT LOCKOUT ---------------- */
@@ -998,6 +1110,7 @@ export function decryptBackupPayload(envelope: EncryptedBackupEnvelope): {
 /* ---------------- COOKIE & CSRF HELPERS ---------------- */
 
 export const SESSION_COOKIE_NAME = 'gmg_session';
+export const REFRESH_COOKIE_NAME = 'gmg_refresh';
 
 export function parseCookies(cookieHeader: string | undefined): Record<string, string> {
   const out: Record<string, string> = {};
@@ -1031,17 +1144,47 @@ function resolveCookieFlags(res: Response): string {
   return isHttps ? 'HttpOnly; Secure; SameSite=None; Partitioned' : 'HttpOnly; SameSite=Lax';
 }
 
+function appendSetCookie(res: Response, cookieLine: string) {
+  const existing = res.getHeader('Set-Cookie');
+  if (!existing) {
+    res.setHeader('Set-Cookie', cookieLine);
+    return;
+  }
+  const list = Array.isArray(existing) ? existing.map(String) : [String(existing)];
+  const cookieKey = cookieLine.split('=')[0];
+  const filtered = list.filter((entry) => !entry.startsWith(`${cookieKey}=`));
+  res.setHeader('Set-Cookie', [...filtered, cookieLine]);
+}
+
 export function setSessionCookie(res: Response, token: string, ttlSeconds = 86400) {
-  res.setHeader(
-    'Set-Cookie',
+  appendSetCookie(
+    res,
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${ttlSeconds}; ${resolveCookieFlags(res)}`
   );
 }
 
 export function clearSessionCookie(res: Response) {
-  res.setHeader(
-    'Set-Cookie',
+  appendSetCookie(
+    res,
     `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; ${resolveCookieFlags(res)}`
+  );
+}
+
+export function setRefreshCookie(
+  res: Response,
+  rawToken: string,
+  ttlSeconds = PERSISTENT_SESSION_TTL_SECONDS
+) {
+  appendSetCookie(
+    res,
+    `${REFRESH_COOKIE_NAME}=${encodeURIComponent(rawToken)}; Path=/; Max-Age=${ttlSeconds}; ${resolveCookieFlags(res)}`
+  );
+}
+
+export function clearRefreshCookie(res: Response) {
+  appendSetCookie(
+    res,
+    `${REFRESH_COOKIE_NAME}=; Path=/; Max-Age=0; ${resolveCookieFlags(res)}`
   );
 }
 
