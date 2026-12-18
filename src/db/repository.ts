@@ -846,7 +846,7 @@ export async function ensureInitialSeed(): Promise<void> {
           { key: 'quote_prefix', value: 'GMG-QT' },
           { key: 'admin_notification_email', value: getOwnerEmail() },
           { key: 'authorized_admin_emails', value: getEnvAuthorizedAdminEmails().join(', ') },
-          { key: 'whatsapp_number', value: process.env.WHATSAPP_NUMBER || '971500000000' },
+          { key: 'whatsapp_number', value: process.env.WHATSAPP_NUMBER || '971502728715' },
           { key: 'office_location', value: 'Dubai, United Arab Emirates' },
           {
             key: 'admin_session_idle_timeout_minutes',
@@ -889,12 +889,12 @@ export async function ensureInitialSeed(): Promise<void> {
           {
             key: 'contact_phone',
             title: 'Operations Phone',
-            value: '+971 50 000 0000',
+            value: '+971 50 272 8715',
           },
           {
             key: 'contact_email',
             title: 'Operations Email',
-            value: 'operations@gmgtransport.ae',
+            value: 'gmgtpt2022@gmail.com',
           },
           {
             key: 'office_address',
@@ -1574,8 +1574,8 @@ export function getDefaultPublicSiteData() {
       secondary_tagline: 'YOUR TRUSTED LOGISTICS PARTNER.',
       about_intro:
         'Established in 2022 in the United Arab Emirates, GMG TRANSPORT LLC provides dependable container haulage, port-to-warehouse freight movement, and flatbed cargo transport across all seven Emirates.',
-      contact_phone: '+971 50 000 0000',
-      contact_email: 'operations@gmgtransport.ae',
+      contact_phone: '+971 50 272 8715',
+      contact_email: 'gmgtpt2022@gmail.com',
       office_address: 'Dubai, United Arab Emirates (Operations across Jebel Ali, KIZAD & Mussafah)',
       sharjah_hub_address: 'Sharjah Industrial Area 12, UAE (Serving Dubai & All 7 Emirates)',
       sharjah_hub_address_ar: 'المنطقة الصناعية 12، الشارقة، الإمارات العربية المتحدة',
@@ -1588,7 +1588,7 @@ export function getDefaultPublicSiteData() {
       vat_enabled: 'true',
       vat_rate_percent: '5',
       currency: 'AED',
-      whatsapp_number: process.env.WHATSAPP_NUMBER || '971500000000',
+      whatsapp_number: process.env.WHATSAPP_NUMBER || '971502728715',
       office_location: 'Dubai, United Arab Emirates',
     },
     passengerFleet: [

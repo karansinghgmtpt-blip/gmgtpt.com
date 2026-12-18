@@ -1090,12 +1090,22 @@ export function AboutPage({ onNavigate }: { onNavigate: (path: string) => void }
             </a>
 
             <a
-              href={`mailto:${emailAddress}`}
+              href="mailto:gmgtpt2022@gmail.com"
               className="min-h-[46px] inline-flex items-center gap-2 px-6 py-3 rounded-md bg-white/10 hover:bg-white/20 border border-white/20 text-white text-sm font-semibold transition-colors whitespace-nowrap"
             >
               <Mail className="w-4 h-4" />
-              <span>{emailAddress}</span>
+              <span>gmgtpt2022@gmail.com</span>
             </a>
+
+            {emailAddress.trim().toLowerCase() !== 'gmgtpt2022@gmail.com' && (
+              <a
+                href={`mailto:${emailAddress}`}
+                className="min-h-[46px] inline-flex items-center gap-2 px-6 py-3 rounded-md bg-white/10 hover:bg-white/20 border border-white/20 text-white text-sm font-semibold transition-colors whitespace-nowrap"
+              >
+                <Mail className="w-4 h-4" />
+                <span>{emailAddress}</span>
+              </a>
+            )}
           </div>
         </div>
       </section>

@@ -32,8 +32,8 @@ const DEFAULT_CONTENT: Record<string, string> = {
   secondary_tagline: 'YOUR TRUSTED LOGISTICS PARTNER.',
   about_intro:
     'Established in 2022 in the United Arab Emirates, GMG TRANSPORT LLC provides dependable container haulage, port-to-warehouse freight movement, and flatbed cargo transport across all seven Emirates.',
-  contact_phone: '+971 50 000 0000',
-  contact_email: 'operations@gmgtransport.ae',
+  contact_phone: '+971 50 272 8715',
+  contact_email: 'gmgtpt2022@gmail.com',
   office_address: 'Dubai, United Arab Emirates (Operations across Jebel Ali, KIZAD & Mussafah)',
 };
 
@@ -41,7 +41,7 @@ const SiteContext = createContext<SiteContextValue | null>(null);
 
 const ENV_WHATSAPP_FALLBACK =
   ((import.meta.env.VITE_WHATSAPP_NUMBER as string | undefined) || '').replace(/\D/g, '') ||
-  '971500000000';
+  '971502728715';
 
 export function SiteProvider({ children }: { children: React.ReactNode }) {
   const [fleet, setFleet] = useState<FleetUnit[]>([]);

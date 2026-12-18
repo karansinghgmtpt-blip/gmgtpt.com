@@ -148,10 +148,40 @@ export function Footer({ onNavigate }: { onNavigate: (path: string) => void }) {
             <h3 className="text-xs font-semibold text-white tracking-wider uppercase mb-4">
               UAE Dispatch Desk
             </h3>
-            <div className="space-y-2.5 text-sm text-slate-300">
+            <div className="space-y-2 text-sm text-slate-300">
               <p>{content.office_address}</p>
-              <p className="font-mono text-xs text-slate-200">{content.contact_phone}</p>
-              <p className="text-slate-300">{content.contact_email}</p>
+              <div className="space-y-1 pt-0.5">
+                <a
+                  href="tel:+971502728715"
+                  className="block font-mono text-xs text-slate-200 hover:text-[#F3D48B] transition-colors"
+                >
+                  +971 50 272 8715
+                </a>
+                {content.contact_phone &&
+                  !content.contact_phone.replace(/\D/g, '').endsWith('502728715') && (
+                    <a
+                      href={`tel:${content.contact_phone.replace(/[^\d+]/g, '')}`}
+                      className="block font-mono text-xs text-slate-300 hover:text-[#F3D48B] transition-colors"
+                    >
+                      {content.contact_phone}
+                    </a>
+                  )}
+                <a
+                  href="mailto:gmgtpt2022@gmail.com"
+                  className="block text-slate-200 hover:text-[#F3D48B] transition-colors break-all"
+                >
+                  gmgtpt2022@gmail.com
+                </a>
+                {content.contact_email &&
+                  content.contact_email.trim().toLowerCase() !== 'gmgtpt2022@gmail.com' && (
+                    <a
+                      href={`mailto:${content.contact_email.trim()}`}
+                      className="block text-slate-300 hover:text-[#F3D48B] transition-colors break-all"
+                    >
+                      {content.contact_email}
+                    </a>
+                  )}
+              </div>
               <a
                 href={getWhatsAppUrl()}
                 target="_blank"
