@@ -185,6 +185,10 @@ let cachedGrantedScopes: string[] = [];
 let cachedUser: GoogleWorkspaceUser | null = null;
 let refreshTimerId: number | null = null;
 let gisScriptPromise: Promise<void> | null = null;
+let preloadPromise: Promise<{
+  config: ResolvedGoogleClientConfig;
+  oauth2: GoogleOAuth2Client | null;
+}> | null = null;
 
 type WorkspaceAuthListener = () => void;
 const listeners = new Set<WorkspaceAuthListener>();
@@ -588,19 +592,33 @@ export async function loadGoogleIdentityServices(): Promise<GoogleOAuth2Client> 
   return window.google.accounts.oauth2;
 }
 
-function scheduleSilentRefresh(expiresInSeconds: number) {
+export function preloadGoogleWorkspaceOAuth(): Promise<{
+  config: ResolvedGoogleClientConfig;
+  oauth2: GoogleOAuth2Client | null;
+}> {
+  if (typeof window === 'undefined') {
+    return Promise.resolve({
+      config: getSyncGoogleClientConfig(),
+      oauth2: null,
+    });
+  }
+  if (!preloadPromise) {
+    preloadPromise = Promise.all([
+      fetchResolvedGoogleClientConfig(false),
+      loadGoogleIdentityServices().catch(() => null),
+    ]).then(([config, oauth2]) => ({ config, oauth2 }));
+  }
+  return preloadPromise;
+}
+
+function scheduleSilentRefresh(_expiresInSeconds: number) {
   if (typeof window === 'undefined') return;
   if (refreshTimerId !== null) {
     window.clearTimeout(refreshTimerId);
     refreshTimerId = null;
   }
-  // Refresh 4 minutes before expiry
-  const delayMs = Math.max(60_000, (expiresInSeconds - 240) * 1000);
-  refreshTimerId = window.setTimeout(() => {
-    void refreshWorkspaceTokenSilently().catch(() => {
-      // If silent refresh fails (e.g. third-party cookies blocked), keep until expiry
-    });
-  }, delayMs);
+  // Never spawn unattended GIS popups from setTimeout (browsers block non-gesture popups).
+  // Token expiry is checked safely in getWorkspaceAccessToken() and refreshed on user action.
 }
 
 async function fetchGoogleUserProfile(accessToken: string): Promise<GoogleWorkspaceUser> {
@@ -638,34 +656,47 @@ export async function requestGoogleTokenViaGis(params?: {
   grantedScopes: string[];
 }> {
   const scopes = params?.scopes || WORKSPACE_SCOPES;
-  const config = await fetchResolvedGoogleClientConfig(true);
 
-  if (!config.clientId || !config.isValid) {
-    throw classifyGoogleOAuthError({
-      rawError: 'missing_client_id',
-      rawDescription: config.rawIssue || MISSING_CLIENT_ID_BANNER,
-      clientId: config.clientId,
-      redirectUri: config.redirectUri,
-      scopes,
-    });
-  }
+  // Preserve synchronous transient user activation whenever config + GIS are already preloaded.
+  const syncCfg = getSyncGoogleClientConfig();
+  const syncOauth2 =
+    typeof window !== 'undefined' ? window.google?.accounts?.oauth2 : undefined;
 
+  let config: ResolvedGoogleClientConfig;
   let oauth2: GoogleOAuth2Client;
-  try {
-    oauth2 = await loadGoogleIdentityServices();
-  } catch (err: any) {
-    throw new GoogleAuthDiagnosticError({
-      kind: 'unknown',
-      rawCode: 'gis_script_load_failed',
-      message: err?.message || 'Unable to load Google Identity Services.',
-      diagnostics: buildGoogleDiagnosticsPayload({
+
+  if (syncCfg.isValid && syncCfg.clientId && syncOauth2) {
+    config = syncCfg;
+    oauth2 = syncOauth2;
+  } else {
+    config = await fetchResolvedGoogleClientConfig(true);
+
+    if (!config.clientId || !config.isValid) {
+      throw classifyGoogleOAuthError({
+        rawError: 'missing_client_id',
+        rawDescription: config.rawIssue || MISSING_CLIENT_ID_BANNER,
         clientId: config.clientId,
         redirectUri: config.redirectUri,
         scopes,
-        errorCode: 'gis_script_load_failed',
-        errorMessage: err?.message,
-      }),
-    });
+      });
+    }
+
+    try {
+      oauth2 = await loadGoogleIdentityServices();
+    } catch (err: any) {
+      throw new GoogleAuthDiagnosticError({
+        kind: 'unknown',
+        rawCode: 'gis_script_load_failed',
+        message: err?.message || 'Unable to load Google Identity Services.',
+        diagnostics: buildGoogleDiagnosticsPayload({
+          clientId: config.clientId,
+          redirectUri: config.redirectUri,
+          scopes,
+          errorCode: 'gis_script_load_failed',
+          errorMessage: err?.message,
+        }),
+      });
+    }
   }
 
   const tokenResp = await new Promise<GisTokenResponse>((resolve, reject) => {
@@ -764,18 +795,33 @@ export async function requestGoogleAuthCodeViaGis(params?: {
   redirectUri?: string;
 }): Promise<string> {
   const scopes = params?.scopes || WORKSPACE_SCOPES;
-  const config = await fetchResolvedGoogleClientConfig(true);
-  if (!config.clientId || !config.isValid) {
-    throw classifyGoogleOAuthError({
-      rawError: 'missing_client_id',
-      rawDescription: config.rawIssue || MISSING_CLIENT_ID_BANNER,
-      clientId: config.clientId,
-      redirectUri: config.redirectUri,
-      scopes,
-    });
+
+  // Preserve synchronous transient user activation whenever config + GIS are already preloaded.
+  const syncCfg = getSyncGoogleClientConfig();
+  const syncOauth2 =
+    typeof window !== 'undefined' ? window.google?.accounts?.oauth2 : undefined;
+
+  let config: ResolvedGoogleClientConfig;
+  let oauth2: GoogleOAuth2Client;
+
+  if (syncCfg.isValid && syncCfg.clientId && syncOauth2) {
+    config = syncCfg;
+    oauth2 = syncOauth2;
+  } else {
+    config = await fetchResolvedGoogleClientConfig(true);
+    if (!config.clientId || !config.isValid) {
+      throw classifyGoogleOAuthError({
+        rawError: 'missing_client_id',
+        rawDescription: config.rawIssue || MISSING_CLIENT_ID_BANNER,
+        clientId: config.clientId,
+        redirectUri: config.redirectUri,
+        scopes,
+      });
+    }
+
+    oauth2 = await loadGoogleIdentityServices();
   }
 
-  const oauth2 = await loadGoogleIdentityServices();
   return new Promise<string>((resolve, reject) => {
     let settled = false;
     const finishError = (rawCode: string, rawDesc: string) => {
@@ -832,6 +878,7 @@ export const initWorkspaceAuth = (
   onAuthSuccess?: (user: GoogleWorkspaceUser, token: string) => void,
   onAuthFailure?: () => void
 ) => {
+  void preloadGoogleWorkspaceOAuth().catch(() => null);
   const emit = () => {
     if (cachedAccessToken && cachedUser && Date.now() < cachedExpiresAtMs - 15_000) {
       onAuthSuccess?.(cachedUser, cachedAccessToken);

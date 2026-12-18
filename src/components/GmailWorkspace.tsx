@@ -33,6 +33,7 @@ import { useAuth } from '../context/AuthContext';
 import {
   fetchResolvedGoogleClientConfig,
   MISSING_CLIENT_ID_BANNER,
+  preloadGoogleWorkspaceOAuth,
   type ResolvedGoogleClientConfig,
 } from '../lib/googleWorkspaceAuth';
 import { fetchJsonWithRetry, safeParseJson } from '../lib/http';
@@ -191,6 +192,7 @@ export function GmailWorkspace({
     useState<AutoReplyStatusResponse | null>(null);
 
   useEffect(() => {
+    void preloadGoogleWorkspaceOAuth().catch(() => null);
     void fetchResolvedGoogleClientConfig(true).then(setGoogleConfig).catch(() => null);
   }, []);
 

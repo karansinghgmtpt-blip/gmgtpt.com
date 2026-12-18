@@ -8,6 +8,7 @@ import { auth } from '../lib/firebase';
 import {
   clearWorkspaceAccessToken,
   IDENTITY_SCOPES,
+  preloadGoogleWorkspaceOAuth,
   requestGoogleTokenViaGis,
 } from '../lib/googleWorkspaceAuth';
 import {
@@ -292,6 +293,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let active = true;
+    void preloadGoogleWorkspaceOAuth().catch(() => null);
     void getRedirectResult(auth).catch((err) => {
       console.warn('Google redirect sign-in check:', err);
     });

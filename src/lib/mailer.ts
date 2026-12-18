@@ -196,17 +196,20 @@ export function getSmtpDetailedIssue(): {
   smtpCode?: string;
   responseCode?: number;
 } | null {
+  const cfg = getSmtpConfig();
+  const hasAuthSmtp = Boolean(cfg.host && cfg.user && cfg.pass);
   if (getResendApiKey()) {
     const senderInfo = resolveResendSenderInfo();
     if (senderInfo.source === 'RESEND_FROM') {
       if (!senderInfo.email.includes('@') || !senderInfo.domain) {
-        return {
-          category: 'mail_rejection',
-          reason:
-            'RESEND_FROM must be a valid email address on your verified Resend domain (e.g. dispatch@yourdomain.com).',
-        };
-      }
-      if (FREE_WEBMAIL_DOMAINS.has(senderInfo.domain)) {
+        if (!hasAuthSmtp) {
+          return {
+            category: 'mail_rejection',
+            reason:
+              'RESEND_FROM must be a valid email address on your verified Resend domain (e.g. dispatch@yourdomain.com).',
+          };
+        }
+      } else if (FREE_WEBMAIL_DOMAINS.has(senderInfo.domain) && !hasAuthSmtp) {
         return {
           category: 'mail_rejection',
           reason: `RESEND_FROM cannot use ${senderInfo.domain}. Resend requires an address on a custom domain you verified in Resend → Domains.`,
@@ -215,7 +218,6 @@ export function getSmtpDetailedIssue(): {
     }
     return null;
   }
-  const cfg = getSmtpConfig();
   if (!cfg.host || !cfg.user || !cfg.pass) {
     return {
       category: 'unconfigured',
@@ -436,22 +438,27 @@ export async function checkEmailDomainDnsAuth(domainOverride?: string): Promise<
   const senderInfo = resolveResendSenderInfo();
   const cfg = getSmtpConfig();
   const hasAuthSmtp = Boolean(cfg.host && cfg.user && cfg.pass);
+  const resendCanUseExplicitFrom =
+    senderInfo.source === 'RESEND_FROM' &&
+    senderInfo.email.includes('@') &&
+    Boolean(senderInfo.domain) &&
+    !FREE_WEBMAIL_DOMAINS.has(senderInfo.domain);
   const activeSmtpFrom = hasAuthSmtp ? resolveSmtpFromAddress(cfg) : '';
   const activeSenderSource: 'RESEND_FROM' | 'SMTP_FROM' | 'RESEND_SANDBOX' =
-    senderInfo.source === 'RESEND_FROM'
+    resendCanUseExplicitFrom
       ? 'RESEND_FROM'
       : hasAuthSmtp
         ? 'SMTP_FROM'
         : senderInfo.source;
   const activeSenderEmail =
-    senderInfo.source === 'RESEND_FROM'
+    resendCanUseExplicitFrom
       ? senderInfo.email
       : hasAuthSmtp
         ? extractSenderEmail(activeSmtpFrom)
         : senderInfo.email;
   const targetDomain = (
     domainOverride ||
-    (senderInfo.source === 'RESEND_FROM' ? senderInfo.domain : '') ||
+    (resendCanUseExplicitFrom ? senderInfo.domain : '') ||
     extractSenderDomain(activeSmtpFrom || readCleanMailerEnv('SMTP_FROM') || cfg.user || '') ||
     'gmgtransport.ae'
   )
@@ -525,11 +532,9 @@ export async function checkEmailDomainDnsAuth(domainOverride?: string): Promise<
   }
 
   const warnings: string[] = [];
-  if (senderInfo.source === 'RESEND_SANDBOX' && getResendApiKey()) {
+  if (senderInfo.source === 'RESEND_SANDBOX' && getResendApiKey() && !hasAuthSmtp) {
     warnings.push(
-      hasAuthSmtp
-        ? `RESEND_FROM is not configured (Resend onboarding@resend.dev sandbox only delivers to the owner). External customer emails automatically fall back to authenticated SMTP (${activeSenderEmail}). Verify a custom domain in resend.com/domains and set RESEND_FROM for Resend custom-domain sending.`
-        : 'RESEND_FROM is not configured, so Resend uses onboarding@resend.dev sandbox which only delivers to the Resend owner email (karansinghgmtpt@gmail.com). Verify a domain in resend.com/domains and set RESEND_FROM.'
+      'RESEND_FROM is not configured, so Resend uses onboarding@resend.dev sandbox which only delivers to the Resend owner email (karansinghgmtpt@gmail.com). Verify a domain in resend.com/domains and set RESEND_FROM, or configure SMTP credentials.'
     );
   }
   if (!domainExists) {
@@ -544,7 +549,7 @@ export async function checkEmailDomainDnsAuth(domainOverride?: string): Promise<
 
   const readyForExternalRecipients =
     (Boolean(getResendApiKey()) &&
-      senderInfo.source === 'RESEND_FROM' &&
+      resendCanUseExplicitFrom &&
       domainExists &&
       Boolean(spfRecord) &&
       Object.keys(dkimFound).length > 0) ||
@@ -570,8 +575,19 @@ export async function verifySmtpConnection(flow = 'SMTP_PROBE'): Promise<EmailRe
   cachedNetworkFailure = null;
 
   const resendKey = getResendApiKey();
-  if (resendKey) {
-    const senderInfo = resolveResendSenderInfo();
+  const cfgCheck = getSmtpConfig();
+  const hasAuthSmtp = Boolean(cfgCheck.host && cfgCheck.user && cfgCheck.pass);
+  const probeSender = resendKey ? resolveResendSenderInfo() : null;
+  const skipResendForSmtp =
+    Boolean(probeSender) &&
+    hasAuthSmtp &&
+    (probeSender!.source === 'RESEND_SANDBOX' ||
+      !probeSender!.email.includes('@') ||
+      !probeSender!.domain ||
+      FREE_WEBMAIL_DOMAINS.has(probeSender!.domain));
+
+  if (resendKey && !skipResendForSmtp) {
+    const senderInfo = probeSender!;
     if (
       senderInfo.source === 'RESEND_FROM' &&
       (!senderInfo.email.includes('@') || !senderInfo.domain || FREE_WEBMAIL_DOMAINS.has(senderInfo.domain))
@@ -985,8 +1001,19 @@ export async function sendMail(params: {
       )
     : undefined;
 
-  // If RESEND_API_KEY is configured, deliver exclusively over HTTPS (port 443) without falling back to blocked SMTP ports
-  if (resendKey) {
+  const hasFallbackSmtp = Boolean(cfg.host && cfg.user && cfg.pass);
+  const senderInfo = resendKey ? resolveResendSenderInfo() : null;
+  const resendCanUseCustomSender =
+    Boolean(senderInfo) &&
+    senderInfo!.source === 'RESEND_FROM' &&
+    senderInfo!.email.includes('@') &&
+    Boolean(senderInfo!.domain) &&
+    !FREE_WEBMAIL_DOMAINS.has(senderInfo!.domain);
+  const shouldPreferDirectSmtp =
+    hasFallbackSmtp && (!resendKey || !resendCanUseCustomSender);
+
+  // Use Resend HTTPS API when a verified custom RESEND_FROM domain is set, or when SMTP is not configured
+  if (resendKey && !shouldPreferDirectSmtp) {
     const resendFrom = sanitizeHeader(getResendFromAddress());
     const replyToRaw = params.replyTo || readCleanMailerEnv('SMTP_FROM') || cfg.user;
     const replyTo = replyToRaw && replyToRaw !== resendFrom ? sanitizeHeader(replyToRaw) : undefined;
@@ -1016,12 +1043,8 @@ export async function sendMail(params: {
       return { sent: true, category: 'none', diagnostic: entry };
     }
 
-    const isSandboxRestriction =
-      resendResult.statusCode === 403 &&
-      /only send testing emails to your own email address/i.test(resendResult.error || '');
-    const hasFallbackSmtp = Boolean(cfg.host && cfg.user && cfg.pass);
-
-    if (!(isSandboxRestriction && hasFallbackSmtp)) {
+    // Automatically fall back to authenticated SMTP whenever configured if Resend rejects/fails
+    if (!hasFallbackSmtp) {
       const category: SmtpFailureCategory =
         resendResult.statusCode === 401 || resendResult.statusCode === 403
           ? 'credentials'

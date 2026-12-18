@@ -658,6 +658,7 @@ async function ensureSchemaBootstrap(): Promise<void> {
     pubDrvCol: number | null;
     ariAttCol: number | null;
     uSessVerCol: number | null;
+    uAvatarCol: number | null;
   }>(
     `SELECT
        to_regclass('public.users') AS u,
@@ -682,7 +683,8 @@ async function ensureSchemaBootstrap(): Promise<void> {
        (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'enquiries' AND column_name = 'pickup_location_name' LIMIT 1) AS "enqLocCol",
        (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'public_drivers' AND column_name = 'license_number' LIMIT 1) AS "pubDrvCol",
        (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'auto_replied_inquiries' AND column_name = 'attempt_count' LIMIT 1) AS "ariAttCol",
-       (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'session_version' LIMIT 1) AS "uSessVerCol"`
+       (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'session_version' LIMIT 1) AS "uSessVerCol",
+       (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'avatar_url' LIMIT 1) AS "uAvatarCol"`
   );
   const row = check.rows[0];
   if (
@@ -708,7 +710,8 @@ async function ensureSchemaBootstrap(): Promise<void> {
     row?.enqLocCol === 1 &&
     row?.pubDrvCol === 1 &&
     row?.ariAttCol === 1 &&
-    row?.uSessVerCol === 1
+    row?.uSessVerCol === 1 &&
+    row?.uAvatarCol === 1
   ) {
     schemaBootstrapDone = true;
     return;

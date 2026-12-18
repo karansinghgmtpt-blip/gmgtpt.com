@@ -21,6 +21,7 @@ import {
   initWorkspaceAuth,
   isValidGoogleClientId,
   MISSING_CLIENT_ID_BANNER,
+  preloadGoogleWorkspaceOAuth,
   setResolvedGoogleClientConfig,
   WORKSPACE_SCOPES,
   workspaceGoogleSignIn,
@@ -131,6 +132,7 @@ export function GoogleIntegrationPanel({
   }, [apiFetch]);
 
   useEffect(() => {
+    void preloadGoogleWorkspaceOAuth().catch(() => null);
     void loadConfig();
   }, [loadConfig]);
 

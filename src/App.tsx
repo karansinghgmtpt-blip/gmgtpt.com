@@ -123,6 +123,16 @@ function AppRouter() {
     if (ogTitleEl) ogTitleEl.setAttribute('content', meta.title);
     const ogDescEl = document.querySelector('meta[property="og:description"]');
     if (ogDescEl) ogDescEl.setAttribute('content', meta.description);
+    const ogUrlEl = document.querySelector('meta[property="og:url"]');
+    if (ogUrlEl) ogUrlEl.setAttribute('content', meta.url);
+    const ogImageEl = document.querySelector('meta[property="og:image"]');
+    if (ogImageEl) ogImageEl.setAttribute('content', meta.imageUrl);
+    const twTitleEl = document.querySelector('meta[name="twitter:title"]');
+    if (twTitleEl) twTitleEl.setAttribute('content', meta.title);
+    const twDescEl = document.querySelector('meta[name="twitter:description"]');
+    if (twDescEl) twDescEl.setAttribute('content', meta.description);
+    const twImageEl = document.querySelector('meta[name="twitter:image"]');
+    if (twImageEl) twImageEl.setAttribute('content', meta.imageUrl);
     const canonicalEl = document.querySelector('link[rel="canonical"]');
     if (canonicalEl) canonicalEl.setAttribute('href', meta.canonicalUrl);
   }, [path]);

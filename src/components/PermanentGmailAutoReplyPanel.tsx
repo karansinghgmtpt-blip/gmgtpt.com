@@ -14,7 +14,9 @@ import { getGmailAccessToken } from '../lib/gmail';
 import {
   classifyGoogleOAuthError,
   fetchResolvedGoogleClientConfig,
+  getSyncGoogleClientConfig,
   GMAIL_AUTOREPLY_SCOPES,
+  preloadGoogleWorkspaceOAuth,
   requestGoogleAuthCodeViaGis,
 } from '../lib/googleWorkspaceAuth';
 import { safeParseJson } from '../lib/http';
@@ -126,6 +128,7 @@ export function PermanentGmailAutoReplyPanel({
   }, [apiFetch, onStatusUpdated, user]);
 
   useEffect(() => {
+    void preloadGoogleWorkspaceOAuth().catch(() => null);
     if (!externalStatus && user) {
       void refreshStatus();
     }
@@ -169,7 +172,13 @@ export function PermanentGmailAutoReplyPanel({
     setBannerNotice(null);
 
     try {
-      const resolvedCfg = await fetchResolvedGoogleClientConfig(true);
+      const isStandaloneWindow = typeof window !== 'undefined' && window.top === window.self;
+      const syncCfg = getSyncGoogleClientConfig();
+      const resolvedCfg =
+        !isStandaloneWindow && syncCfg.isValid && syncCfg.clientId
+          ? syncCfg
+          : await fetchResolvedGoogleClientConfig(true);
+
       if (!resolvedCfg.isValid || !resolvedCfg.clientId) {
         throw classifyGoogleOAuthError({
           rawError: 'missing_client_id',
@@ -193,7 +202,6 @@ export function PermanentGmailAutoReplyPanel({
         });
       }
 
-      const isStandaloneWindow = typeof window !== 'undefined' && window.top === window.self;
       if (isStandaloneWindow) {
         const currentTab =
           new URLSearchParams(window.location.search).get('tab') || (compact ? 'gmail' : 'reports');

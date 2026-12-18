@@ -166,11 +166,16 @@ export async function resolveEffectiveGoogleClientId(): Promise<{
   };
 }
 
+export function getCandidateOAuthClientSecrets(): string[] {
+  const candidates = [
+    readCleanEnvSecret('GOOGLE_CLIENT_SECRET'),
+    readCleanEnvSecret('GOOGLE_OAUTH_CLIENT_SECRET'),
+  ].filter(Boolean);
+  return Array.from(new Set(candidates));
+}
+
 export function getOAuthClientSecret(): string {
-  return (
-    readCleanEnvSecret('GOOGLE_OAUTH_CLIENT_SECRET') ||
-    readCleanEnvSecret('GOOGLE_CLIENT_SECRET')
-  );
+  return getCandidateOAuthClientSecrets()[0] || '';
 }
 
 export function getConfiguredGoogleRedirectUri(): string {
@@ -537,8 +542,8 @@ async function refreshServerAccessToken(
     };
   }
 
-  const clientSecret = getOAuthClientSecret();
-  if (!clientSecret) {
+  const candidateSecrets = getCandidateOAuthClientSecrets();
+  if (candidateSecrets.length === 0) {
     return {
       accessToken: null,
       errorCode: 'missing_client_secret',
@@ -547,86 +552,94 @@ async function refreshServerAccessToken(
     };
   }
 
-  const body = new URLSearchParams({
-    client_id: clientId,
-    client_secret: clientSecret,
-    refresh_token: refreshToken,
-    grant_type: 'refresh_token',
-  });
-
   let lastErr = 'Unable to refresh Gmail access token.';
   let lastCode: GmailOAuthErrorCode = 'network_error';
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      const res = await fetch(GOOGLE_TOKEN_ENDPOINT, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: body.toString(),
-      });
-      const json = (await res.json().catch(() => ({}))) as {
-        access_token?: string;
-        expires_in?: number;
-        refresh_token?: string;
-        error?: string;
-        error_description?: string;
-      };
 
-      if (res.ok && json.access_token) {
-        const expiresAt = new Date(Date.now() + Math.max(300, json.expires_in || 3500) * 1000);
-        await db
-          .update(gmailAutomationState)
-          .set({
-            encryptedAccessToken: encryptSecretValue(json.access_token),
-            accessTokenExpiresAt: expiresAt,
-            ...(json.refresh_token
-              ? { encryptedRefreshToken: encryptSecretValue(json.refresh_token) }
-              : {}),
-            tokenStatus: 'healthy',
-            tokenError: null,
-            revokedAlertSentAt: null,
-            updatedAt: new Date(),
-          })
-          .where(eq(gmailAutomationState.id, row.id));
-        return { accessToken: json.access_token };
-      }
+  for (let secretIdx = 0; secretIdx < candidateSecrets.length; secretIdx++) {
+    const clientSecret = candidateSecrets[secretIdx];
+    const body = new URLSearchParams({
+      client_id: clientId,
+      client_secret: clientSecret,
+      refresh_token: refreshToken,
+      grant_type: 'refresh_token',
+    });
 
-      const classified = classifyGoogleTokenHttpError({
-        error: json.error,
-        errorDescription: json.error_description,
-        status: res.status,
-      });
-      lastErr = classified.message;
-      lastCode = classified.code;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const res = await fetch(GOOGLE_TOKEN_ENDPOINT, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: body.toString(),
+        });
+        const json = (await res.json().catch(() => ({}))) as {
+          access_token?: string;
+          expires_in?: number;
+          refresh_token?: string;
+          error?: string;
+          error_description?: string;
+        };
 
-      if (
-        classified.code === 'invalid_grant' ||
-        classified.code === 'invalid_client' ||
-        res.status === 400 ||
-        res.status === 401
-      ) {
-        const nextStatus = classified.code === 'invalid_grant' ? 'revoked' : 'error';
-        await db
-          .update(gmailAutomationState)
-          .set({
-            tokenStatus: nextStatus,
-            tokenError: classified.message,
-            encryptedAccessToken: null,
-            accessTokenExpiresAt: null,
-            updatedAt: new Date(),
-          })
-          .where(eq(gmailAutomationState.id, row.id));
-        if (classified.code === 'invalid_grant') {
-          await sendRevokedTokenAlertEmail(row.mailboxEmail, classified.message);
+        if (res.ok && json.access_token) {
+          const expiresAt = new Date(Date.now() + Math.max(300, json.expires_in || 3500) * 1000);
+          await db
+            .update(gmailAutomationState)
+            .set({
+              encryptedAccessToken: encryptSecretValue(json.access_token),
+              accessTokenExpiresAt: expiresAt,
+              ...(json.refresh_token
+                ? { encryptedRefreshToken: encryptSecretValue(json.refresh_token) }
+                : {}),
+              tokenStatus: 'healthy',
+              tokenError: null,
+              revokedAlertSentAt: null,
+              updatedAt: new Date(),
+            })
+            .where(eq(gmailAutomationState.id, row.id));
+          return { accessToken: json.access_token };
         }
-        return { accessToken: null, error: classified.message, errorCode: classified.code };
-      }
-    } catch (err: any) {
-      lastErr = err?.message || 'Network error refreshing token.';
-      lastCode = 'network_error';
-    }
 
-    if (attempt < 2) {
-      await sleep(1000 * 2 ** attempt);
+        const classified = classifyGoogleTokenHttpError({
+          error: json.error,
+          errorDescription: json.error_description,
+          status: res.status,
+        });
+        lastErr = classified.message;
+        lastCode = classified.code;
+
+        if (classified.code === 'invalid_client' && secretIdx + 1 < candidateSecrets.length) {
+          break;
+        }
+
+        if (
+          classified.code === 'invalid_grant' ||
+          classified.code === 'invalid_client' ||
+          res.status === 400 ||
+          res.status === 401
+        ) {
+          const nextStatus = classified.code === 'invalid_grant' ? 'revoked' : 'error';
+          await db
+            .update(gmailAutomationState)
+            .set({
+              tokenStatus: nextStatus,
+              tokenError: classified.message,
+              encryptedAccessToken: null,
+              accessTokenExpiresAt: null,
+              updatedAt: new Date(),
+            })
+            .where(eq(gmailAutomationState.id, row.id));
+          if (classified.code === 'invalid_grant') {
+            await sendRevokedTokenAlertEmail(row.mailboxEmail, classified.message);
+          }
+          return { accessToken: null, error: classified.message, errorCode: classified.code };
+        }
+      } catch (err: any) {
+        lastErr = err?.message || 'Network error refreshing token.';
+        lastCode = 'network_error';
+      }
+
+      if (attempt < 2) {
+        await sleep(1000 * 2 ** attempt);
+      }
     }
   }
 
@@ -853,8 +866,8 @@ export async function connectGmailWithAuthCode(params: {
       error: 'VITE_GOOGLE_CLIENT_ID is missing or invalid on the server.',
     };
   }
-  const clientSecret = getOAuthClientSecret();
-  if (!clientSecret) {
+  const candidateSecrets = getCandidateOAuthClientSecrets();
+  if (candidateSecrets.length === 0) {
     return {
       ok: false,
       errorCode: 'missing_client_secret',
@@ -866,33 +879,53 @@ export async function connectGmailWithAuthCode(params: {
   const effectiveRedirectUri =
     (params.redirectUri || '').trim() || getConfiguredGoogleRedirectUri() || 'postmessage';
 
-  const tokenBody = new URLSearchParams({
-    code: params.code.trim(),
-    client_id: clientId,
-    client_secret: clientSecret,
-    redirect_uri: effectiveRedirectUri,
-    grant_type: 'authorization_code',
-  });
-
-  const tokenRes = await fetch(GOOGLE_TOKEN_ENDPOINT, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: tokenBody.toString(),
-  });
-  const tokenJson = (await tokenRes.json().catch(() => ({}))) as {
+  let tokenResOk = false;
+  let tokenStatus = 400;
+  let tokenJson: {
     access_token?: string;
     refresh_token?: string;
     expires_in?: number;
     scope?: string;
     error?: string;
     error_description?: string;
-  };
+  } = {};
 
-  if (!tokenRes.ok || !tokenJson.access_token) {
+  for (let i = 0; i < candidateSecrets.length; i++) {
+    const tokenBody = new URLSearchParams({
+      code: params.code.trim(),
+      client_id: clientId,
+      client_secret: candidateSecrets[i],
+      redirect_uri: effectiveRedirectUri,
+      grant_type: 'authorization_code',
+    });
+
+    const tokenRes = await fetch(GOOGLE_TOKEN_ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: tokenBody.toString(),
+    });
+    tokenStatus = tokenRes.status;
+    tokenJson = (await tokenRes.json().catch(() => ({}))) as typeof tokenJson;
+    if (tokenRes.ok && tokenJson.access_token) {
+      tokenResOk = true;
+      break;
+    }
+    const classifiedAttempt = classifyGoogleTokenHttpError({
+      error: tokenJson.error,
+      errorDescription: tokenJson.error_description,
+      status: tokenStatus,
+      redirectUri: effectiveRedirectUri,
+    });
+    if (classifiedAttempt.code !== 'invalid_client') {
+      break;
+    }
+  }
+
+  if (!tokenResOk || !tokenJson.access_token) {
     const classified = classifyGoogleTokenHttpError({
       error: tokenJson.error,
       errorDescription: tokenJson.error_description,
-      status: tokenRes.status,
+      status: tokenStatus,
       redirectUri: effectiveRedirectUri,
     });
     return {
@@ -1729,7 +1762,7 @@ export async function startPermanentGmailAutoReplyService() {
 
   try {
     await bootstrapEnvRefreshTokenIfPresent();
-    const row = await ensureAutomationRow();
+    let row = await ensureAutomationRow();
     const hasRefresh = Boolean(decryptSecretValue(row.encryptedRefreshToken) || getEnvRefreshToken());
 
     if (row.enabled && hasRefresh && row.tokenStatus !== 'revoked') {
@@ -1744,8 +1777,12 @@ export async function startPermanentGmailAutoReplyService() {
         `[GmailAutoReply] 24/7 permanent service active for ${row.mailboxEmail} (45s poller + 6-day watch renewal).`
       );
     } else {
+      if (hasRefresh && row.tokenStatus === 'error') {
+        await refreshServerAccessToken(row, true);
+        row = await ensureAutomationRow();
+      }
       console.log(
-        `[GmailAutoReply] Standby for ${row.mailboxEmail} (status=${row.tokenStatus}, enabled=${row.enabled}).`
+        `[GmailAutoReply] Standby for ${row.mailboxEmail} (paused=${!row.enabled}, refreshReady=${hasRefresh}, tokenState=${row.tokenStatus}).`
       );
     }
   } catch (err: any) {

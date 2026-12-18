@@ -35,11 +35,11 @@ export interface ResolvedSeoMeta {
 
 export const DEFAULT_HOME_SEO: RouteSeoEntry = {
   path: '/',
-  title: 'GMG TRANSPORT LLC – UAE Container & Freight Logistics',
+  title: 'GMG Transport LLC – UAE Container Transport',
   description:
-    'Reliable 20ft & 40ft container transportation, port-to-warehouse haulage, and flatbed logistics across Dubai, Jebel Ali, Abu Dhabi, and all Emirates.',
+    'Reliable container transport from Jebel Ali Port across all seven UAE emirates. Fast, scheduled haulage with GMG Transport LLC.',
   imageFile: 'og-home.jpg',
-  imageAlt: 'GMG Transport LLC 20ft and 40ft container trucks operating in Dubai and Jebel Ali Port',
+  imageAlt: 'GMG Transport LLC 20ft and 40ft container trucks from Jebel Ali Port across all seven UAE emirates',
   robots: 'index, follow',
 };
 

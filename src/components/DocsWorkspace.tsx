@@ -23,6 +23,7 @@ import { auth } from '../lib/firebase';
 import {
   fetchResolvedGoogleClientConfig,
   MISSING_CLIENT_ID_BANNER,
+  preloadGoogleWorkspaceOAuth,
   type ResolvedGoogleClientConfig,
 } from '../lib/googleWorkspaceAuth';
 import { GoogleAuthErrorCard } from './GoogleAuthErrorCard';
@@ -251,6 +252,7 @@ export function DocsWorkspace({
   );
 
   useEffect(() => {
+    void preloadGoogleWorkspaceOAuth().catch(() => null);
     void fetchResolvedGoogleClientConfig(true).then(setGoogleConfig).catch(() => null);
   }, []);
 
