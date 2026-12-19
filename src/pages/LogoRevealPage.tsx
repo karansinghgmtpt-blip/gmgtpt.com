@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { ArrowRight, Film, Sparkles } from 'lucide-react';
+import { ArrowRight, Film, Play, Sparkles } from 'lucide-react';
 import { LogoRevealCinema } from '../components/LogoRevealCinema';
+import { replayTruckIntro } from '../components/MotionShell';
 import { GMG_THEME_TOKENS } from '../config/effectsConfig';
 
 export function LogoRevealPage({ onNavigate }: { onNavigate: (path: string) => void }) {
@@ -26,6 +27,14 @@ export function LogoRevealPage({ onNavigate }: { onNavigate: (path: string) => v
           </div>
 
           <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={replayTruckIntro}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-md border border-white/20 bg-white/5 text-white text-xs font-semibold hover:border-[#D6A83E]/70 hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              <Play className="w-3.5 h-3.5 text-[#D6A83E]" />
+              Preview Full-Screen Intro
+            </button>
             <button
               type="button"
               onClick={() => onNavigate('/book')}

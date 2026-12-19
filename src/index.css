@@ -147,6 +147,382 @@ body.gmg-cursor-active .gmg-cursor-ring {
   opacity: 0;
 }
 
+/* Full-screen dark-navy cargo truck intro overlay */
+.gmg-truck-intro {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background-color: #03060d;
+  background-image: radial-gradient(
+    circle at 50% 48%,
+    #0c1f3a 0%,
+    #061021 38%,
+    #03060d 78%
+  );
+  padding:
+    env(safe-area-inset-top, 0px)
+    env(safe-area-inset-right, 0px)
+    env(safe-area-inset-bottom, 0px)
+    env(safe-area-inset-left, 0px);
+  box-sizing: border-box;
+  opacity: 1;
+  transition: opacity 600ms ease;
+  will-change: opacity;
+  touch-action: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+.gmg-truck-intro.is-exiting {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.gmg-ti-stars {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.gmg-ti-star {
+  position: absolute;
+  border-radius: 9999px;
+  opacity: 0;
+  will-change: opacity, transform;
+  animation-name: gmgTiTwinkle;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+
+.gmg-ti-star.is-gold {
+  background-color: #f3d48b;
+  box-shadow: 0 0 6px rgba(214, 168, 62, 0.55);
+}
+
+.gmg-ti-star.is-white {
+  background-color: #ffffff;
+  box-shadow: 0 0 5px rgba(255, 255, 255, 0.4);
+}
+
+@keyframes gmgTiTwinkle {
+  0%, 100% {
+    opacity: 0.08;
+    transform: scale(0.75);
+  }
+  50% {
+    opacity: var(--star-peak, 0.85);
+    transform: scale(1.15);
+  }
+}
+
+.gmg-ti-halo {
+  position: absolute;
+  width: min(76vw, 560px);
+  height: min(44vw, 280px);
+  border-radius: 9999px;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(56, 189, 248, 0.12) 0%,
+    rgba(214, 168, 62, 0.06) 42%,
+    transparent 72%
+  );
+  pointer-events: none;
+  opacity: 0;
+  transform: scale(0.85);
+  animation: gmgTiHaloIn 2.6s ease-out 0.3s forwards;
+}
+
+@keyframes gmgTiHaloIn {
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.gmg-ti-stage {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  max-width: 900px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 0 4vw;
+  box-sizing: border-box;
+}
+
+.gmg-ti-truck-wrap {
+  position: relative;
+  width: min(88vw, 680px);
+  transform: translate3d(-2.5%, 0, 0);
+  will-change: transform;
+  animation: gmgTiTruckDrive 1.9s cubic-bezier(0.22, 0.61, 0.36, 1) 2s forwards;
+}
+
+@keyframes gmgTiTruckDrive {
+  0% {
+    transform: translate3d(-2.5%, 0, 0);
+  }
+  100% {
+    transform: translate3d(2.5%, 0, 0);
+  }
+}
+
+.gmg-ti-truck-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.gmg-ti-draw {
+  fill: none;
+  stroke: #7a9ec2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  opacity: 0.25;
+  will-change: stroke-dashoffset, opacity;
+  animation:
+    gmgTiDrawLine 1.85s cubic-bezier(0.45, 0, 0.2, 1) var(--d, 0.15s) forwards,
+    gmgTiIlluminateStroke 0.9s ease-out 1.85s forwards;
+}
+
+.gmg-ti-draw-gold {
+  fill: none;
+  stroke: #d6a83e;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  opacity: 0;
+  will-change: stroke-dashoffset, opacity;
+  animation: gmgTiDrawGold 1.4s ease-out var(--d, 1s) forwards;
+}
+
+@keyframes gmgTiDrawLine {
+  0% {
+    stroke-dashoffset: 100;
+    opacity: 0.15;
+  }
+  20% {
+    opacity: 0.72;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 0.82;
+  }
+}
+
+@keyframes gmgTiIlluminateStroke {
+  to {
+    stroke: #a8ccf0;
+    opacity: 0.95;
+  }
+}
+
+@keyframes gmgTiDrawGold {
+  0% {
+    stroke-dashoffset: 100;
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.95;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 0.9;
+  }
+}
+
+.gmg-ti-headlight {
+  opacity: 0;
+  transform-origin: 572px 136px;
+  animation: gmgTiHeadlightOn 0.9s ease-out 1.75s forwards;
+}
+
+@keyframes gmgTiHeadlightOn {
+  0% {
+    opacity: 0;
+    transform: scaleX(0.4);
+  }
+  100% {
+    opacity: 0.85;
+    transform: scaleX(1);
+  }
+}
+
+.gmg-ti-wheel-spin {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: gmgTiWheelTurn 1.9s cubic-bezier(0.22, 0.61, 0.36, 1) 2s forwards;
+}
+
+@keyframes gmgTiWheelTurn {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(220deg);
+  }
+}
+
+.gmg-ti-road-wrap {
+  width: min(92vw, 780px);
+  height: 2px;
+  margin-top: -1px;
+  position: relative;
+  overflow: hidden;
+}
+
+.gmg-ti-road-line {
+  position: absolute;
+  inset: 0;
+  transform-origin: left center;
+  transform: scaleX(0);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    #d6a83e 18%,
+    #f3d48b 48%,
+    #38bdf8 82%,
+    transparent 100%
+  );
+  box-shadow: 0 0 10px rgba(214, 168, 62, 0.45);
+  will-change: transform, opacity;
+  animation: gmgTiDrawRoad 1.5s cubic-bezier(0.22, 0.61, 0.36, 1) 0.1s forwards;
+}
+
+@keyframes gmgTiDrawRoad {
+  0% {
+    transform: scaleX(0);
+    opacity: 0.35;
+  }
+  100% {
+    transform: scaleX(1);
+    opacity: 1;
+  }
+}
+
+.gmg-ti-brand {
+  margin-top: clamp(22px, 4.5vh, 36px);
+  text-align: center;
+  opacity: 0;
+  transform: translate3d(0, 14px, 0);
+  will-change: transform, opacity;
+  animation: gmgTiBrandReveal 0.9s cubic-bezier(0.16, 1, 0.3, 1) 2.55s forwards;
+}
+
+@keyframes gmgTiBrandReveal {
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.gmg-ti-brand-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(24px, 6.2vw, 44px);
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: #ffffff;
+  line-height: 1.15;
+}
+
+.gmg-ti-accent {
+  color: #d6a83e;
+}
+
+.gmg-ti-brand-rule {
+  width: 56px;
+  height: 1.5px;
+  margin: 12px auto 11px;
+  background: linear-gradient(90deg, transparent, #d6a83e, transparent);
+  transform: scaleX(0);
+  opacity: 0;
+  animation: gmgTiRuleIn 0.7s ease-out 2.9s forwards;
+}
+
+@keyframes gmgTiRuleIn {
+  to {
+    transform: scaleX(1);
+    opacity: 1;
+  }
+}
+
+.gmg-ti-brand-tagline {
+  margin: 0;
+  font-size: clamp(11px, 2.8vw, 13.5px);
+  font-weight: 400;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: #9eb3cc;
+  opacity: 0;
+  animation: gmgTiTaglineIn 0.75s ease-out 3.05s forwards;
+}
+
+@keyframes gmgTiTaglineIn {
+  to {
+    opacity: 1;
+  }
+}
+
+.gmg-ti-skip-btn {
+  position: fixed;
+  right: calc(20px + env(safe-area-inset-right, 0px));
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  z-index: 10000;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 10px 18px;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(7, 17, 30, 0.78);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  line-height: 1;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: border-color 0.2s ease, background-color 0.2s ease, transform 0.2s ease;
+}
+
+.gmg-ti-skip-btn:hover,
+.gmg-ti-skip-btn:focus-visible {
+  border-color: #d6a83e;
+  background: rgba(12, 31, 58, 0.9);
+  outline: none;
+  transform: translate3d(0, -1px, 0);
+}
+
+.gmg-ti-skip-btn:active {
+  transform: scale(0.97);
+}
+
+.gmg-ti-skip-arrow {
+  display: inline-block;
+  transition: transform 0.2s ease;
+}
+
+.gmg-ti-skip-btn:hover .gmg-ti-skip-arrow {
+  transform: translate3d(3px, 0, 0);
+}
+
 /* Micro-interactions: Ripple, Variable Weight, Glass Cards, Tilt Glare, Glow Border */
 .gmg-ripple-btn {
   position: relative;
@@ -987,7 +1363,8 @@ body.gmg-cursor-active .gmg-cursor-ring {
   .gmg-cursor-ring,
   .gmg-fluid-cursor-trail,
   .gmg-hover-preview,
-  .gmg-follow-label {
+  .gmg-follow-label,
+  .gmg-truck-intro {
     display: none !important;
   }
   .gmg-follow-char {

@@ -8,16 +8,50 @@ import {
   PourScrollStream,
   triggerGlobalGlassShatter,
 } from './ImmersiveVisuals';
-import { LogoRevealCinema } from './LogoRevealCinema';
+import { TruckIntroOverlay } from './TruckIntroOverlay';
 import { LetterAssemblyLoader } from './LetterAssemblyLoader';
 import { FluidCursorTrail } from './FluidCursorTrail';
 
 gsap.registerPlugin(ScrollTrigger);
 
+const INTRO_SESSION_KEY = 'gmg_intro_seen_v1';
 let preloaderPlayed = false;
 
 interface IntroWindow extends Window {
   __gmgIntroPlaying?: boolean;
+}
+
+function hasSeenSessionIntro(): boolean {
+  try {
+    return window.sessionStorage.getItem(INTRO_SESSION_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function markSessionIntroSeen(): void {
+  try {
+    window.sessionStorage.setItem(INTRO_SESSION_KEY, '1');
+  } catch {
+    // Ignore storage errors in private browsing / sandboxed iframes
+  }
+}
+
+function shouldForceIntroFromUrl(): boolean {
+  try {
+    return new URLSearchParams(window.location.search).get('intro') === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function replayTruckIntro(): void {
+  try {
+    window.sessionStorage.removeItem(INTRO_SESSION_KEY);
+  } catch {
+    // Ignore storage errors in private browsing / sandboxed iframes
+  }
+  window.dispatchEvent(new Event('gmg:replay-intro'));
 }
 
 export interface HoverPreviewPayload {
@@ -111,14 +145,28 @@ export function MotionShell({
 }) {
   const [showPreloader, setShowPreloader] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
-    const shouldShow =
-      EFFECTS_CONFIG.preloaderCurtain && !preloaderPlayed && !prefersReducedMotion();
-    if (shouldShow && currentPath === '/') {
+    const forceReplay = shouldForceIntroFromUrl();
+    if (forceReplay && !prefersReducedMotion()) {
       (window as IntroWindow).__gmgIntroPlaying = true;
+      return true;
     }
-    return shouldShow;
+    if (currentPath === '/') {
+      const shouldShowHome =
+        EFFECTS_CONFIG.preloaderCurtain &&
+        !preloaderPlayed &&
+        !prefersReducedMotion() &&
+        !hasSeenSessionIntro();
+      if (shouldShowHome) {
+        (window as IntroWindow).__gmgIntroPlaying = true;
+      }
+      return shouldShowHome;
+    }
+    return EFFECTS_CONFIG.preloaderCurtain && !preloaderPlayed && !prefersReducedMotion();
   });
-  const [isHomeIntro] = useState<boolean>(() => currentPath === '/');
+  const [isHomeIntro, setIsHomeIntro] = useState<boolean>(
+    () => currentPath === '/' || (typeof window !== 'undefined' && shouldForceIntroFromUrl())
+  );
+  const [replaySeed, setReplaySeed] = useState<number>(0);
   const [progressNum, setProgressNum] = useState<number>(0);
   const [preloaderExiting, setPreloaderExiting] = useState<boolean>(false);
   const finishPreloaderRef = useRef<(() => void) | null>(null);
@@ -131,6 +179,20 @@ export function MotionShell({
   const [previewData, setPreviewData] = useState<HoverPreviewPayload>({ src: null });
   const [followText, setFollowText] = useState<string>('');
   const previewActiveRef = useRef<boolean>(false);
+
+  // Listen for manual replay triggers from Footer, /logo-reveal, or custom code
+  useEffect(() => {
+    const onReplay = () => {
+      if (prefersReducedMotion()) return;
+      (window as IntroWindow).__gmgIntroPlaying = true;
+      setIsHomeIntro(true);
+      setPreloaderExiting(false);
+      setReplaySeed((n) => n + 1);
+      setShowPreloader(true);
+    };
+    window.addEventListener('gmg:replay-intro', onReplay);
+    return () => window.removeEventListener('gmg:replay-intro', onReplay);
+  }, []);
 
   // Branded curtain preloader: full 5s cinematic logo reveal on Home Page opening, quick progress curtain on deep links
   useEffect(() => {
@@ -151,6 +213,12 @@ export function MotionShell({
       setPreloaderExiting(true);
       (window as IntroWindow).__gmgIntroPlaying = false;
       window.dispatchEvent(new Event('gmg:intro-complete'));
+
+      if (isHomeIntro) {
+        markSessionIntroSeen();
+        fadeTimer = window.setTimeout(() => setShowPreloader(false), 600);
+        return;
+      }
 
       if (EFFECTS_CONFIG.glassShatter && !prefersReducedMotion()) {
         triggerGlobalGlassShatter(window.innerWidth * 0.5, window.innerHeight * 0.48, {
@@ -177,8 +245,8 @@ export function MotionShell({
       };
       window.addEventListener('keydown', onKeyDown);
 
-      // Failsafe just beyond 5.0s animation + 1s hold in case tab timer is throttled
-      const failsafeTimer = window.setTimeout(finishPreloader, 6400);
+      // Failsafe just beyond 4.8s intro animation in case tab timer is throttled
+      const failsafeTimer = window.setTimeout(finishPreloader, 5600);
 
       return () => {
         window.removeEventListener('keydown', onKeyDown);
@@ -206,7 +274,7 @@ export function MotionShell({
       window.clearTimeout(failsafeTimer);
       if (fadeTimer !== undefined) window.clearTimeout(fadeTimer);
     };
-  }, [isHomeIntro, showPreloader]);
+  }, [isHomeIntro, replaySeed, showPreloader]);
 
   // Lenis smooth scroll + top scroll progress bar
   useEffect(() => {
@@ -416,44 +484,24 @@ export function MotionShell({
         </>
       )}
 
-      {showPreloader && (
+      {showPreloader && isHomeIntro && (
+        <TruckIntroOverlay
+          key={replaySeed}
+          exiting={preloaderExiting}
+          durationMs={4800}
+          onFinish={() => finishPreloaderRef.current?.()}
+        />
+      )}
+
+      {showPreloader && !isHomeIntro && (
         <div
-          className={`gmg-preloader-curtain fixed inset-0 z-[150] ${
-            isHomeIntro ? 'bg-[#040911]' : 'bg-[#07111E]'
-          } text-white flex flex-col items-center justify-center ${
-            isHomeIntro ? 'px-2 sm:px-6' : 'px-6'
-          } ${preloaderExiting ? 'is-opening pointer-events-none' : 'opacity-100'}`}
+          className={`gmg-preloader-curtain fixed inset-0 z-[150] bg-[#07111E] text-white flex flex-col items-center justify-center px-6 ${
+            preloaderExiting ? 'is-opening pointer-events-none' : 'opacity-100'
+          }`}
           aria-live="polite"
-          aria-label="GMG Transport LLC Brand Intro"
+          aria-label="GMG Transport LLC Loading"
         >
-          {isHomeIntro ? (
-            <>
-              <div className="w-full max-w-6xl mx-auto">
-                <LogoRevealCinema
-                  compactMode
-                  autoPlay
-                  onComplete={() => finishPreloaderRef.current?.()}
-                />
-              </div>
-
-              <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[151] pointer-events-none hidden sm:flex items-center gap-3 rounded-md border border-white/10 bg-[#07111E]/75 backdrop-blur-md px-3.5 py-2">
-                <LetterAssemblyLoader size="sm" theme="dark" />
-                <span className="text-[11px] font-medium tracking-wider uppercase text-slate-300">
-                  Loading Fleet Experience
-                </span>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => finishPreloaderRef.current?.()}
-                className="fixed bottom-5 right-5 sm:top-6 sm:bottom-auto sm:right-6 z-[151] inline-flex items-center gap-1.5 rounded-md border border-white/20 bg-[#07111E]/80 backdrop-blur-md px-3.5 py-2 text-xs font-semibold tracking-wide text-slate-200 hover:text-white hover:border-[#D6A83E]/70 transition-colors focus-visible:outline-2 focus-visible:outline-[#D6A83E] cursor-pointer"
-              >
-                <span>Skip Intro</span>
-                <span aria-hidden="true">→</span>
-              </button>
-            </>
-          ) : (
-            <div className="w-full max-w-sm space-y-5 text-center">
+          <div className="w-full max-w-sm space-y-5 text-center">
               <div className="mx-auto w-14 h-14 flex items-center justify-center">
                 <svg viewBox="0 0 80 80" className="w-14 h-14" aria-hidden="true">
                   <polygon
@@ -502,8 +550,7 @@ export function MotionShell({
                   {progressNum}%
                 </span>
               </div>
-            </div>
-          )}
+          </div>
         </div>
       )}
     </>

@@ -1,0 +1,778 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>GMG Transport — Intro Animation</title>
+
+  <!--
+    ==========================================================================
+    GMG TRANSPORT — FULL-SCREEN INTRO ANIMATION (SINGLE DROP-IN FILE)
+    ==========================================================================
+    HOW TO CUSTOMIZE:
+    1. Colors:      Edit the CSS variables in `:root` right below.
+    2. Brand name:  Edit `data-company` / text inside `.gmg-brand-title`
+                    (or edit `INTRO_CONFIG.companyName` in the <script>).
+    3. Tagline:     Edit text inside `.gmg-brand-tagline`
+                    (or edit `INTRO_CONFIG.tagline` in the <script>).
+    4. Duration:    Edit `INTRO_CONFIG.totalDurationMs` (default 4800ms).
+    5. Replay test: In DevTools console, run:
+                    sessionStorage.removeItem('gmg_intro_seen_v1'); location.reload();
+    6. Netlify use: Paste the `#gmg-intro` HTML + `<style>` + `<script>` into
+                    your existing `index.html` right after `<body>` (removing
+                    the demo `<main>` below).
+    ==========================================================================
+  -->
+
+  <style>
+    /* ========================================================================
+       CUSTOMIZE COLORS & TIMING HERE
+       ======================================================================== */
+    :root {
+      --gmg-bg-dark: #03060d;         /* Outer deep navy background */
+      --gmg-bg-glow: #0c1f3a;         /* Soft radial center blue glow */
+      --gmg-truck-stroke: #7a9ec2;    /* Faint blue-gray truck line-art stroke */
+      --gmg-truck-glow: #a8ccf0;      /* Subtle highlight glow on drawn lines */
+      --gmg-gold: #d6a83e;            /* Primary gold accent */
+      --gmg-gold-light: #f3d48b;      /* Warm bright gold highlight */
+      --gmg-blue-accent: #38bdf8;     /* Fading blue end of road line */
+      --gmg-text-main: #ffffff;       /* Company name base color */
+      --gmg-text-muted: #9eb3cc;      /* Tagline text color */
+      --gmg-fade-ms: 600ms;           /* Exit fade duration */
+    }
+
+    /* Reset only what's needed for the demo shell */
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      background: #03060d;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+
+    /* Scroll lock class applied only while intro is playing */
+    html.gmg-intro-lock,
+    body.gmg-intro-lock {
+      overflow: hidden !important;
+      overscroll-behavior: none;
+    }
+
+    /* ========================================================================
+       FULL-SCREEN OVERLAY (NO LETTERBOXING, RESPECTS SAFE AREAS)
+       ======================================================================== */
+    #gmg-intro {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;  /* Fallback for older browsers */
+      height: 100dvh; /* Exact dynamic viewport height on mobile */
+      z-index: 9999;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      background-color: var(--gmg-bg-dark);
+      background-image: radial-gradient(
+        circle at 50% 48%,
+        var(--gmg-bg-glow) 0%,
+        #061021 38%,
+        var(--gmg-bg-dark) 78%
+      );
+      padding:
+        env(safe-area-inset-top, 0px)
+        env(safe-area-inset-right, 0px)
+        env(safe-area-inset-bottom, 0px)
+        env(safe-area-inset-left, 0px);
+      box-sizing: border-box;
+      opacity: 1;
+      transition: opacity var(--gmg-fade-ms) ease;
+      will-change: opacity;
+      touch-action: none;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    #gmg-intro.is-exiting {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    /* ========================================================================
+       STARFIELD (TWINKLING GOLD & WHITE DOTS)
+       ======================================================================== */
+    .gmg-stars {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      overflow: hidden;
+    }
+
+    .gmg-star {
+      position: absolute;
+      border-radius: 50%;
+      opacity: 0;
+      will-change: opacity, transform;
+      animation-name: gmgTwinkle;
+      animation-timing-function: ease-in-out;
+      animation-iteration-count: infinite;
+    }
+
+    .gmg-star.is-gold {
+      background-color: var(--gmg-gold-light);
+      box-shadow: 0 0 6px rgba(214, 168, 62, 0.55);
+    }
+
+    .gmg-star.is-white {
+      background-color: #ffffff;
+      box-shadow: 0 0 5px rgba(255, 255, 255, 0.4);
+    }
+
+    @keyframes gmgTwinkle {
+      0%, 100% {
+        opacity: 0.08;
+        transform: scale(0.75);
+      }
+      50% {
+        opacity: var(--star-peak, 0.85);
+        transform: scale(1.15);
+      }
+    }
+
+    /* Soft ambient glow halo behind the truck */
+    .gmg-center-halo {
+      position: absolute;
+      width: min(76vw, 560px);
+      height: min(44vw, 280px);
+      border-radius: 50%;
+      background: radial-gradient(
+        ellipse at center,
+        rgba(56, 189, 248, 0.12) 0%,
+        rgba(214, 168, 62, 0.06) 42%,
+        transparent 72%
+      );
+      pointer-events: none;
+      opacity: 0;
+      transform: scale(0.85);
+      animation: gmgHaloIn 2.6s ease-out 0.3s forwards;
+    }
+
+    @keyframes gmgHaloIn {
+      to {
+        opacity: 1;
+        transform: scale(1);
+      }
+    }
+
+    /* ========================================================================
+       CENTER STAGE: TRUCK + ROAD + BRAND TEXT
+       ======================================================================== */
+    .gmg-stage {
+      position: relative;
+      z-index: 2;
+      width: 100%;
+      max-width: 900px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 0 4vw;
+      box-sizing: border-box;
+    }
+
+    /* Truck scales to ~88% width on mobile portrait, max 680px on desktop */
+    .gmg-truck-wrap {
+      position: relative;
+      width: min(88vw, 680px);
+      transform: translate3d(-2.5%, 0, 0);
+      will-change: transform;
+      animation: gmgTruckDrive 1.9s cubic-bezier(0.22, 0.61, 0.36, 1) 2.0s forwards;
+    }
+
+    @keyframes gmgTruckDrive {
+      0% {
+        transform: translate3d(-2.5%, 0, 0);
+      }
+      100% {
+        transform: translate3d(2.5%, 0, 0);
+      }
+    }
+
+    .gmg-truck-svg {
+      display: block;
+      width: 100%;
+      height: auto;
+      overflow: visible;
+    }
+
+    /* Stroke-dash draw animation for truck outline */
+    .gmg-draw {
+      fill: none;
+      stroke: var(--gmg-truck-stroke);
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-dasharray: 100;
+      stroke-dashoffset: 100;
+      opacity: 0.25;
+      will-change: stroke-dashoffset, opacity;
+      animation:
+        gmgDrawLine 1.85s cubic-bezier(0.45, 0, 0.2, 1) var(--d, 0.15s) forwards,
+        gmgIlluminateStroke 0.9s ease-out 1.85s forwards;
+    }
+
+    .gmg-draw-gold {
+      fill: none;
+      stroke: var(--gmg-gold);
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-dasharray: 100;
+      stroke-dashoffset: 100;
+      opacity: 0;
+      will-change: stroke-dashoffset, opacity;
+      animation: gmgDrawGold 1.4s ease-out var(--d, 1.0s) forwards;
+    }
+
+    @keyframes gmgDrawLine {
+      0% {
+        stroke-dashoffset: 100;
+        opacity: 0.15;
+      }
+      20% {
+        opacity: 0.72;
+      }
+      100% {
+        stroke-dashoffset: 0;
+        opacity: 0.82;
+      }
+    }
+
+    @keyframes gmgIlluminateStroke {
+      to {
+        stroke: var(--gmg-truck-glow);
+        opacity: 0.95;
+      }
+    }
+
+    @keyframes gmgDrawGold {
+      0% {
+        stroke-dashoffset: 100;
+        opacity: 0;
+      }
+      30% {
+        opacity: 0.95;
+      }
+      100% {
+        stroke-dashoffset: 0;
+        opacity: 0.9;
+      }
+    }
+
+    /* Headlight beam fade-in */
+    .gmg-headlight {
+      opacity: 0;
+      transform-origin: 572px 136px;
+      animation: gmgHeadlightOn 0.9s ease-out 1.75s forwards;
+    }
+
+    @keyframes gmgHeadlightOn {
+      0% {
+        opacity: 0;
+        transform: scaleX(0.4);
+      }
+      100% {
+        opacity: 0.85;
+        transform: scaleX(1);
+      }
+    }
+
+    /* Subtle wheel rotation while truck drives forward */
+    .gmg-wheel-spin {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: gmgWheelTurn 1.9s cubic-bezier(0.22, 0.61, 0.36, 1) 2.0s forwards;
+    }
+
+    @keyframes gmgWheelTurn {
+      from {
+        transform: rotate(0deg);
+      }
+      to {
+        transform: rotate(220deg);
+      }
+    }
+
+    /* Gold-to-blue horizontal road line drawing left to right */
+    .gmg-road-wrap {
+      width: min(92vw, 780px);
+      height: 2px;
+      margin-top: -1px;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .gmg-road-line {
+      position: absolute;
+      inset: 0;
+      transform-origin: left center;
+      transform: scaleX(0);
+      background: linear-gradient(
+        90deg,
+        transparent 0%,
+        var(--gmg-gold) 18%,
+        var(--gmg-gold-light) 48%,
+        var(--gmg-blue-accent) 82%,
+        transparent 100%
+      );
+      box-shadow: 0 0 10px rgba(214, 168, 62, 0.45);
+      will-change: transform, opacity;
+      animation: gmgDrawRoad 1.5s cubic-bezier(0.22, 0.61, 0.36, 1) 0.1s forwards;
+    }
+
+    @keyframes gmgDrawRoad {
+      0% {
+        transform: scaleX(0);
+        opacity: 0.35;
+      }
+      100% {
+        transform: scaleX(1);
+        opacity: 1;
+      }
+    }
+
+    /* Company Name & Tagline Reveal */
+    .gmg-brand {
+      margin-top: clamp(22px, 4.5vh, 36px);
+      text-align: center;
+      opacity: 0;
+      transform: translate3d(0, 14px, 0);
+      will-change: transform, opacity;
+      animation: gmgBrandReveal 0.9s cubic-bezier(0.16, 1, 0.3, 1) 2.55s forwards;
+    }
+
+    @keyframes gmgBrandReveal {
+      to {
+        opacity: 1;
+        transform: translate3d(0, 0, 0);
+      }
+    }
+
+    .gmg-brand-title {
+      margin: 0;
+      font-size: clamp(24px, 6.2vw, 44px);
+      font-weight: 700;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      color: var(--gmg-text-main);
+      line-height: 1.15;
+    }
+
+    .gmg-brand-title .gmg-accent {
+      color: var(--gmg-gold);
+    }
+
+    .gmg-brand-rule {
+      width: 56px;
+      height: 1.5px;
+      margin: 12px auto 11px;
+      background: linear-gradient(90deg, transparent, var(--gmg-gold), transparent);
+      transform: scaleX(0);
+      opacity: 0;
+      animation: gmgRuleIn 0.7s ease-out 2.9s forwards;
+    }
+
+    @keyframes gmgRuleIn {
+      to {
+        transform: scaleX(1);
+        opacity: 1;
+      }
+    }
+
+    .gmg-brand-tagline {
+      margin: 0;
+      font-size: clamp(11px, 2.8vw, 13.5px);
+      font-weight: 400;
+      letter-spacing: 0.24em;
+      text-transform: uppercase;
+      color: var(--gmg-text-muted);
+      opacity: 0;
+      animation: gmgTaglineIn 0.75s ease-out 3.05s forwards;
+    }
+
+    @keyframes gmgTaglineIn {
+      to {
+        opacity: 1;
+      }
+    }
+
+    /* ========================================================================
+       SKIP INTRO BUTTON (BOTTOM RIGHT, DARK PILL, THIN LIGHT BORDER)
+       ======================================================================== */
+    .gmg-skip-btn {
+      position: fixed;
+      right: calc(20px + env(safe-area-inset-right, 0px));
+      bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+      z-index: 10000;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 10px 18px;
+      border-radius: 9999px;
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      background: rgba(7, 17, 30, 0.78);
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      line-height: 1;
+      cursor: pointer;
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      transition: border-color 0.2s ease, background-color 0.2s ease, transform 0.2s ease;
+    }
+
+    .gmg-skip-btn:hover,
+    .gmg-skip-btn:focus-visible {
+      border-color: var(--gmg-gold);
+      background: rgba(12, 31, 58, 0.9);
+      outline: none;
+      transform: translate3d(0, -1px, 0);
+    }
+
+    .gmg-skip-btn:active {
+      transform: scale(0.97);
+    }
+
+    .gmg-skip-arrow {
+      display: inline-block;
+      transition: transform 0.2s ease;
+    }
+
+    .gmg-skip-btn:hover .gmg-skip-arrow {
+      transform: translate3d(3px, 0, 0);
+    }
+
+    /* Respect reduced-motion preference */
+    @media (prefers-reduced-motion: reduce) {
+      #gmg-intro {
+        display: none !important;
+      }
+    }
+
+    /* Demo page styling (remove when embedding in your live site) */
+    .demo-site {
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 24px;
+      background: #f2f5f8;
+      color: #0b192c;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- ========================================================================
+       INTRO OVERLAY HTML (PASTE RIGHT AFTER <body> IN YOUR NETLIFY SITE)
+       ======================================================================== -->
+  <div id="gmg-intro" role="dialog" aria-modal="true" aria-label="GMG Transport Intro Animation">
+    <!-- Twinkling starfield container (populated by JS) -->
+    <div class="gmg-stars" id="gmg-stars" aria-hidden="true"></div>
+
+    <!-- Soft ambient radial glow -->
+    <div class="gmg-center-halo" aria-hidden="true"></div>
+
+    <!-- Center stage: truck outline + gold-to-blue road + brand name -->
+    <div class="gmg-stage">
+      <div class="gmg-truck-wrap">
+        <svg
+          class="gmg-truck-svg"
+          viewBox="0 0 640 190"
+          fill="none"
+          xmlns="http://www.w3.org/2000/svg"
+          role="img"
+          aria-label="GMG Transport Container Truck Line Art"
+        >
+          <defs>
+            <linearGradient id="gmgHeadlightBeam" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stop-color="#f3d48b" stop-opacity="0.7" />
+              <stop offset="45%" stop-color="#d6a83e" stop-opacity="0.22" />
+              <stop offset="100%" stop-color="#38bdf8" stop-opacity="0" />
+            </linearGradient>
+          </defs>
+
+          <!-- Subtle headlight cone -->
+          <polygon
+            class="gmg-headlight"
+            points="566,126 638,108 638,162 566,144"
+            fill="url(#gmgHeadlightBeam)"
+          />
+
+          <!-- 40ft Container Trailer Outline -->
+          <rect
+            class="gmg-draw"
+            pathLength="100"
+            style="--d: 0.12s"
+            x="48"
+            y="44"
+            width="362"
+            height="94"
+            rx="2"
+            stroke-width="1.6"
+          />
+
+          <!-- Container vertical corrugated panel lines -->
+          <line class="gmg-draw" pathLength="100" style="--d: 0.35s" x1="108" y1="50" x2="108" y2="132" stroke-width="1" />
+          <line class="gmg-draw" pathLength="100" style="--d: 0.43s" x1="168" y1="50" x2="168" y2="132" stroke-width="1" />
+          <line class="gmg-draw" pathLength="100" style="--d: 0.51s" x1="228" y1="50" x2="228" y2="132" stroke-width="1" />
+          <line class="gmg-draw" pathLength="100" style="--d: 0.59s" x1="288" y1="50" x2="288" y2="132" stroke-width="1" />
+          <line class="gmg-draw" pathLength="100" style="--d: 0.67s" x1="348" y1="50" x2="348" y2="132" stroke-width="1" />
+
+          <!-- Subtle container gold trim accent stripe -->
+          <line class="gmg-draw-gold" pathLength="100" style="--d: 1.05s" x1="56" y1="126" x2="402" y2="126" stroke-width="1.3" />
+
+          <!-- Trailer Chassis Beam & Rear Bumper -->
+          <line class="gmg-draw" pathLength="100" style="--d: 0.48s" x1="42" y1="146" x2="442" y2="146" stroke-width="1.6" />
+          <path class="gmg-draw" pathLength="100" style="--d: 0.58s" d="M44 138 L44 152 L58 152" stroke-width="1.3" />
+
+          <!-- Side Underrun Guard Rails -->
+          <line class="gmg-draw" pathLength="100" style="--d: 0.72s" x1="210" y1="154" x2="320" y2="154" stroke-width="1" />
+          <line class="gmg-draw" pathLength="100" style="--d: 0.76s" x1="218" y1="146" x2="218" y2="154" stroke-width="1" />
+          <line class="gmg-draw" pathLength="100" style="--d: 0.78s" x1="312" y1="146" x2="312" y2="154" stroke-width="1" />
+
+          <!-- Tractor Cab & Coupling -->
+          <line class="gmg-draw" pathLength="100" style="--d: 0.68s" x1="410" y1="138" x2="432" y2="138" stroke-width="1.3" />
+          <path
+            class="gmg-draw"
+            pathLength="100"
+            style="--d: 0.62s"
+            d="M428 146 L428 66 C428 61 432 58 437 58 L508 58 C514 58 518 61 522 66 L548 100 L566 108 C570 110 572 114 572 118 L572 146 L428 146"
+            stroke-width="1.6"
+          />
+
+          <!-- Cab Aerodynamic Roof Spoiler Accent -->
+          <path class="gmg-draw-gold" pathLength="100" style="--d: 1.2s" d="M432 56 L510 56 L526 70" stroke-width="1.3" />
+
+          <!-- Cab Windshield & Side Window -->
+          <path
+            class="gmg-draw"
+            pathLength="100"
+            style="--d: 0.85s"
+            d="M486 68 L516 68 L538 99 L486 99 Z"
+            stroke-width="1.2"
+          />
+          <line class="gmg-draw" pathLength="100" style="--d: 0.92s" x1="478" y1="68" x2="478" y2="138" stroke-width="1" />
+          <line class="gmg-draw" pathLength="100" style="--d: 0.96s" x1="444" y1="108" x2="462" y2="108" stroke-width="1.1" />
+
+          <!-- Cab Front Grille & Bumper -->
+          <line class="gmg-draw" pathLength="100" style="--d: 1.02s" x1="552" y1="118" x2="570" y2="118" stroke-width="1" />
+          <line class="gmg-draw" pathLength="100" style="--d: 1.06s" x1="552" y1="126" x2="570" y2="126" stroke-width="1" />
+          <line class="gmg-draw" pathLength="100" style="--d: 1.1s" x1="552" y1="134" x2="570" y2="134" stroke-width="1" />
+          <rect class="gmg-draw-gold" pathLength="100" style="--d: 1.35s" x="562" y="130" width="8" height="6" rx="1" stroke-width="1.2" />
+
+          <!-- Wheel 1 (Trailer Rear) -->
+          <g class="gmg-wheel-spin">
+            <circle class="gmg-draw" pathLength="100" style="--d: 0.78s" cx="114" cy="156" r="19" stroke-width="1.6" />
+            <circle class="gmg-draw" pathLength="100" style="--d: 0.9s" cx="114" cy="156" r="8" stroke-width="1.1" />
+            <line class="gmg-draw" pathLength="100" style="--d: 1.0s" x1="114" y1="148" x2="114" y2="164" stroke-width="0.9" />
+            <line class="gmg-draw" pathLength="100" style="--d: 1.0s" x1="106" y1="156" x2="122" y2="156" stroke-width="0.9" />
+          </g>
+
+          <!-- Wheel 2 (Trailer Inner) -->
+          <g class="gmg-wheel-spin">
+            <circle class="gmg-draw" pathLength="100" style="--d: 0.84s" cx="164" cy="156" r="19" stroke-width="1.6" />
+            <circle class="gmg-draw" pathLength="100" style="--d: 0.95s" cx="164" cy="156" r="8" stroke-width="1.1" />
+            <line class="gmg-draw" pathLength="100" style="--d: 1.05s" x1="164" y1="148" x2="164" y2="164" stroke-width="0.9" />
+            <line class="gmg-draw" pathLength="100" style="--d: 1.05s" x1="156" y1="156" x2="172" y2="156" stroke-width="0.9" />
+          </g>
+
+          <!-- Wheel 3 (Tractor Drive) -->
+          <g class="gmg-wheel-spin">
+            <circle class="gmg-draw" pathLength="100" style="--d: 0.92s" cx="448" cy="156" r="19" stroke-width="1.6" />
+            <circle class="gmg-draw" pathLength="100" style="--d: 1.02s" cx="448" cy="156" r="8" stroke-width="1.1" />
+            <line class="gmg-draw" pathLength="100" style="--d: 1.1s" x1="448" y1="148" x2="448" y2="164" stroke-width="0.9" />
+            <line class="gmg-draw" pathLength="100" style="--d: 1.1s" x1="440" y1="156" x2="456" y2="156" stroke-width="0.9" />
+          </g>
+
+          <!-- Wheel 4 (Tractor Front Steer) -->
+          <g class="gmg-wheel-spin">
+            <circle class="gmg-draw" pathLength="100" style="--d: 0.98s" cx="528" cy="156" r="19" stroke-width="1.6" />
+            <circle class="gmg-draw" pathLength="100" style="--d: 1.08s" cx="528" cy="156" r="8" stroke-width="1.1" />
+            <line class="gmg-draw" pathLength="100" style="--d: 1.15s" x1="528" y1="148" x2="528" y2="164" stroke-width="0.9" />
+            <line class="gmg-draw" pathLength="100" style="--d: 1.15s" x1="520" y1="156" x2="536" y2="156" stroke-width="0.9" />
+          </g>
+        </svg>
+      </div>
+
+      <!-- Thin gold-to-blue horizontal road line -->
+      <div class="gmg-road-wrap" aria-hidden="true">
+        <div class="gmg-road-line"></div>
+      </div>
+
+      <!-- CUSTOMIZE COMPANY NAME & TAGLINE -->
+      <div class="gmg-brand">
+        <h1 class="gmg-brand-title" id="gmg-brand-title">
+          <span class="gmg-accent">GMG</span> Transport
+        </h1>
+        <div class="gmg-brand-rule" aria-hidden="true"></div>
+        <p class="gmg-brand-tagline" id="gmg-brand-tagline">
+          Container &amp; Freight Logistics · UAE
+        </p>
+      </div>
+    </div>
+
+    <!-- Bottom-right Skip Intro button -->
+    <button type="button" class="gmg-skip-btn" id="gmg-skip-btn" aria-label="Skip intro animation">
+      <span>Skip Intro</span>
+      <span class="gmg-skip-arrow" aria-hidden="true">→</span>
+    </button>
+  </div>
+
+  <!-- Demo main website content (remove when pasting into your existing Netlify index.html) -->
+  <main class="demo-site">
+    <h2 style="margin:0 0 8px;">GMG Transport LLC</h2>
+    <p style="margin:0 0 18px;color:#475569;">Main website revealed after the intro completes or is skipped.</p>
+    <button
+      type="button"
+      onclick="try { sessionStorage.removeItem('gmg_intro_seen_v1'); } catch (e) {} location.reload();"
+      style="padding:10px 18px;border:0;border-radius:8px;background:#10243a;color:#fff;font-weight:600;cursor:pointer;"
+    >
+      Replay Intro
+    </button>
+  </main>
+
+  <!-- ========================================================================
+       VANILLA JAVASCRIPT CONTROLLER
+       ======================================================================== -->
+  <script>
+    (function () {
+      'use strict';
+
+      /* CUSTOMIZE SETTINGS HERE */
+      var INTRO_CONFIG = {
+        storageKey: 'gmg_intro_seen_v1', // sessionStorage key (plays once per session)
+        companyAccent: 'GMG',            // Gold-highlighted prefix
+        companyRest: 'Transport',        // White main name
+        tagline: 'Container & Freight Logistics · UAE',
+        starCount: 64,                   // 40-80 twinkling dots
+        totalDurationMs: 4800,           // Total intro time (~4-5 seconds)
+        fadeDurationMs: 600              // Exit fade-out time (0.6s)
+      };
+
+      var overlay = document.getElementById('gmg-intro');
+      if (!overlay) return;
+
+      /* Helper: safe sessionStorage access (wrapped in try/catch) */
+      function hasSeenIntro() {
+        try {
+          return window.sessionStorage.getItem(INTRO_CONFIG.storageKey) === '1';
+        } catch (err) {
+          return false;
+        }
+      }
+
+      function markIntroSeen() {
+        try {
+          window.sessionStorage.setItem(INTRO_CONFIG.storageKey, '1');
+        } catch (err) {
+          /* Ignore storage errors in private browsing / sandboxed iframes */
+        }
+      }
+
+      /* Respect prefers-reduced-motion: skip immediately */
+      var reducedMotion =
+        window.matchMedia &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+      /* Skip if already seen this session or user prefers reduced motion */
+      if (reducedMotion || hasSeenIntro()) {
+        if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+        return;
+      }
+
+      /* Apply customizable text from INTRO_CONFIG */
+      var titleEl = document.getElementById('gmg-brand-title');
+      if (titleEl) {
+        titleEl.innerHTML = '';
+        var accentSpan = document.createElement('span');
+        accentSpan.className = 'gmg-accent';
+        accentSpan.textContent = INTRO_CONFIG.companyAccent + ' ';
+        titleEl.appendChild(accentSpan);
+        titleEl.appendChild(document.createTextNode(INTRO_CONFIG.companyRest));
+      }
+      var taglineEl = document.getElementById('gmg-brand-tagline');
+      if (taglineEl) {
+        taglineEl.textContent = INTRO_CONFIG.tagline;
+      }
+
+      /* Lock page scrolling while intro plays */
+      document.documentElement.classList.add('gmg-intro-lock');
+      document.body.classList.add('gmg-intro-lock');
+
+      /* Populate twinkling gold & white starfield */
+      var starsContainer = document.getElementById('gmg-stars');
+      if (starsContainer) {
+        var frag = document.createDocumentFragment();
+        for (var i = 0; i < INTRO_CONFIG.starCount; i++) {
+          var dot = document.createElement('span');
+          var isGold = i % 3 !== 0; // ~66% warm gold, ~33% crisp white
+          var size = (Math.random() * 1.9 + 1.0).toFixed(2);
+          var peak = (Math.random() * 0.55 + 0.35).toFixed(2);
+          var duration = (Math.random() * 3.4 + 2.4).toFixed(2);
+          var delay = (Math.random() * 3.0).toFixed(2);
+
+          dot.className = 'gmg-star ' + (isGold ? 'is-gold' : 'is-white');
+          dot.style.left = (Math.random() * 100).toFixed(2) + '%';
+          dot.style.top = (Math.random() * 100).toFixed(2) + '%';
+          dot.style.width = size + 'px';
+          dot.style.height = size + 'px';
+          dot.style.setProperty('--star-peak', peak);
+          dot.style.animationDuration = duration + 's';
+          dot.style.animationDelay = delay + 's';
+          frag.appendChild(dot);
+        }
+        starsContainer.appendChild(frag);
+      }
+
+      /* Exit / Skip handler */
+      var finished = false;
+      var autoTimer = null;
+
+      function unlockScroll() {
+        document.documentElement.classList.remove('gmg-intro-lock');
+        document.body.classList.remove('gmg-intro-lock');
+      }
+
+      function dismissIntro() {
+        if (finished) return;
+        finished = true;
+        if (autoTimer) window.clearTimeout(autoTimer);
+        markIntroSeen();
+        overlay.classList.add('is-exiting');
+        window.setTimeout(function () {
+          unlockScroll();
+          if (overlay && overlay.parentNode) {
+            overlay.parentNode.removeChild(overlay);
+          }
+        }, INTRO_CONFIG.fadeDurationMs);
+      }
+
+      var skipBtn = document.getElementById('gmg-skip-btn');
+      if (skipBtn) {
+        skipBtn.addEventListener('click', dismissIntro);
+      }
+
+      document.addEventListener('keydown', function onKeyDown(e) {
+        if (e.key === 'Escape' && !finished) {
+          document.removeEventListener('keydown', onKeyDown);
+          dismissIntro();
+        }
+      });
+
+      /* Auto-dismiss after totalDurationMs */
+      autoTimer = window.setTimeout(dismissIntro, INTRO_CONFIG.totalDurationMs);
+    })();
+  </script>
+</body>
+</html>

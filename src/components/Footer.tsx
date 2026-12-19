@@ -2,6 +2,7 @@ import React from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useSite } from '../context/SiteContext';
 import { openCookieSettings } from '../lib/cookieConsent';
+import { replayTruckIntro } from './MotionShell';
 
 export function Footer({ onNavigate }: { onNavigate: (path: string) => void }) {
   const { user } = useAuth();
@@ -221,6 +222,10 @@ export function Footer({ onNavigate }: { onNavigate: (path: string) => void }) {
             <span aria-hidden="true" className="text-slate-600">·</span>
             <button type="button" onClick={() => onNavigate('/sitemap')} className="text-[#F3D48B] hover:text-white font-medium cursor-pointer">
               Site Map
+            </button>
+            <span aria-hidden="true" className="text-slate-600">·</span>
+            <button type="button" onClick={replayTruckIntro} className="hover:text-[#F3D48B] transition-colors cursor-pointer">
+              Replay Intro
             </button>
           </div>
         </div>
