@@ -12,6 +12,7 @@ import {
   buildBookingAssignmentEmail,
   buildBookingConfirmedFollowUpEmail,
   buildMailtoHref,
+  sanitizeDispatcherName,
   type DriverBookingEmailInput,
   type DriverEmailLanguage,
   type PaymentMode,
@@ -55,7 +56,7 @@ const EMPTY_FORM: DriverBookingEmailInput = {
   driverPayment: '',
   specialRequests: '',
   driverNotes: '',
-  dispatcherName: 'Dispatch Coordinator',
+  dispatcherName: 'GMG Transport LLC',
   companyName: 'GMG Transport LLC',
   dispatcherPhone: '+971 50 272 8715',
   dispatcherEmail: 'gmgtpt2022@gmail.com',
@@ -74,6 +75,7 @@ export function DriverBookingEmailsCard({
   const [form, setForm] = useState<DriverBookingEmailInput>(() => ({
     ...EMPTY_FORM,
     ...seed,
+    dispatcherName: sanitizeDispatcherName(seed.dispatcherName, 'GMG Transport LLC'),
   }));
   const [lastPreloadVersion, setLastPreloadVersion] = useState<number>(0);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -84,12 +86,15 @@ export function DriverBookingEmailsCard({
     setLastPreloadVersion(preloadPayload.version);
     setForm((prev) => ({
       ...EMPTY_FORM,
-      dispatcherName: prev.dispatcherName || EMPTY_FORM.dispatcherName,
       companyName: prev.companyName || EMPTY_FORM.companyName,
       dispatcherPhone: prev.dispatcherPhone || EMPTY_FORM.dispatcherPhone,
       dispatcherEmail: prev.dispatcherEmail || EMPTY_FORM.dispatcherEmail,
       language: prev.language || 'English',
       ...preloadPayload.data,
+      dispatcherName: sanitizeDispatcherName(
+        preloadPayload.data.dispatcherName ?? prev.dispatcherName,
+        'GMG Transport LLC'
+      ),
     }));
     setSendFeedback(null);
   }
@@ -128,7 +133,7 @@ export function DriverBookingEmailsCard({
       pickupLocation: seed.pickupLocation ?? prev.pickupLocation,
       dropoffLocation: seed.dropoffLocation ?? prev.dropoffLocation,
       vehicleType: seed.vehicleType ?? prev.vehicleType,
-      dispatcherName: seed.dispatcherName || prev.dispatcherName,
+      dispatcherName: sanitizeDispatcherName(seed.dispatcherName ?? prev.dispatcherName, 'GMG Transport LLC'),
       dispatcherPhone: seed.dispatcherPhone || prev.dispatcherPhone,
     }));
     flash('Loaded current booking & driver details into the email composer.');
@@ -175,16 +180,21 @@ export function DriverBookingEmailsCard({
         setSendFeedback({ ok: true, text: `${label} email sent to ${to}.` });
         flash(`${label} email sent to ${to}.`);
       } else {
+        const failureReason =
+          data?.reason ||
+          'Email transport is not configured on the server. Set RESEND_API_KEY and EMAIL_FROM in Render Environment settings.';
         setSendFeedback({
           ok: false,
-          text:
-            data?.reason ||
-            'Email transport is not configured on the server. Use Copy or Open in Mail App instead.',
+          text: `${failureReason} You can still use "Copy Subject & Body" or "Open in Mail App" below.`,
         });
+        setError(failureReason);
       }
     } catch (err: any) {
       const msg = err?.message || 'Failed to send driver email.';
-      setSendFeedback({ ok: false, text: msg });
+      setSendFeedback({
+        ok: false,
+        text: `${msg} You can still use "Copy Subject & Body" or "Open in Mail App" below.`,
+      });
       setError(msg);
     } finally {
       setSending(false);

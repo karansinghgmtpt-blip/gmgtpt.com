@@ -200,6 +200,7 @@ import {
 import {
   buildBookingAssignmentEmail,
   buildBookingConfirmedFollowUpEmail,
+  sanitizeDispatcherName,
   type DriverBookingEmailInput,
 } from './src/lib/driverBookingEmails.ts';
 import {
@@ -8484,8 +8485,11 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         driverPayment: cleanSingleLineString(raw.driverPayment, 120),
         specialRequests: cleanString(raw.specialRequests, 300),
         driverNotes: cleanString(raw.driverNotes, 400),
-        dispatcherName: cleanSingleLineString(raw.dispatcherName, 120) || 'Dispatch Coordinator',
         companyName: cleanSingleLineString(raw.companyName, 140) || 'GMG Transport LLC',
+        dispatcherName: sanitizeDispatcherName(
+          raw.dispatcherName,
+          cleanSingleLineString(raw.companyName, 140) || 'GMG Transport LLC'
+        ),
         dispatcherPhone: cleanSingleLineString(raw.dispatcherPhone, 40) || '+971 50 272 8715',
         dispatcherEmail: cleanSingleLineString(raw.dispatcherEmail, 160) || 'gmgtpt2022@gmail.com',
         language: safeLang,
@@ -8503,10 +8507,17 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         pickupLocation: payload.pickupLocation || 'See email details',
         deliveryLocation: payload.dropoffLocation || 'See email details',
         scheduledDate: payload.date || new Date().toISOString().slice(0, 10),
+        replyTo: payload.dispatcherEmail || 'gmgtpt2022@gmail.com',
         subject: built.subject,
         text: built.text,
         html: built.html,
       });
+
+      if (!mailRes.sent) {
+        console.error(
+          `[DispatchEmail] Failed to send ${template} email for booking=${payload.bookingId} to=${to}: ${mailRes.reason || 'unknown error'}`
+        );
+      }
 
       await logAudit({
         actorEmail: req.user!.email,

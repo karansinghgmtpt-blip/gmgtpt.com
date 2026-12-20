@@ -63,6 +63,17 @@ function cleanSingleLine(value: unknown, maxLen = 200): string {
   return clean(value, maxLen).replace(/\n+/g, ' ').trim();
 }
 
+/** Rejects blank or purely numeric placeholder names (e.g. "674747") and falls back to company name. */
+export function sanitizeDispatcherName(raw: unknown, fallback = 'GMG Transport LLC'): string {
+  const cleaned = cleanSingleLine(raw, 120);
+  if (!cleaned) return fallback;
+  // Require at least one letter (Latin, Arabic, Devanagari/Urdu script) so numeric IDs never appear in signatures
+  if (!/[a-zA-Z\u0600-\u06FF\u0900-\u097F]/.test(cleaned)) {
+    return fallback;
+  }
+  return cleaned;
+}
+
 function escapeHtml(value: string): string {
   return String(value)
     .replace(/&/g, '&amp;')
@@ -229,11 +240,12 @@ export function buildBookingAssignmentEmail(input: DriverBookingEmailInput): Gen
   const pickupMaps = safeHttpUrl(input.pickupMapsUrl);
   const dropoffLocation = cleanSingleLine(input.dropoffLocation, 280);
   const dropoffMaps = safeHttpUrl(input.dropoffMapsUrl);
-  const dispatcherName = cleanSingleLine(input.dispatcherName, 120) || 'Dispatch Coordinator';
   const companyName = cleanSingleLine(input.companyName, 140) || 'GMG Transport LLC';
+  const dispatcherName = sanitizeDispatcherName(input.dispatcherName, companyName);
   const dispatcherPhone = cleanSingleLine(input.dispatcherPhone, 40) || '+971 50 272 8715';
   const dispatcherEmail = cleanSingleLine(input.dispatcherEmail, 160) || 'gmgtpt2022@gmail.com';
   const language: DriverEmailLanguage = input.language || 'English';
+  const showSeparateCompany = dispatcherName.toLowerCase() !== companyName.toLowerCase();
 
   const payment = resolvePaymentSummary(input);
 
@@ -314,7 +326,7 @@ export function buildBookingAssignmentEmail(input: DriverBookingEmailInput): Gen
   const acceptNote = getSecondaryAcceptNote(language);
 
   const textRows = rows.map((r) => {
-    const tag = r.highlight === 'cash' ? ' [IMPORTANT - CASH]' : r.highlight === 'primary' ? ' [KEY]' : '';
+    const tag = r.highlight === 'cash' ? ' [IMPORTANT - CASH]' : '';
     const mapPart = r.mapsUrl ? ` (Google Maps: ${r.mapsUrl})` : '';
     return `- ${r.label}${tag}: ${r.value}${mapPart}`;
   });
@@ -331,7 +343,7 @@ export function buildBookingAssignmentEmail(input: DriverBookingEmailInput): Gen
     '',
     'Best regards,',
     dispatcherName,
-    companyName,
+    ...(showSeparateCompany ? [companyName] : []),
     `Phone / WhatsApp: ${dispatcherPhone}`,
     `Email: ${dispatcherEmail}`,
   ]
@@ -377,7 +389,7 @@ export function buildBookingAssignmentEmail(input: DriverBookingEmailInput): Gen
       <p style="margin:18px 0 0;font-size:13px;color:#334155">
         Best regards,<br/>
         <strong>${escapeHtml(dispatcherName)}</strong><br/>
-        ${escapeHtml(companyName)}<br/>
+        ${showSeparateCompany ? `${escapeHtml(companyName)}<br/>` : ''}
         Phone / WhatsApp: <strong>${escapeHtml(dispatcherPhone)}</strong><br/>
         Email: ${escapeHtml(dispatcherEmail)}
       </p>
@@ -398,11 +410,12 @@ export function buildBookingConfirmedFollowUpEmail(
   const driverName = cleanSingleLine(input.driverName, 120) || 'Driver';
   const date = cleanSingleLine(input.date, 60);
   const pickupTime = cleanSingleLine(input.pickupTime, 40);
-  const dispatcherName = cleanSingleLine(input.dispatcherName, 120) || 'Dispatch Coordinator';
   const companyName = cleanSingleLine(input.companyName, 140) || 'GMG Transport LLC';
+  const dispatcherName = sanitizeDispatcherName(input.dispatcherName, companyName);
   const dispatcherPhone = cleanSingleLine(input.dispatcherPhone, 40) || '+971 50 272 8715';
   const dispatcherEmail = cleanSingleLine(input.dispatcherEmail, 160) || 'gmgtpt2022@gmail.com';
   const language: DriverEmailLanguage = input.language || 'English';
+  const showSeparateCompany = dispatcherName.toLowerCase() !== companyName.toLowerCase();
 
   const subject = `Booking Confirmed – Instructions – ${bookingId}`;
   const whenSuffix = [date, pickupTime].filter(Boolean).join(' at ');
@@ -433,7 +446,7 @@ export function buildBookingConfirmedFollowUpEmail(
     '',
     'Best regards,',
     dispatcherName,
-    companyName,
+    ...(showSeparateCompany ? [companyName] : []),
     `Phone / WhatsApp: ${dispatcherPhone}`,
     `Email: ${dispatcherEmail}`,
   ]
@@ -460,7 +473,7 @@ export function buildBookingConfirmedFollowUpEmail(
       <p style="margin:14px 0 0;font-size:13px;color:#334155">
         Best regards,<br/>
         <strong>${escapeHtml(dispatcherName)}</strong><br/>
-        ${escapeHtml(companyName)}<br/>
+        ${showSeparateCompany ? `${escapeHtml(companyName)}<br/>` : ''}
         Phone / WhatsApp: <strong>${escapeHtml(dispatcherPhone)}</strong><br/>
         Email: ${escapeHtml(dispatcherEmail)}
       </p>

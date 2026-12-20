@@ -107,7 +107,8 @@ function resolveResendSenderInfo(): {
   domain: string;
   source: 'RESEND_FROM' | 'SMTP_FROM' | 'RESEND_SANDBOX';
 } {
-  const explicitResendFrom = readCleanMailerEnv('RESEND_FROM');
+  const explicitResendFrom =
+    readCleanMailerEnv('RESEND_FROM') || readCleanMailerEnv('EMAIL_FROM');
   if (explicitResendFrom) {
     const email = extractSenderEmail(explicitResendFrom);
     return {
@@ -1001,22 +1002,16 @@ export async function sendMail(params: {
       )
     : undefined;
 
-  const hasFallbackSmtp = Boolean(cfg.host && cfg.user && cfg.pass);
-  const senderInfo = resendKey ? resolveResendSenderInfo() : null;
-  const resendCanUseCustomSender =
-    Boolean(senderInfo) &&
-    senderInfo!.source === 'RESEND_FROM' &&
-    senderInfo!.email.includes('@') &&
-    Boolean(senderInfo!.domain) &&
-    !FREE_WEBMAIL_DOMAINS.has(senderInfo!.domain);
-  const shouldPreferDirectSmtp =
-    hasFallbackSmtp && (!resendKey || !resendCanUseCustomSender);
-
-  // Use Resend HTTPS API when a verified custom RESEND_FROM domain is set, or when SMTP is not configured
-  if (resendKey && !shouldPreferDirectSmtp) {
+  // Always use Resend HTTPS API (port 443) whenever RESEND_API_KEY is configured.
+  // SMTP is kept strictly as an optional fallback only when RESEND_API_KEY is not set
+  // (Render free tier blocks outbound SMTP ports 25/465/587).
+  if (resendKey) {
     const resendFrom = sanitizeHeader(getResendFromAddress());
-    const replyToRaw = params.replyTo || readCleanMailerEnv('SMTP_FROM') || cfg.user;
-    const replyTo = replyToRaw && replyToRaw !== resendFrom ? sanitizeHeader(replyToRaw) : undefined;
+    const replyToRaw = params.replyTo || 'gmgtpt2022@gmail.com';
+    const replyTo =
+      replyToRaw && replyToRaw.toLowerCase() !== extractSenderEmail(resendFrom)
+        ? sanitizeHeader(replyToRaw)
+        : undefined;
     const resendResult = await sendViaResendApi({
       from: resendFrom,
       replyTo,
@@ -1037,39 +1032,48 @@ export async function sendMail(params: {
         sent: true,
         category: 'none',
         durationMs: Date.now() - started,
-        summary: 'Delivered via HTTPS Email API (Resend).',
+        summary: `Delivered via HTTPS Email API (Resend) from ${extractSenderEmail(resendFrom)}.`,
       };
       recordSmtpDiagnostic(entry, params.to);
       return { sent: true, category: 'none', diagnostic: entry };
     }
 
-    // Automatically fall back to authenticated SMTP whenever configured if Resend rejects/fails
-    if (!hasFallbackSmtp) {
-      const category: SmtpFailureCategory =
-        resendResult.statusCode === 401 || resendResult.statusCode === 403
-          ? 'credentials'
-          : resendResult.statusCode
-            ? 'mail_rejection'
-            : 'network_timeout';
-      const entry: EmailDiagnosticEntry = {
-        id: crypto.randomBytes(5).toString('hex'),
-        timestamp: new Date().toISOString(),
-        flow,
-        recipient: maskEmailForLog(params.to),
-        sent: false,
-        category,
-        responseCode: resendResult.statusCode,
-        durationMs: Date.now() - started,
-        summary: resendResult.error || 'HTTPS Email API rejected delivery.',
-      };
-      recordSmtpDiagnostic(entry, params.to);
-      return {
-        sent: false,
-        reason: entry.summary,
-        category,
-        diagnostic: entry,
-      };
-    }
+    const rawError = resendResult.error || 'HTTPS Email API rejected delivery.';
+    const isSandboxRestriction =
+      resendResult.statusCode === 403 &&
+      extractSenderEmail(resendFrom) === 'onboarding@resend.dev';
+    const friendlyReason = isSandboxRestriction
+      ? 'Resend rejected the recipient because EMAIL_FROM is using the test sender (onboarding@resend.dev), which can only send to your Resend account email. Verify your domain in Resend and set EMAIL_FROM (or RESEND_FROM) in Render Environment settings.'
+      : rawError;
+
+    console.error(
+      `[Mailer][Resend] flow=${flow} to=${maskEmailForLog(params.to)} from=${extractSenderEmail(resendFrom)} status=${resendResult.statusCode ?? 'network'} error=${rawError}`
+    );
+
+    const category: SmtpFailureCategory =
+      resendResult.statusCode === 401 || resendResult.statusCode === 403
+        ? 'credentials'
+        : resendResult.statusCode
+          ? 'mail_rejection'
+          : 'network_timeout';
+    const entry: EmailDiagnosticEntry = {
+      id: crypto.randomBytes(5).toString('hex'),
+      timestamp: new Date().toISOString(),
+      flow,
+      recipient: maskEmailForLog(params.to),
+      sent: false,
+      category,
+      responseCode: resendResult.statusCode,
+      durationMs: Date.now() - started,
+      summary: friendlyReason,
+    };
+    recordSmtpDiagnostic(entry, params.to);
+    return {
+      sent: false,
+      reason: friendlyReason,
+      category,
+      diagnostic: entry,
+    };
   }
 
   const issue = getSmtpDetailedIssue();
@@ -1942,6 +1946,7 @@ export async function sendDriverAssignmentEmail(params: {
   deliveryLocation: string;
   scheduledDate: string;
   ccEmail?: string;
+  replyTo?: string;
   subject?: string;
   text?: string;
   html?: string;
@@ -1956,6 +1961,7 @@ export async function sendDriverAssignmentEmail(params: {
   return sendMail({
     to: params.driverEmail,
     cc: params.ccEmail || undefined,
+    replyTo: params.replyTo || 'gmgtpt2022@gmail.com',
     subject: params.subject || `Trip Assigned: ${params.tripRef} (${params.scheduledDate})`,
     text:
       params.text ||
