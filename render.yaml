@@ -1,0 +1,39 @@
+# Render Blueprint for GMG TRANSPORT LLC
+# Push this repository to GitHub, then connect it in Render (New -> Blueprint or Web Service).
+# Secret values use `sync: false` so Render prompts for them securely in the Environment tab.
+
+services:
+  - type: web
+    name: gmg-transport
+    runtime: node
+    autoDeploy: true
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npx tsx server.ts
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: APP_URL
+        value: https://gmgtpt-com.onrender.com
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: RESEND_FROM
+        sync: false
+      - key: OWNER_EMAIL
+        value: karansinghgmtpt@gmail.com
+      - key: VITE_GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REDIRECT_URI
+        value: https://gmgtpt-com.onrender.com/api/auth/google/callback
+      - key: VITE_GOOGLE_MAPS_API_KEY
+        sync: false
+      - key: WHATSAPP_NUMBER
+        sync: false

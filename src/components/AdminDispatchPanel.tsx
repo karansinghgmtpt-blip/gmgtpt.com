@@ -29,6 +29,8 @@ import {
   validateAddressField,
 } from '../lib/quoteValidation';
 import { LocationAutocompleteInput } from './LocationAutocompleteInput';
+import { DriverBookingEmailsCard } from './DriverBookingEmailsCard';
+import type { DriverBookingEmailInput } from '../lib/driverBookingEmails';
 import type { BookingRecord, DriverRecord, FleetUnit, TripRecord } from '../types';
 
 export interface NewTripDraft {
@@ -113,6 +115,11 @@ export function AdminDispatchPanel({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [pickupTouched, setPickupTouched] = useState(false);
   const [deliveryTouched, setDeliveryTouched] = useState(false);
+  const [driverEmailTab, setDriverEmailTab] = useState<'assignment' | 'confirmed'>('assignment');
+  const [emailPreload, setEmailPreload] = useState<{
+    version: number;
+    data: Partial<DriverBookingEmailInput>;
+  } | null>(null);
 
   const pickupValidation = useMemo(
     () => validateAddressField(newTrip.pickupLocation, 'pickup', newTrip.deliveryLocation),
@@ -977,6 +984,30 @@ export function AdminDispatchPanel({
         </div>
       </div>
 
+      {/* DRIVER BOOKING ASSIGNMENT & CONFIRMATION REMINDER EMAILS */}
+      <DriverBookingEmailsCard
+        seed={{
+          bookingId: newTrip.tripRef || selectedBooking?.bookingRef || '',
+          driverName: selectedDriver?.fullName || '',
+          driverEmail: selectedDriver?.email || '',
+          customerName: newTrip.customerName || selectedBooking?.customerName || '',
+          customerPhone: selectedBooking?.phone || '',
+          date: newTrip.scheduledDate || '',
+          pickupTime: newTrip.scheduledTime || '',
+          pickupLocation: newTrip.pickupLocation || '',
+          dropoffLocation: newTrip.deliveryLocation || '',
+          vehicleType: newTrip.vehicleRequired || selectedDriver?.vehicleType || '',
+          dispatcherName: newTrip.dispatcherName || defaultDispatcherName || 'Dispatch Coordinator',
+          dispatcherPhone: newTrip.dispatcherPhone || '+971 50 272 8715',
+        }}
+        activeTab={driverEmailTab}
+        onTabChange={setDriverEmailTab}
+        preloadPayload={emailPreload}
+        apiFetch={apiFetch}
+        flash={flash}
+        setError={setError}
+      />
+
       {/* DISPATCHED TRIPS TABLE */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-x-auto">
         <table className="w-full text-left text-xs">
@@ -1074,6 +1105,42 @@ export function AdminDispatchPanel({
                     ) : (
                       <p className="text-[11px] text-amber-700">Awaiting CONFIRMED</p>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const drv = driversList.find((d) => d.id === t.driverId);
+                        setEmailPreload({
+                          version: Date.now(),
+                          data: {
+                            bookingId: t.tripRef,
+                            driverName: drv?.fullName || '',
+                            driverEmail: drv?.email || '',
+                            customerName: t.customerName || '',
+                            date: t.scheduledDate || '',
+                            pickupTime: t.scheduledTime || '',
+                            pickupLocation: displayLocationName(
+                              t.pickupLocationName,
+                              t.pickupLocation
+                            ),
+                            dropoffLocation: displayLocationName(
+                              t.deliveryLocationName,
+                              t.deliveryLocation
+                            ),
+                            vehicleType: t.vehicleRequired || t.containerSize || '',
+                            dispatcherName: newTrip.dispatcherName || defaultDispatcherName || 'Dispatch Coordinator',
+                            dispatcherPhone: newTrip.dispatcherPhone || '+971 50 272 8715',
+                          },
+                        });
+                        setDriverEmailTab(t.driverConfirmedAt ? 'confirmed' : 'assignment');
+                        document
+                          .getElementById('driver-booking-emails')
+                          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      }}
+                      className="inline-flex items-center gap-1 mt-1 px-2 py-1 rounded border border-slate-300 bg-white text-[10px] font-semibold text-[#10243A] hover:border-[#D6A83E] cursor-pointer"
+                    >
+                      <Mail className="w-3 h-3 text-[#D6A83E]" />
+                      {t.driverConfirmedAt ? 'Follow-up Email' : 'Assignment Email'}
+                    </button>
                   </td>
                   <td className="py-3 px-4">
                     {t.podPhotoPath ? (

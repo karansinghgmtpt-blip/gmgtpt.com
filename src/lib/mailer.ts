@@ -1202,10 +1202,70 @@ export async function sendMail(params: {
   }
 }
 
+async function sendMailWithRetry(
+  params: Parameters<typeof sendMail>[0],
+  maxAttempts = 3
+): Promise<EmailResult> {
+  let lastResult: EmailResult = { sent: false, reason: 'Email send did not execute.' };
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const result = await sendMail(params);
+      if (result.sent) return result;
+      lastResult = result;
+      // Don't retry permanently unconfigured transport or invalid credentials
+      if (result.category === 'unconfigured' || result.category === 'credentials') {
+        console.warn(`[Mailer] Skipping retry (${result.category}) for flow=${params.flow || 'general'}`);
+        return result;
+      }
+    } catch (err: any) {
+      lastResult = {
+        sent: false,
+        reason: err?.message || 'Unexpected email send failure.',
+      };
+    }
+    if (attempt < maxAttempts) {
+      await new Promise((r) => setTimeout(r, 400 * attempt));
+    }
+  }
+  console.error(
+    `[Mailer] Failed after ${maxAttempts} attempt(s) for flow=${params.flow || 'general'}: ${lastResult.reason || 'unknown'}`
+  );
+  return lastResult;
+}
+
+function buildBookingEmailShell(title: string, subtitle: string, innerHtml: string): string {
+  return `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#F2F5F8;padding:24px 12px;color:#10243A">
+  <div style="max-width:620px;margin:0 auto;background:#FFFFFF;border-radius:10px;overflow:hidden;border:1px solid #CBD5E1">
+    <div style="background:#10243A;padding:18px 22px;border-bottom:3px solid #D6A83E">
+      <table style="width:100%;border-collapse:collapse">
+        <tr>
+          <td style="vertical-align:middle">
+            <p style="margin:0;font-size:11px;letter-spacing:1.4px;text-transform:uppercase;color:#F3D48B;font-weight:700">GMG TRANSPORT LLC</p>
+            <h2 style="margin:4px 0 0;font-size:19px;color:#FFFFFF;font-weight:700">${escapeHtml(title)}</h2>
+            <p style="margin:4px 0 0;font-size:12px;color:#CBD5E1">${escapeHtml(subtitle)}</p>
+          </td>
+        </tr>
+      </table>
+    </div>
+    <div style="padding:22px;line-height:1.55;font-size:14px;color:#0F172A">
+      ${innerHtml}
+      <div style="margin-top:20px;padding-top:14px;border-top:1px solid #E2E8F0;font-size:12px;color:#475569">
+        <strong style="color:#10243A">GMG Transport LLC · UAE Dispatch Desk</strong><br/>
+        Phone / WhatsApp: <a href="tel:+971502728715" style="color:#10243A;font-weight:600;text-decoration:none">+971 50 272 8715</a> ·
+        Email: <a href="mailto:gmgtpt2022@gmail.com" style="color:#10243A;font-weight:600;text-decoration:none">gmgtpt2022@gmail.com</a><br/>
+        Time Zone: Asia/Dubai (UTC+04:00)
+      </div>
+    </div>
+  </div>
+</div>`;
+}
+
 export async function sendBookingEmails(params: {
   adminEmail: string;
   customerEmail: string;
   customerName: string;
+  customerPhone?: string | null;
+  companyName?: string | null;
   bookingRef: string;
   jobNumber?: string | null;
   pickupLocation: string;
@@ -1214,16 +1274,26 @@ export async function sendBookingEmails(params: {
   deliveryContactPhone?: string | null;
   deliveryContactDesignation?: string | null;
   containerSize: string;
+  truckType?: string | null;
   loadingDate: string;
-}) {
+  loadingTime?: string | null;
+  notes?: string | null;
+}): Promise<{ ownerSent: boolean; customerSent: boolean; ownerReason?: string; customerReason?: string }> {
+  const { buildBookingIcsAttachment } = await import('./bookingHelpers.ts');
+
   const safeRef = escapeHtml(params.bookingRef);
   const safeJob = params.jobNumber ? escapeHtml(params.jobNumber) : '';
   const safeName = escapeHtml(params.customerName);
   const safeEmail = escapeHtml(params.customerEmail);
+  const safePhone = params.customerPhone ? escapeHtml(params.customerPhone) : 'Not provided';
+  const safeCompany = params.companyName ? escapeHtml(params.companyName) : '';
   const safePickup = escapeHtml(params.pickupLocation);
   const safeDelivery = escapeHtml(params.deliveryLocation);
   const safeSize = escapeHtml(params.containerSize);
+  const safeTruck = params.truckType ? escapeHtml(params.truckType) : '';
   const safeDate = escapeHtml(params.loadingDate);
+  const safeTime = params.loadingTime ? escapeHtml(params.loadingTime) : '';
+  const safeNotes = params.notes ? escapeHtml(params.notes).replace(/\n/g, '<br/>') : '';
   const contactNamePart = params.deliveryContactName?.trim() || '';
   const contactRolePart = params.deliveryContactDesignation?.trim() || '';
   const contactPhonePart = params.deliveryContactPhone?.trim() || '';
@@ -1236,26 +1306,229 @@ export async function sendBookingEmails(params: {
     .filter(Boolean)
     .join(' · ');
   const safeContactFormatted = contactFormatted ? escapeHtml(contactFormatted) : '';
-  const contactText = contactFormatted ? ` | Delivery Contact: ${contactFormatted}` : '';
-  const contactHtml = safeContactFormatted
-    ? `<p><strong>Delivery Contact:</strong> ${safeContactFormatted}</p>`
-    : '';
-  const jobText = params.jobNumber ? ` | Job No.: ${params.jobNumber}` : '';
-  const jobHtml = params.jobNumber ? `<p><strong>Job / Order No.:</strong> ${safeJob}</p>` : '';
 
-  await sendMail({
-    to: params.adminEmail,
-    subject: `New Truck Booking Request: ${params.bookingRef}${params.jobNumber ? ` (${params.jobNumber})` : ''}`,
-    text: `New booking request ${params.bookingRef}${jobText} from ${params.customerName} (${params.customerEmail}). Route: ${params.pickupLocation} -> ${params.deliveryLocation}${contactText}. Container: ${params.containerSize}. Loading date: ${params.loadingDate}. Status: Pending Review.`,
-    html: `<div style="font-family:sans-serif;color:#10243A"><h2>New Booking Request (${safeRef})</h2>${jobHtml}<p><strong>Customer:</strong> ${safeName} (${safeEmail})</p><p><strong>Route:</strong> ${safePickup} &rarr; ${safeDelivery}</p>${contactHtml}<p><strong>Equipment:</strong> ${safeSize} | <strong>Loading Date:</strong> ${safeDate}</p><p><strong>Status:</strong> Pending Review (requires dispatcher confirmation)</p></div>`,
+  const row = (label: string, val: string, highlight = false) =>
+    `<tr style="background:${highlight ? '#FEF3C7' : '#FFFFFF'}"><td style="padding:8px 11px;border-bottom:1px solid #E2E8F0;font-size:13px;font-weight:600;color:${highlight ? '#92400E' : '#475569'};width:38%">${label}</td><td style="padding:8px 11px;border-bottom:1px solid #E2E8F0;font-size:13px;font-weight:${highlight ? '700' : '500'};color:#0F172A">${val}</td></tr>`;
+
+  const ownerTable = `<table style="width:100%;border-collapse:collapse;border:1px solid #CBD5E1;margin:12px 0"><tbody>
+    ${row('Booking Reference', safeRef, true)}
+    ${safeJob ? row('Job / Order No.', safeJob) : ''}
+    ${row('Customer Name', safeName)}
+    ${safeCompany ? row('Company', safeCompany) : ''}
+    ${row('Email', safeEmail)}
+    ${row('Phone / WhatsApp', safePhone)}
+    ${row('Loading Date', `${safeDate}${safeTime ? ` · ${safeTime}` : ''} (Asia/Dubai)`, true)}
+    ${row('Pickup Location', safePickup)}
+    ${row('Delivery Location', safeDelivery)}
+    ${safeContactFormatted ? row('Delivery Contact', safeContactFormatted) : ''}
+    ${row('Equipment / Truck', safeTruck ? `${safeTruck} (${safeSize})` : safeSize)}
+    ${safeNotes ? row('Notes', safeNotes) : ''}
+    ${row('Status', 'Pending Review')}
+  </tbody></table>`;
+
+  const ownerRes = await sendMailWithRetry(
+    {
+      to: params.adminEmail,
+      replyTo: params.customerEmail,
+      subject: `New Booking – ${params.bookingRef} – ${params.customerName}`,
+      text: [
+        `New Booking – ${params.bookingRef}`,
+        params.jobNumber ? `Job / Order No.: ${params.jobNumber}` : '',
+        `Customer: ${params.customerName}${params.companyName ? ` (${params.companyName})` : ''}`,
+        `Email: ${params.customerEmail}`,
+        `Phone / WhatsApp: ${params.customerPhone || 'Not provided'}`,
+        `Date & Slot (Asia/Dubai): ${params.loadingDate}${params.loadingTime ? ` · ${params.loadingTime}` : ''}`,
+        `Pickup: ${params.pickupLocation}`,
+        `Delivery: ${params.deliveryLocation}`,
+        contactFormatted ? `Delivery Contact: ${contactFormatted}` : '',
+        `Equipment: ${params.truckType ? `${params.truckType} (${params.containerSize})` : params.containerSize}`,
+        params.notes ? `Notes: ${params.notes}` : '',
+        'Status: Pending Review',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      html: buildBookingEmailShell(
+        `New Booking – ${params.bookingRef}`,
+        `Received from ${params.customerName} · Pending Review`,
+        `<p style="margin:0 0 8px">A new booking request has been saved with status <strong>Pending Review</strong>:</p>${ownerTable}`
+      ),
+      flow: 'BOOKING_OWNER_NOTIFICATION',
+    },
+    3
+  );
+
+  const ics = buildBookingIcsAttachment({
+    bookingRef: params.bookingRef,
+    loadingDate: params.loadingDate,
+    timeSlot: params.loadingTime,
+    pickupLocation: params.pickupLocation,
+    deliveryLocation: params.deliveryLocation,
+    serviceLabel: params.truckType || params.containerSize,
+    contactPhone: '+971 50 272 8715',
+    contactEmail: 'gmgtpt2022@gmail.com',
+    status: 'TENTATIVE',
   });
 
-  await sendMail({
-    to: params.customerEmail,
-    subject: `GMG TRANSPORT LLC – Booking Request Received (${params.bookingRef})`,
-    text: `Dear ${params.customerName},\n\nThank you for submitting your transport request (${params.bookingRef}${jobText}). Our UAE dispatch team will review truck availability and confirm your booking shortly.\n\nRoute: ${params.pickupLocation} -> ${params.deliveryLocation}${contactFormatted ? `\nDelivery Contact: ${contactFormatted}` : ''}\nLoading Date: ${params.loadingDate}\n\nNote: This request is pending review and is not a confirmed dispatch until approved by our operations desk.\n\nGMG TRANSPORT LLC`,
-    html: `<div style="font-family:sans-serif;color:#10243A"><h2>Booking Request Received</h2><p>Dear ${safeName},</p><p>Your booking reference is <strong>${safeRef}</strong>.</p>${jobHtml}<p><strong>Route:</strong> ${safePickup} &rarr; ${safeDelivery}${safeContactFormatted ? `<br/><strong>Delivery Contact:</strong> ${safeContactFormatted}` : ''}<br/><strong>Container:</strong> ${safeSize}<br/><strong>Requested Loading Date:</strong> ${safeDate}</p><p>Status: <strong>Pending Review</strong>. Our dispatch team will review fleet availability and confirm shortly.</p></div>`,
-  });
+  const customerTable = `<table style="width:100%;border-collapse:collapse;border:1px solid #CBD5E1;margin:12px 0"><tbody>
+    ${row('Booking Reference', safeRef, true)}
+    ${safeJob ? row('Job / Order No.', safeJob) : ''}
+    ${row('Loading Date', `${safeDate}${safeTime ? ` · ${safeTime}` : ''} (Asia/Dubai)`, true)}
+    ${row('Pickup Location', safePickup)}
+    ${row('Delivery Location', safeDelivery)}
+    ${safeContactFormatted ? row('Delivery Contact', safeContactFormatted) : ''}
+    ${row('Equipment / Truck', safeTruck ? `${safeTruck} (${safeSize})` : safeSize)}
+    ${row('Status', 'Pending Review')}
+  </tbody></table>`;
+
+  const customerRes = await sendMailWithRetry(
+    {
+      to: params.customerEmail,
+      replyTo: 'gmgtpt2022@gmail.com',
+      subject: `Your booking is received – ${params.bookingRef}`,
+      text: [
+        `Dear ${params.customerName},`,
+        '',
+        `Thank you for booking with GMG Transport LLC. Your request has been received with status Pending Review.`,
+        '',
+        `Booking Reference: ${params.bookingRef}`,
+        params.jobNumber ? `Job / Order No.: ${params.jobNumber}` : '',
+        `Date & Slot (Asia/Dubai): ${params.loadingDate}${params.loadingTime ? ` · ${params.loadingTime}` : ''}`,
+        `Pickup: ${params.pickupLocation}`,
+        `Delivery: ${params.deliveryLocation}`,
+        contactFormatted ? `Delivery Contact: ${contactFormatted}` : '',
+        `Equipment: ${params.truckType ? `${params.truckType} (${params.containerSize})` : params.containerSize}`,
+        '',
+        'Cancellation & Change Policy:',
+        'Free reschedule or cancellation up to 24 hours before your scheduled pickup time. Changes within 24 hours are subject to dispatch availability.',
+        '',
+        'UAE Dispatch Desk: +971 50 272 8715 | gmgtpt2022@gmail.com',
+        'A calendar invite (.ics) is attached for your convenience.',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      html: buildBookingEmailShell(
+        'Your Booking is Received',
+        `Reference: ${params.bookingRef}`,
+        `<p style="margin:0 0 8px">Dear ${safeName},</p>
+         <p style="margin:0 0 12px">Thank you for choosing <strong>GMG Transport LLC</strong>. We have received your booking request and our UAE dispatch desk will confirm truck availability shortly.</p>
+         ${customerTable}
+         <div style="margin:14px 0 0;padding:12px 14px;background:#F8FAFC;border-left:4px solid #D6A83E;border-radius:4px;font-size:12.5px;color:#334155">
+           <strong style="color:#10243A">Cancellation &amp; Change Policy:</strong> Free reschedule or cancellation up to <strong>24 hours</strong> before your scheduled pickup time. Changes within 24 hours are subject to fleet availability.
+         </div>
+         <p style="margin:12px 0 0;font-size:12px;color:#64748B">A calendar invite (<strong>.ics</strong>) is attached to add this booking to your calendar.</p>`
+      ),
+      attachments: ics
+        ? [
+            {
+              filename: ics.filename,
+              content: Buffer.from(ics.content, 'utf8'),
+              contentType: ics.contentType,
+            },
+          ]
+        : undefined,
+      flow: 'BOOKING_CUSTOMER_CONFIRMATION',
+    },
+    3
+  );
+
+  return {
+    ownerSent: ownerRes.sent,
+    customerSent: customerRes.sent,
+    ownerReason: ownerRes.reason,
+    customerReason: customerRes.reason,
+  };
+}
+
+export async function sendBookingStatusDirectEmail(params: {
+  customerEmail: string;
+  customerName: string;
+  bookingRef: string;
+  status: string;
+  loadingDate: string;
+  loadingTime?: string | null;
+  pickupLocation: string;
+  deliveryLocation: string;
+}): Promise<EmailResult> {
+  const safeName = escapeHtml(params.customerName);
+  const safeRef = escapeHtml(params.bookingRef);
+  const statusLabel = params.status.charAt(0).toUpperCase() + params.status.slice(1);
+  const safeStatus = escapeHtml(statusLabel);
+  const safeDate = escapeHtml(params.loadingDate);
+  const safeTime = params.loadingTime ? ` · ${escapeHtml(params.loadingTime)}` : '';
+  const safePickup = escapeHtml(params.pickupLocation);
+  const safeDelivery = escapeHtml(params.deliveryLocation);
+
+  const lower = params.status.toLowerCase();
+  const isConfirmed = lower === 'confirmed' || lower === 'accepted';
+  const isCancelled = lower === 'cancelled' || lower === 'rejected';
+  const lead = isConfirmed
+    ? 'Great news — your booking has been confirmed by our UAE dispatch desk.'
+    : isCancelled
+    ? 'Your booking has been cancelled/declined. Please contact our dispatch desk if you would like to reschedule.'
+    : `Your booking status has been updated to ${statusLabel}.`;
+
+  return sendMailWithRetry(
+    {
+      to: params.customerEmail,
+      replyTo: 'gmgtpt2022@gmail.com',
+      subject: `Booking ${statusLabel} – ${params.bookingRef}`,
+      text: `Dear ${params.customerName},\n\n${lead}\n\nReference: ${params.bookingRef}\nStatus: ${statusLabel}\nDate (Asia/Dubai): ${params.loadingDate}${params.loadingTime ? ` · ${params.loadingTime}` : ''}\nRoute: ${params.pickupLocation} -> ${params.deliveryLocation}\n\nContact us: +971 50 272 8715 | gmgtpt2022@gmail.com`,
+      html: buildBookingEmailShell(
+        `Booking ${statusLabel}`,
+        `Reference: ${params.bookingRef}`,
+        `<p style="margin:0 0 8px">Dear ${safeName},</p>
+         <p style="margin:0 0 12px">${escapeHtml(lead)}</p>
+         <table style="width:100%;border-collapse:collapse;border:1px solid #CBD5E1"><tbody>
+           <tr style="background:${isConfirmed ? '#ECFDF5' : isCancelled ? '#FEF2F2' : '#FEF3C7'}"><td style="padding:8px 11px;font-size:13px;font-weight:600;width:36%">Status</td><td style="padding:8px 11px;font-size:13px;font-weight:700">${safeStatus}</td></tr>
+           <tr><td style="padding:8px 11px;font-size:13px;font-weight:600;border-top:1px solid #E2E8F0">Reference</td><td style="padding:8px 11px;font-size:13px;border-top:1px solid #E2E8F0">${safeRef}</td></tr>
+           <tr><td style="padding:8px 11px;font-size:13px;font-weight:600;border-top:1px solid #E2E8F0">Date (Asia/Dubai)</td><td style="padding:8px 11px;font-size:13px;border-top:1px solid #E2E8F0">${safeDate}${safeTime}</td></tr>
+           <tr><td style="padding:8px 11px;font-size:13px;font-weight:600;border-top:1px solid #E2E8F0">Route</td><td style="padding:8px 11px;font-size:13px;border-top:1px solid #E2E8F0">${safePickup} &rarr; ${safeDelivery}</td></tr>
+         </tbody></table>`
+      ),
+      flow: 'BOOKING_STATUS_CHANGE',
+    },
+    3
+  );
+}
+
+export async function sendBookingReminderEmail(params: {
+  customerEmail: string;
+  customerName: string;
+  bookingRef: string;
+  loadingDate: string;
+  loadingTime?: string | null;
+  pickupLocation: string;
+  deliveryLocation: string;
+}): Promise<EmailResult> {
+  const safeName = escapeHtml(params.customerName);
+  const safeRef = escapeHtml(params.bookingRef);
+  const safeDate = escapeHtml(params.loadingDate);
+  const safeTime = params.loadingTime ? ` · ${escapeHtml(params.loadingTime)}` : '';
+  const safePickup = escapeHtml(params.pickupLocation);
+  const safeDelivery = escapeHtml(params.deliveryLocation);
+
+  return sendMailWithRetry(
+    {
+      to: params.customerEmail,
+      replyTo: 'gmgtpt2022@gmail.com',
+      subject: `Reminder: Your booking is tomorrow – ${params.bookingRef}`,
+      text: `Dear ${params.customerName},\n\nThis is a friendly reminder that your GMG Transport LLC booking (${params.bookingRef}) is scheduled for tomorrow (${params.loadingDate}${params.loadingTime ? ` · ${params.loadingTime}` : ''} Asia/Dubai).\n\nPickup: ${params.pickupLocation}\nDelivery: ${params.deliveryLocation}\n\nNeed to update or cancel? Call/WhatsApp +971 50 272 8715 or email gmgtpt2022@gmail.com.`,
+      html: buildBookingEmailShell(
+        'Reminder: Booking Tomorrow',
+        `Reference: ${params.bookingRef}`,
+        `<p style="margin:0 0 8px">Dear ${safeName},</p>
+         <p style="margin:0 0 12px">This is a friendly reminder that your booking <strong>${safeRef}</strong> is scheduled for tomorrow.</p>
+         <div style="padding:12px 14px;background:#FEF3C7;border-left:4px solid #D6A83E;border-radius:4px;font-size:13px">
+           <strong>Date &amp; Slot (Asia/Dubai):</strong> ${safeDate}${safeTime}<br/>
+           <strong>Pickup:</strong> ${safePickup}<br/>
+           <strong>Delivery:</strong> ${safeDelivery}
+         </div>
+         <p style="margin:12px 0 0;font-size:12.5px;color:#475569">Need to adjust pickup details? Contact our dispatch desk anytime on <strong>+971 50 272 8715</strong>.</p>`
+      ),
+      flow: 'BOOKING_24H_REMINDER',
+    },
+    3
+  );
 }
 
 export interface EnquiryEmailDetails {

@@ -22,6 +22,7 @@ import {
   makeStaggerListVariants,
   rtlDir,
 } from '../config/bookingAnimations';
+import { MAX_BOOKINGS_PER_SLOT, getDubaiTodayIso } from '../lib/bookingHelpers';
 
 export interface TruckOptionSpec {
   id: string;
@@ -223,6 +224,8 @@ export function BookingDateTimePicker({
   onChangeTimeSlot,
   isRtl = false,
   label,
+  bookedCounts = {},
+  maxPerSlot = MAX_BOOKINGS_PER_SLOT,
 }: {
   date: string;
   timeSlot: string;
@@ -230,6 +233,8 @@ export function BookingDateTimePicker({
   onChangeTimeSlot: (slot: string) => void;
   isRtl?: boolean;
   label: string;
+  bookedCounts?: Record<string, number>;
+  maxPerSlot?: number;
 }) {
   const reduced = Boolean(useReducedMotion());
   const [open, setOpen] = useState(false);
@@ -272,9 +277,7 @@ export function BookingDateTimePicker({
     return cells;
   }, [viewMonth]);
 
-  const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(
-    today.getDate()
-  ).padStart(2, '0')}`;
+  const todayIso = getDubaiTodayIso();
 
   const monthTitle = new Date(viewMonth.year, viewMonth.month, 1).toLocaleDateString(
     isRtl ? 'ar-AE' : 'en-AE',
@@ -407,9 +410,12 @@ export function BookingDateTimePicker({
 
             {/* Time Slots Staggered Chips */}
             <div className="pt-3 border-t border-slate-200 space-y-2">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                {isRtl ? 'موعد التحميل' : 'Dispatch Window'}
-              </p>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  {isRtl ? 'موعد التحميل' : 'Dispatch Window'}
+                </p>
+                <span className="text-[10px] font-mono text-slate-400">Asia/Dubai (UTC+04)</span>
+              </div>
               <motion.div
                 variants={slotListVariants}
                 initial="hidden"
@@ -417,23 +423,35 @@ export function BookingDateTimePicker({
                 className="grid grid-cols-3 gap-1.5"
               >
                 {TIME_SLOTS.map((slot) => {
-                  const active = timeSlot === slot;
+                  const used = bookedCounts[slot] || 0;
+                  const isFull = Boolean(date) && used >= maxPerSlot;
+                  const active = timeSlot === slot && !isFull;
                   return (
                     <motion.button
                       key={slot}
                       type="button"
+                      disabled={isFull}
                       variants={slotItemVariants}
                       onClick={() => {
+                        if (isFull) return;
                         onChangeTimeSlot(slot);
                         if (date) setOpen(false);
                       }}
-                      className={`min-h-[38px] px-2 py-1.5 rounded-md text-[11px] font-semibold tabular-nums border cursor-pointer transition-colors ${
-                        active
-                          ? 'bg-[#10243A] text-white border-[#10243A]'
-                          : 'bg-[#F2F5F8] text-slate-700 border-slate-200 hover:border-[#D6A83E]'
+                      title={isFull ? 'This slot is fully booked' : undefined}
+                      className={`min-h-[38px] px-2 py-1.5 rounded-md text-[11px] font-semibold tabular-nums border transition-colors ${
+                        isFull
+                          ? 'bg-slate-100 text-slate-400 border-slate-200 line-through cursor-not-allowed'
+                          : active
+                          ? 'bg-[#10243A] text-white border-[#10243A] cursor-pointer'
+                          : 'bg-[#F2F5F8] text-slate-700 border-slate-200 hover:border-[#D6A83E] cursor-pointer'
                       }`}
                     >
-                      {slot}
+                      <span>{slot}</span>
+                      {isFull && (
+                        <span className="block text-[9px] no-underline font-bold text-rose-600">
+                          {isRtl ? 'محجوز' : 'Full'}
+                        </span>
+                      )}
                     </motion.button>
                   );
                 })}

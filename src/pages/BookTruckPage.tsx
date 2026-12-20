@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { useSite } from '../context/SiteContext';
 import { auth } from '../lib/firebase';
 import { fetchJsonWithRetry, refreshProxySessionIfNeeded, resolveApiUrl } from '../lib/http';
+import { MAX_BOOKINGS_PER_SLOT, isPastDateInDubai } from '../lib/bookingHelpers';
 import { MapsRoutePicker, type RouteSelection } from '../components/MapsRoutePicker';
 import { TrackMyBooking } from '../components/TrackMyBooking';
 import {
@@ -118,6 +119,32 @@ export function BookTruckPage() {
   const [jobNumber, setJobNumber] = useState(
     () => initialDraft?.jobNumber || ''
   );
+  const [honeypot, setHoneypot] = useState('');
+  const [bookedCounts, setBookedCounts] = useState<Record<string, number>>({});
+  const [maxPerSlot, setMaxPerSlot] = useState<number>(MAX_BOOKINGS_PER_SLOT);
+
+  useEffect(() => {
+    if (!loadingDate) {
+      setBookedCounts({});
+      return;
+    }
+    let cancelled = false;
+    fetch(String(resolveApiUrl(`/api/bookings/availability?date=${encodeURIComponent(loadingDate)}`)))
+      .then((r) => (r.ok ? r.json() : null))
+      .then((payload) => {
+        if (cancelled || !payload || typeof payload !== 'object') return;
+        setBookedCounts(payload.bookedCounts || {});
+        if (typeof payload.maxPerSlot === 'number' && payload.maxPerSlot > 0) {
+          setMaxPerSlot(payload.maxPerSlot);
+        }
+      })
+      .catch(() => {
+        // Non-fatal: server validates slot capacity on submit
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [loadingDate]);
   const [deliveryContactName, setDeliveryContactName] = useState(
     () => initialDraft?.deliveryContactName || ''
   );
@@ -479,6 +506,22 @@ export function BookTruckPage() {
       );
       return;
     }
+    if (isPastDateInDubai(loadingDate)) {
+      setError(
+        isRtl
+          ? 'يرجى اختيار تاريخ اليوم أو تاريخ لاحق (بتوقيت دبي).'
+          : 'Please select today or a future date (Asia/Dubai time zone).'
+      );
+      return;
+    }
+    if ((bookedCounts[timeSlot] || 0) >= maxPerSlot) {
+      setError(
+        isRtl
+          ? 'هذا الموعد محجوز بالكامل. يرجى اختيار وقت آخر.'
+          : `The ${timeSlot} slot on ${loadingDate} is already fully booked. Please select another time slot.`
+      );
+      return;
+    }
 
     setSubmitting(true);
     try {
@@ -518,6 +561,7 @@ export function BookTruckPage() {
         formData.append('loadingTime', timeSlot);
         if (jobNumber.trim()) formData.append('jobNumber', jobNumber.trim());
         formData.append('additionalInstructions', combinedInstructions);
+        formData.append('company_website', honeypot);
         if (cfTurnstileToken) formData.append('cfTurnstileToken', cfTurnstileToken);
         for (const doc of documents) {
           formData.append('documents', doc.file);
@@ -951,8 +995,24 @@ export function BookTruckPage() {
                       onChangeDate={setLoadingDate}
                       onChangeTimeSlot={setTimeSlot}
                       isRtl={isRtl}
+                      bookedCounts={bookedCounts}
+                      maxPerSlot={maxPerSlot}
                       label={isRtl ? 'تاريخ ووقت التحميل *' : 'Loading Date & Dispatch Window *'}
                     />
+
+                    {/* Hidden honeypot anti-spam field */}
+                    <div className="sr-only" aria-hidden="true">
+                      <label htmlFor="company_website">Company Website</label>
+                      <input
+                        id="company_website"
+                        name="company_website"
+                        type="text"
+                        tabIndex={-1}
+                        autoComplete="off"
+                        value={honeypot}
+                        onChange={(e) => setHoneypot(e.target.value)}
+                      />
+                    </div>
 
                     <div>
                       <label className="block text-xs font-semibold text-[#10243A] mb-1.5">

@@ -293,10 +293,13 @@ export function GoogleIntegrationPanel({
 
   const isClientIdConfigured = Boolean(state?.isValid || isValidGoogleClientId(clientIdDraft));
   const hasActiveSession = Boolean(workspaceToken);
+  const serverTokenBroken =
+    state?.gmailAutomation?.tokenStatus === 'error' ||
+    state?.gmailAutomation?.tokenStatus === 'revoked';
   const statusBadge = !isClientIdConfigured
     ? { label: 'Not configured', classes: 'bg-rose-100 text-rose-800 border-rose-300' }
-    : testResult && !testResult.ok && hasActiveSession
-    ? { label: 'Error', classes: 'bg-rose-100 text-rose-800 border-rose-300' }
+    : (testResult && !testResult.ok) || serverTokenBroken
+    ? { label: serverTokenBroken ? 'Action Required' : 'Error', classes: 'bg-rose-100 text-rose-800 border-rose-300' }
     : hasActiveSession || state?.gmailAutomation?.hasRefreshToken
     ? { label: 'Connected', classes: 'bg-emerald-100 text-emerald-800 border-emerald-300' }
     : { label: 'Ready (Sign in required)', classes: 'bg-amber-100 text-amber-900 border-amber-300' };
@@ -411,10 +414,18 @@ export function GoogleIntegrationPanel({
           <p className="mt-1 text-[11px] text-slate-500">
             Server Client Secret (<code className="font-mono">GOOGLE_CLIENT_SECRET</code> /{' '}
             <code className="font-mono">GOOGLE_OAUTH_CLIENT_SECRET</code>):{' '}
-            <strong className={state?.clientSecretConfigured ? 'text-emerald-700' : 'text-rose-700'}>
-              {state?.clientSecretConfigured
-                ? 'Configured on server'
-                : 'Not set (required for offline GMAIL_REFRESH_TOKEN & 24/7 auto-reply)'}
+            <strong
+              className={
+                !state?.clientSecretConfigured || serverTokenBroken
+                  ? 'text-rose-700'
+                  : 'text-emerald-700'
+              }
+            >
+              {!state?.clientSecretConfigured
+                ? 'Not set (required for offline GMAIL_REFRESH_TOKEN & 24/7 auto-reply)'
+                : serverTokenBroken
+                ? 'Set on server (rejected by Google — update secret & reconnect)'
+                : 'Configured on server'}
             </strong>
           </p>
         </div>

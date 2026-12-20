@@ -173,6 +173,8 @@ import {
   sendAdminOtpEmail,
   sendBookingAlertSubscribedEmail,
   sendBookingEmails,
+  sendBookingReminderEmail,
+  sendBookingStatusDirectEmail,
   sendBookingStatusUpdateEmail,
   sendCustomerWelcomeEmail,
   sendDriverAssignmentEmail,
@@ -187,6 +189,19 @@ import {
   setSmtpAuditLogger,
   verifySmtpConnection,
 } from './src/lib/mailer.ts';
+import {
+  DUBAI_TIME_ZONE,
+  MAX_BOOKINGS_PER_SLOT,
+  formatBookingReference,
+  getDubaiTodayIso,
+  getDubaiTomorrowIso,
+  isPastDateInDubai,
+} from './src/lib/bookingHelpers.ts';
+import {
+  buildBookingAssignmentEmail,
+  buildBookingConfirmedFollowUpEmail,
+  type DriverBookingEmailInput,
+} from './src/lib/driverBookingEmails.ts';
 import {
   type AuthRequest,
   extractRefreshCookie,
@@ -1267,6 +1282,45 @@ async function startServer() {
     return collected;
   };
 
+  // Public slot availability check (returns zero PII — only aggregate counts per slot in Asia/Dubai)
+  app.get('/api/bookings/availability', async (req, res) => {
+    try {
+      await ensureInitialSeed();
+      const date = cleanSingleLineString(req.query?.date, 20);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        return res.status(400).json({ error: 'Provide a valid date in YYYY-MM-DD format.' });
+      }
+      const rows = await db
+        .select({ loadingTime: bookings.loadingTime, status: bookings.status })
+        .from(bookings)
+        .where(eq(bookings.loadingDate, date));
+
+      const bookedCounts: Record<string, number> = {};
+      for (const row of rows) {
+        const st = String(row.status || '').toLowerCase();
+        if (st === 'cancelled' || st === 'rejected') continue;
+        const slot = String(row.loadingTime || '').trim();
+        if (!slot) continue;
+        bookedCounts[slot] = (bookedCounts[slot] || 0) + 1;
+      }
+
+      const fullSlots = Object.entries(bookedCounts)
+        .filter(([, count]) => count >= MAX_BOOKINGS_PER_SLOT)
+        .map(([slot]) => slot);
+
+      return res.json({
+        date,
+        timeZone: DUBAI_TIME_ZONE,
+        todayDubai: getDubaiTodayIso(),
+        maxPerSlot: MAX_BOOKINGS_PER_SLOT,
+        bookedCounts,
+        fullSlots,
+      });
+    } catch {
+      return res.status(500).json({ error: 'Unable to check slot availability.' });
+    }
+  });
+
   app.post(
     '/api/bookings',
     publicWriteRateLimiter,
@@ -1359,6 +1413,15 @@ async function startServer() {
           });
         }
 
+        // Honeypot spam protection (bots fill hidden fields)
+        const honeypot =
+          cleanSingleLineString(req.body?.company_website, 120) ||
+          cleanSingleLineString(req.body?.website_hp, 120);
+        if (honeypot) {
+          cleanupUploadedFiles();
+          return res.status(400).json({ error: 'Unable to process this request.' });
+        }
+
         const customerName = cleanString(req.body.customerName, 120);
         const companyName = cleanString(req.body.companyName, 160);
         const email = cleanString(req.body.email, 160).toLowerCase();
@@ -1393,6 +1456,30 @@ async function startServer() {
           return res.status(400).json({
             error: 'Please complete all required booking fields with a valid email address.',
           });
+        }
+
+        if (isPastDateInDubai(loadingDate)) {
+          cleanupUploadedFiles();
+          return res.status(400).json({
+            error: 'Please choose today or a future date (Asia/Dubai time zone).',
+          });
+        }
+
+        if (loadingTime) {
+          const slotRows = await db
+            .select({ status: bookings.status })
+            .from(bookings)
+            .where(and(eq(bookings.loadingDate, loadingDate), eq(bookings.loadingTime, loadingTime)));
+          const activeCount = slotRows.filter((r) => {
+            const st = String(r.status || '').toLowerCase();
+            return st !== 'cancelled' && st !== 'rejected';
+          }).length;
+          if (activeCount >= MAX_BOOKINGS_PER_SLOT) {
+            cleanupUploadedFiles();
+            return res.status(409).json({
+              error: `The ${loadingTime} slot on ${loadingDate} is already fully booked. Please pick another time slot.`,
+            });
+          }
         }
 
         const pickupCheck = validateAddressField(rawPickupLocation, 'pickup', rawDeliveryLocation);
@@ -1441,9 +1528,18 @@ async function startServer() {
           ? Math.round(Number(req.body.estimatedDurationMin))
           : null;
 
-        const year = new Date().getFullYear();
-        const randomCode = crypto.randomInt(1000, 9999);
-        const bookingRef = `GMG-BK-${year}-${randomCode}`;
+        const todayPrefix = `BK-${getDubaiTodayIso().replace(/-/g, '')}-`;
+        const existingToday = await db
+          .select({ bookingRef: bookings.bookingRef })
+          .from(bookings)
+          .where(sql`${bookings.bookingRef} LIKE ${`${todayPrefix}%`}`);
+        let seq = existingToday.length + 1;
+        let bookingRef = formatBookingReference(seq);
+        const existingSet = new Set(existingToday.map((r) => r.bookingRef));
+        while (existingSet.has(bookingRef)) {
+          seq += 1;
+          bookingRef = formatBookingReference(seq);
+        }
 
         const firstDoc = inspectedDocs[0]?.file ?? null;
 
@@ -1519,10 +1615,12 @@ async function startServer() {
           getOwnerEmail()
         );
 
-        await sendBookingEmails({
+        const emailStatus = await sendBookingEmails({
           adminEmail,
           customerEmail: email,
           customerName,
+          customerPhone: phone,
+          companyName,
           bookingRef,
           jobNumber: jobNumber || null,
           pickupLocation,
@@ -1531,7 +1629,18 @@ async function startServer() {
           deliveryContactPhone,
           deliveryContactDesignation,
           containerSize,
+          truckType,
           loadingDate,
+          loadingTime: loadingTime || null,
+          notes: additionalInstructions || null,
+        }).catch((mailErr: any) => {
+          console.error('[Booking] Email dispatch failed after save:', mailErr?.message || mailErr);
+          return {
+            ownerSent: false,
+            customerSent: false,
+            ownerReason: mailErr?.message || 'Email dispatch error',
+            customerReason: mailErr?.message || 'Email dispatch error',
+          };
         });
 
         const deliverySummary = formatDeliveryContactSummary(
@@ -1553,6 +1662,7 @@ async function startServer() {
 
         res.status(201).json({
           booking: { ...created, documents: insertedDocs },
+          emailStatus,
           message:
             'Your truck request has been submitted for dispatch review. It is not a confirmed booking until approved by GMG TRANSPORT LLC.',
         });
@@ -7532,6 +7642,27 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         req,
       });
 
+      // Always send direct status update email to the customer for key transitions
+      if (
+        updated.email &&
+        ['pending', 'Confirmed', 'accepted', 'cancelled', 'Cancelled', 'rejected', 'Dispatched', 'Completed'].includes(
+          status
+        )
+      ) {
+        void sendBookingStatusDirectEmail({
+          customerEmail: updated.email,
+          customerName: updated.customerName,
+          bookingRef: updated.bookingRef,
+          status,
+          loadingDate: updated.loadingDate,
+          loadingTime: updated.loadingTime,
+          pickupLocation: updated.pickupLocationName || updated.pickupLocation,
+          deliveryLocation: updated.deliveryLocationName || updated.deliveryLocation,
+        }).catch((mailErr: any) => {
+          console.error('[Booking] Status email failed:', mailErr?.message || mailErr);
+        });
+      }
+
       await logAudit({
         actorEmail: req.user!.email,
         actorRole: 'admin',
@@ -8303,6 +8434,104 @@ DETERMINISTIC PRE-CHECK REFERENCE:
       }
     }
   );
+
+  app.post('/api/admin/dispatch/send-driver-email', async (req: AuthRequest, res) => {
+    try {
+      const template = req.body?.template === 'confirmed' ? 'confirmed' : 'assignment';
+      const to = cleanSingleLineString(req.body?.to, 180).toLowerCase();
+      if (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
+        return res.status(400).json({ error: 'Please provide a valid driver email address.' });
+      }
+      const raw = (req.body?.booking && typeof req.body.booking === 'object'
+        ? req.body.booking
+        : {}) as Partial<DriverBookingEmailInput>;
+
+      const allowedLanguages = new Set([
+        'English',
+        'English + Arabic',
+        'English + Hindi',
+        'English + Urdu',
+      ]);
+      const safeLang = allowedLanguages.has(String(raw.language || ''))
+        ? raw.language
+        : 'English';
+
+      const payload: DriverBookingEmailInput = {
+        bookingId: cleanSingleLineString(raw.bookingId, 80) || 'BOOKING',
+        driverName: cleanSingleLineString(raw.driverName, 120) || 'Driver',
+        driverEmail: to,
+        customerName: cleanSingleLineString(raw.customerName, 120),
+        customerPhone: cleanSingleLineString(raw.customerPhone, 60),
+        passengers: cleanSingleLineString(raw.passengers, 40),
+        luggage: cleanSingleLineString(raw.luggage, 140),
+        date: cleanSingleLineString(raw.date, 60),
+        pickupTime: cleanSingleLineString(raw.pickupTime, 40),
+        pickupLocation: cleanSingleLineString(raw.pickupLocation, 280),
+        pickupMapsUrl: cleanSingleLineString(raw.pickupMapsUrl, 600),
+        dropoffLocation: cleanSingleLineString(raw.dropoffLocation, 280),
+        dropoffMapsUrl: cleanSingleLineString(raw.dropoffMapsUrl, 600),
+        stops: cleanSingleLineString(raw.stops, 260),
+        flightInfo: cleanSingleLineString(raw.flightInfo, 140),
+        vehicleType: cleanSingleLineString(raw.vehicleType, 120),
+        serviceType: cleanSingleLineString(raw.serviceType, 80),
+        duration: cleanSingleLineString(raw.duration, 80),
+        paymentMode:
+          raw.paymentMode === 'cash_on_delivery' || raw.paymentMode === 'custom'
+            ? raw.paymentMode
+            : 'paid_online',
+        cashAmountAed: cleanSingleLineString(raw.cashAmountAed, 60),
+        paymentText: cleanSingleLineString(raw.paymentText, 160),
+        driverPayment: cleanSingleLineString(raw.driverPayment, 120),
+        specialRequests: cleanString(raw.specialRequests, 300),
+        driverNotes: cleanString(raw.driverNotes, 400),
+        dispatcherName: cleanSingleLineString(raw.dispatcherName, 120) || 'Dispatch Coordinator',
+        companyName: cleanSingleLineString(raw.companyName, 140) || 'GMG Transport LLC',
+        dispatcherPhone: cleanSingleLineString(raw.dispatcherPhone, 40) || '+971 50 272 8715',
+        dispatcherEmail: cleanSingleLineString(raw.dispatcherEmail, 160) || 'gmgtpt2022@gmail.com',
+        language: safeLang,
+      };
+
+      const built =
+        template === 'confirmed'
+          ? buildBookingConfirmedFollowUpEmail(payload)
+          : buildBookingAssignmentEmail(payload);
+
+      const mailRes = await sendDriverAssignmentEmail({
+        driverEmail: to,
+        driverName: payload.driverName,
+        tripRef: payload.bookingId,
+        pickupLocation: payload.pickupLocation || 'See email details',
+        deliveryLocation: payload.dropoffLocation || 'See email details',
+        scheduledDate: payload.date || new Date().toISOString().slice(0, 10),
+        subject: built.subject,
+        text: built.text,
+        html: built.html,
+      });
+
+      await logAudit({
+        actorEmail: req.user!.email,
+        actorRole: 'admin',
+        action:
+          template === 'confirmed'
+            ? 'SEND_DRIVER_CONFIRMED_EMAIL'
+            : 'SEND_DRIVER_ASSIGNMENT_EMAIL',
+        entityType: 'trip',
+        entityId: payload.bookingId,
+        details: `Template=${template}; To=${to}; Sent=${mailRes.sent}`,
+        ipAddress: req.ip,
+      });
+
+      return res.json({
+        ok: true,
+        sent: mailRes.sent,
+        reason: mailRes.reason || null,
+        subject: built.subject,
+      });
+    } catch (err: any) {
+      console.error('Send driver email error:', err);
+      return res.status(500).json({ error: 'Unable to send driver email.' });
+    }
+  });
 
   app.patch('/api/admin/trips/:id', async (req: AuthRequest, res) => {
     try {
@@ -10464,6 +10693,61 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         await hydrateRuntimeSessionSettings(true);
         void syncAllPortalDataToSupabase();
         void startPermanentGmailAutoReplyService();
+
+        // Lightweight hourly 24-hour booking reminder sweep (Asia/Dubai)
+        const sentReminderRefs = new Set<string>();
+        const runReminderSweep = async () => {
+          try {
+            const tomorrowIso = getDubaiTomorrowIso();
+            const dueRows = await db
+              .select()
+              .from(bookings)
+              .where(eq(bookings.loadingDate, tomorrowIso));
+            for (const row of dueRows) {
+              const st = String(row.status || '').toLowerCase();
+              if (st !== 'confirmed' && st !== 'accepted' && st !== 'dispatched') continue;
+              if (!row.email || sentReminderRefs.has(row.bookingRef)) continue;
+              const existingAudit = await db
+                .select({ id: auditLogs.id })
+                .from(auditLogs)
+                .where(
+                  and(
+                    eq(auditLogs.action, 'BOOKING_24H_REMINDER_SENT'),
+                    eq(auditLogs.entityId, row.bookingRef)
+                  )
+                )
+                .limit(1);
+              if (existingAudit.length > 0) {
+                sentReminderRefs.add(row.bookingRef);
+                continue;
+              }
+              const res = await sendBookingReminderEmail({
+                customerEmail: row.email,
+                customerName: row.customerName,
+                bookingRef: row.bookingRef,
+                loadingDate: row.loadingDate,
+                loadingTime: row.loadingTime,
+                pickupLocation: row.pickupLocationName || row.pickupLocation,
+                deliveryLocation: row.deliveryLocationName || row.deliveryLocation,
+              });
+              if (res.sent) {
+                sentReminderRefs.add(row.bookingRef);
+                await logAudit({
+                  actorEmail: 'system',
+                  actorRole: 'system',
+                  action: 'BOOKING_24H_REMINDER_SENT',
+                  entityType: 'booking',
+                  entityId: row.bookingRef,
+                  details: `24h reminder sent to ${row.email} for ${tomorrowIso}`,
+                });
+              }
+            }
+          } catch (err: any) {
+            console.warn('[ReminderSweep] Skipped:', err?.message || err);
+          }
+        };
+        setTimeout(() => void runReminderSweep(), 15_000);
+        setInterval(() => void runReminderSweep(), 60 * 60 * 1000);
       })
       .catch((err) => {
         console.warn('Initial DB seed deferred (database not ready yet):', err?.message || err);

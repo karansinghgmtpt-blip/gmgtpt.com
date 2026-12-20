@@ -4,6 +4,7 @@ import {
   Bot,
   CheckCircle2,
   Clock,
+  ExternalLink,
   Mail,
   Power,
   RefreshCw,
@@ -482,11 +483,44 @@ export function PermanentGmailAutoReplyPanel({
       </div>
 
       {isRevokedOrError && gmail?.tokenError && (
-        <div className="p-3 rounded-md bg-rose-50 border border-rose-300 text-rose-900 text-xs flex items-start gap-2.5">
+        <div className="p-3.5 rounded-md bg-rose-50 border border-rose-300 text-rose-900 text-xs flex items-start gap-2.5">
           <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
-          <div className="space-y-1">
-            <p className="font-bold">Gmail Token Needs Reconnection</p>
-            <p>{gmail.tokenError}</p>
+          <div className="space-y-2 flex-1">
+            <div className="space-y-0.5">
+              <p className="font-bold">Gmail Token Needs Reconnection</p>
+              <p>{gmail.tokenError}</p>
+            </div>
+            {gmail.tokenError.toLowerCase().includes('invalid_client') && (
+              <div className="rounded bg-white/80 border border-rose-200 p-2.5 text-[11px] text-rose-950 space-y-1.5">
+                <p className="font-semibold">How to fix this in 1 minute:</p>
+                <ol className="list-decimal list-inside space-y-1">
+                  <li>
+                    Open your Web OAuth client starting with{' '}
+                    <span className="font-mono font-semibold">212440251531-…</span> in Google Cloud
+                    Console → <strong>APIs &amp; Services → Credentials</strong>.
+                  </li>
+                  <li>
+                    Copy its current <strong>Client secret</strong> (or click{' '}
+                    <strong>Add secret / Reset secret</strong> if old/rotated).
+                  </li>
+                  <li>
+                    Update <span className="font-mono font-semibold">GOOGLE_CLIENT_SECRET</span> (and
+                    remove any stale <span className="font-mono">GOOGLE_OAUTH_CLIENT_SECRET</span>) in
+                    your app&apos;s Secrets / environment variables, restart, then click{' '}
+                    <strong>Reconnect Gmail</strong>.
+                  </li>
+                </ol>
+                <a
+                  href="https://console.cloud.google.com/apis/credentials"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 mt-1 font-semibold text-[#10243A] hover:underline"
+                >
+                  Open Google Cloud Credentials
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -515,9 +549,15 @@ export function PermanentGmailAutoReplyPanel({
         </div>
       )}
 
-      {Boolean(bannerError) && (
-        <GoogleAuthErrorCard error={bannerError} onDismiss={() => setBannerError(null)} />
-      )}
+      {Boolean(bannerError) &&
+        !(
+          isRevokedOrError &&
+          gmail?.tokenError &&
+          String((bannerError as any)?.message || bannerError || '').includes('invalid_client') &&
+          gmail.tokenError.toLowerCase().includes('invalid_client')
+        ) && (
+          <GoogleAuthErrorCard error={bannerError} onDismiss={() => setBannerError(null)} />
+        )}
 
       {/* Health & Status Metrics Grid */}
       <div className={`grid grid-cols-2 ${compact ? 'sm:grid-cols-4' : 'sm:grid-cols-3 lg:grid-cols-6'} gap-2.5 text-xs`}>
