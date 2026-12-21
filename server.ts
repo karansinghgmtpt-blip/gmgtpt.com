@@ -4,7 +4,6 @@ import path from 'path';
 import dotenv from 'dotenv';
 import express from 'express';
 import multer from 'multer';
-import { createServer as createViteServer } from 'vite';
 import { and, desc, eq, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 
 dotenv.config();
@@ -1045,7 +1044,11 @@ async function startServer() {
   app.use('/api', (req, res, next) => {
     const origin = req.headers.origin;
     if (origin) {
-      const hostHeader = ((req.headers['x-forwarded-host'] || req.headers.host || '') as string)
+      const forwardedHost = ((req.headers['x-forwarded-host'] || '') as string)
+        .split(',')[0]
+        .trim()
+        .toLowerCase();
+      const rawHost = ((req.headers.host || '') as string)
         .split(',')[0]
         .trim()
         .toLowerCase();
@@ -1077,11 +1080,22 @@ async function startServer() {
         }
       }
 
+      const getPreviewTwinHost = (h: string): string => {
+        if (/^ais-dev-.+\.run\.app$/i.test(h)) return h.replace(/^ais-dev-/i, 'ais-pre-');
+        if (/^ais-pre-.+\.run\.app$/i.test(h)) return h.replace(/^ais-pre-/i, 'ais-dev-');
+        return '';
+      };
+      const appTwinHost = appHost ? getPreviewTwinHost(appHost) : '';
+      const frontendTwinHost = frontendHost ? getPreviewTwinHost(frontendHost) : '';
+
       let isSameOrigin = false;
       let originHost = '';
       try {
         originHost = new URL(origin).host.toLowerCase();
-        if (hostHeader && originHost === hostHeader) {
+        if (
+          (forwardedHost && originHost === forwardedHost) ||
+          (rawHost && originHost === rawHost)
+        ) {
           isSameOrigin = true;
         }
       } catch {
@@ -1112,8 +1126,12 @@ async function startServer() {
         res.setHeader('Access-Control-Allow-Origin', 'http://127.0.0.1:5173');
       } else if (appOrigin && appHost && originHost === appHost) {
         res.setHeader('Access-Control-Allow-Origin', appOrigin);
+      } else if (appTwinHost && originHost === appTwinHost && /^https:\/\/ais-(?:dev|pre)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i.test(origin)) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
       } else if (frontendOrigin && frontendHost && originHost === frontendHost) {
         res.setHeader('Access-Control-Allow-Origin', frontendOrigin);
+      } else if (frontendTwinHost && originHost === frontendTwinHost && /^https:\/\/ais-(?:dev|pre)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i.test(origin)) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
       } else {
         matchedCors = false;
       }
@@ -10627,6 +10645,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
   });
 
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'custom',

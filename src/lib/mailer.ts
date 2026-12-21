@@ -107,8 +107,14 @@ function resolveResendSenderInfo(): {
   domain: string;
   source: 'RESEND_FROM' | 'SMTP_FROM' | 'RESEND_SANDBOX';
 } {
+  const resendFromCandidates = [
+    readCleanMailerEnv('RESEND_FROM'),
+    readCleanMailerEnv('EMAIL_FROM'),
+  ].filter(Boolean);
   const explicitResendFrom =
-    readCleanMailerEnv('RESEND_FROM') || readCleanMailerEnv('EMAIL_FROM');
+    resendFromCandidates.find((val) => extractSenderEmail(val) !== 'onboarding@resend.dev') ||
+    resendFromCandidates[0] ||
+    '';
   if (explicitResendFrom) {
     const email = extractSenderEmail(explicitResendFrom);
     return {
@@ -1039,11 +1045,11 @@ export async function sendMail(params: {
     }
 
     const rawError = resendResult.error || 'HTTPS Email API rejected delivery.';
+    const activeFromEmail = extractSenderEmail(resendFrom);
     const isSandboxRestriction =
-      resendResult.statusCode === 403 &&
-      extractSenderEmail(resendFrom) === 'onboarding@resend.dev';
+      resendResult.statusCode === 403 && activeFromEmail === 'onboarding@resend.dev';
     const friendlyReason = isSandboxRestriction
-      ? 'Resend rejected the recipient because EMAIL_FROM is using the test sender (onboarding@resend.dev), which can only send to your Resend account email. Verify your domain in Resend and set EMAIL_FROM (or RESEND_FROM) in Render Environment settings.'
+      ? `Resend blocked sending to ${params.to} because the sender is still onboarding@resend.dev (test mode only allows sending to your Resend account email). Verify your domain (e.g. gmgtpt.com) in Resend → Domains, set EMAIL_FROM=GMG Transport LLC <dispatch@gmgtpt.com> (and update/remove RESEND_FROM if it is set to onboarding@resend.dev) in Render Environment settings, then redeploy.`
       : rawError;
 
     console.error(

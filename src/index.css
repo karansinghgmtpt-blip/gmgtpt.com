@@ -635,11 +635,37 @@ body.gmg-cursor-active .gmg-cursor-ring {
 
 .gmg-float-field input:focus + label,
 .gmg-float-field input:not(:placeholder-shown) + label,
+.gmg-float-field input:-webkit-autofill + label,
+.gmg-float-field input:autofill + label,
 .gmg-float-field textarea:focus + label,
-.gmg-float-field textarea:not(:placeholder-shown) + label {
+.gmg-float-field textarea:not(:placeholder-shown) + label,
+.gmg-float-field textarea:-webkit-autofill + label,
+.gmg-float-field textarea:autofill + label {
   top: 0.42rem;
   font-size: 0.6875rem;
   color: #f3d48b;
+}
+
+.gmg-float-field input:-webkit-autofill,
+.gmg-float-field input:-webkit-autofill:hover,
+.gmg-float-field input:-webkit-autofill:focus,
+.gmg-float-field input:-webkit-autofill:active,
+.gmg-float-field textarea:-webkit-autofill,
+.gmg-float-field textarea:-webkit-autofill:hover,
+.gmg-float-field textarea:-webkit-autofill:focus,
+.gmg-float-field textarea:-webkit-autofill:active {
+  -webkit-box-shadow: 0 0 0 1000px #152538 inset !important;
+  -webkit-text-fill-color: #ffffff !important;
+  caret-color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.22);
+  transition: background-color 5000s ease-in-out 0s;
+}
+
+.gmg-float-field input:autofill,
+.gmg-float-field textarea:autofill {
+  box-shadow: 0 0 0 1000px #152538 inset !important;
+  -webkit-text-fill-color: #ffffff !important;
+  caret-color: #ffffff;
 }
 
 /* Switch Knob, Outlined Text (Dark Background), Glitch, Liquid Blob, Skeleton */

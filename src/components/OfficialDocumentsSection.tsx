@@ -1,24 +1,18 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  AlertCircle,
   Download,
   ExternalLink,
   Eye,
   FileCheck2,
-  Loader2,
   ShieldCheck,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import * as pdfjsLib from 'pdfjs-dist';
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   OFFICIAL_COMPANY_DOCUMENTS,
   type OfficialCompanyDocument,
 } from '../config/companyDocuments';
-
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 interface OfficialDocumentsSectionProps {
   lang?: 'en' | 'ar';
@@ -32,125 +26,13 @@ function PdfCanvasViewer({
   doc: OfficialCompanyDocument;
   isAr: boolean;
 }) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
   const [zoom, setZoom] = useState(1);
-  const [pageCount, setPageCount] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [renderError, setRenderError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
-    let pdfDocument: pdfjsLib.PDFDocumentProxy | null = null;
-
-    async function renderDocument() {
-      const container = containerRef.current;
-      if (!container) return;
-
-      setLoading(true);
-      setRenderError(null);
-      setPageCount(0);
-      container.innerHTML = '';
-
-      try {
-        loadingTask = pdfjsLib.getDocument({
-          url: doc.filePath,
-          useSystemFonts: true,
-        });
-        pdfDocument = await loadingTask.promise;
-        if (cancelled) return;
-
-        setPageCount(pdfDocument.numPages);
-        const containerWidth = Math.max(container.clientWidth - 32, 300);
-
-        for (let pageNum = 1; pageNum <= pdfDocument.numPages; pageNum += 1) {
-          if (cancelled) break;
-          const page = await pdfDocument.getPage(pageNum);
-          if (cancelled) break;
-
-          const baseViewport = page.getViewport({ scale: 1 });
-          const fitScale = Math.min((containerWidth / baseViewport.width) * zoom, 2.5);
-          const outputScale = Math.min(window.devicePixelRatio || 1, 2);
-          const viewport = page.getViewport({ scale: fitScale });
-
-          const pageCard = document.createElement('div');
-          pageCard.className =
-            'bg-white rounded-lg border border-slate-200 shadow-sm overflow-hidden mx-auto';
-          pageCard.style.width = `${Math.floor(viewport.width)}px`;
-
-          const caption = document.createElement('div');
-          caption.className =
-            'px-3 py-1.5 bg-slate-50 border-b border-slate-200 text-[11px] font-mono text-slate-500 flex items-center justify-between';
-          caption.textContent = isAr
-            ? `صفحة ${pageNum} من ${pdfDocument.numPages}`
-            : `Page ${pageNum} of ${pdfDocument.numPages}`;
-
-          const canvas = document.createElement('canvas');
-          canvas.width = Math.floor(viewport.width * outputScale);
-          canvas.height = Math.floor(viewport.height * outputScale);
-          canvas.style.width = `${Math.floor(viewport.width)}px`;
-          canvas.style.height = `${Math.floor(viewport.height)}px`;
-          canvas.className = 'block bg-white';
-
-          const context = canvas.getContext('2d');
-          if (!context) continue;
-
-          if (outputScale !== 1) {
-            context.setTransform(outputScale, 0, 0, outputScale, 0, 0);
-          }
-
-          pageCard.appendChild(caption);
-          pageCard.appendChild(canvas);
-          container.appendChild(pageCard);
-
-          await page.render({
-            canvasContext: context,
-            canvas,
-            viewport,
-          }).promise;
-        }
-      } catch (err: any) {
-        if (!cancelled) {
-          setRenderError(
-            err?.message ||
-              (isAr
-                ? 'تعذر عرض معاينة PDF داخل المتصفح. يمكنك فتح الملف أو تحميله مباشرة.'
-                : 'Unable to render inline PDF preview. Use Download PDF or Open in New Tab below.')
-          );
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      }
-    }
-
-    void renderDocument();
-
-    return () => {
-      cancelled = true;
-      if (loadingTask) {
-        void loadingTask.destroy().catch(() => {});
-      }
-      if (pdfDocument) {
-        void pdfDocument.cleanup().catch(() => {});
-      }
-    };
-  }, [doc.filePath, isAr, zoom]);
 
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-slate-100">
       <div className="px-4 py-2 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="font-mono text-slate-600 tabular-nums">
-          {loading
-            ? isAr
-              ? 'جاري تحميل الصفحات...'
-              : 'Rendering PDF pages...'
-            : pageCount > 0
-            ? isAr
-              ? `${pageCount} صفحات`
-              : `${pageCount} ${pageCount === 1 ? 'page' : 'pages'}`
-            : ''}
+        <div className="font-mono text-slate-600">
+          {isAr ? 'معاينة المستند الرسمي (PDF)' : 'Official PDF preview'}
         </div>
         <div className="flex items-center gap-1.5">
           <button
@@ -184,43 +66,44 @@ function PdfCanvasViewer({
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5 relative">
-        {loading && (
-          <div className="flex items-center justify-center gap-2 py-8 text-xs font-medium text-slate-600">
-            <Loader2 className="w-4 h-4 animate-spin text-[#10243A]" />
-            <span>{isAr ? 'جاري عرض المستند الرسمي...' : 'Rendering official PDF document...'}</span>
-          </div>
-        )}
-
-        {renderError && (
-          <div className="max-w-lg mx-auto bg-white border border-rose-200 rounded-lg p-5 space-y-3 text-xs text-slate-700">
-            <div className="flex items-start gap-2 text-rose-700 font-semibold">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{renderError}</span>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <a
-                href={doc.filePath}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-[#10243A] text-white font-semibold"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>{isAr ? 'فتح PDF' : 'Open PDF'}</span>
-              </a>
-              <a
-                href={doc.filePath}
-                download={doc.downloadFilename}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded border border-slate-300 text-[#10243A] font-semibold"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>{isAr ? 'تحميل' : 'Download'}</span>
-              </a>
-            </div>
-          </div>
-        )}
-
-        <div ref={containerRef} className="space-y-5" />
+      <div className="flex-1 overflow-auto p-3 sm:p-4 flex flex-col gap-3">
+        <div
+          className="flex-1 min-h-[520px] bg-white rounded-lg border border-slate-200 shadow-sm overflow-hidden mx-auto w-full"
+          style={{
+            transform: zoom === 1 ? undefined : `scale(${zoom})`,
+            transformOrigin: 'top center',
+          }}
+        >
+          <iframe
+            title={isAr ? doc.titleAr : doc.titleEn}
+            src={`${doc.filePath}#toolbar=1&navpanes=0`}
+            className="w-full h-full min-h-[520px] border-0 bg-white"
+          />
+        </div>
+        <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-slate-600 pb-2">
+          <span>
+            {isAr
+              ? 'إذا لم يظهر الملف داخل المتصفح، افتحه في نافذة جديدة أو قم بتحميله:'
+              : 'If your browser blocks inline PDF viewing, open or download it directly:'}
+          </span>
+          <a
+            href={doc.filePath}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 font-semibold text-[#10243A] underline"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span>{isAr ? 'فتح PDF' : 'Open PDF'}</span>
+          </a>
+          <a
+            href={doc.filePath}
+            download={doc.downloadFilename}
+            className="inline-flex items-center gap-1 font-semibold text-[#10243A] underline"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{isAr ? 'تحميل' : 'Download'}</span>
+          </a>
+        </div>
       </div>
     </div>
   );

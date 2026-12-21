@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import lottie from 'lottie-web';
 import { SafeImage } from './SafeImage';
 import { isFinePointerDesktop, prefersReducedMotion } from './MotionShell';
 import { EFFECTS_CONFIG } from '../config/effectsConfig';
@@ -829,108 +828,36 @@ export function MorphingLiquidBlob({ className = '' }: { className?: string }) {
   );
 }
 
-/* ---------------------------------------------------------------------------
-   Inline Lottie Vector Dispatch Radar Icon (Zero external CDN fetch)
-   --------------------------------------------------------------------------- */
-const DISPATCH_LOTTIE_JSON = {
-  v: '5.7.4',
-  fr: 30,
-  ip: 0,
-  op: 90,
-  w: 64,
-  h: 64,
-  nm: 'DispatchOrbit',
-  ddd: 0,
-  assets: [],
-  layers: [
-    {
-      ddd: 0,
-      ind: 1,
-      ty: 4,
-      nm: 'OuterRing',
-      sr: 1,
-      ks: {
-        o: { a: 0, k: 85 },
-        r: { a: 1, k: [{ t: 0, s: [0] }, { t: 90, s: [360] }] },
-        p: { a: 0, k: [32, 32, 0] },
-        a: { a: 0, k: [0, 0, 0] },
-        s: { a: 0, k: [100, 100, 100] },
-      },
-      shapes: [
-        {
-          ty: 'el',
-          p: { a: 0, k: [0, 0] },
-          s: { a: 0, k: [46, 46] },
-          nm: 'Circle',
-        },
-        {
-          ty: 'st',
-          c: { a: 0, k: [0.839, 0.659, 0.243, 1] },
-          o: { a: 0, k: 100 },
-          w: { a: 0, k: 2 },
-          lc: 2,
-          d: [{ n: 'd', nm: 'dash', v: { a: 0, k: 12 } }, { n: 'g', nm: 'gap', v: { a: 0, k: 8 } }],
-        },
-      ],
-      ip: 0,
-      op: 90,
-      st: 0,
-    },
-    {
-      ddd: 0,
-      ind: 2,
-      ty: 4,
-      nm: 'InnerRing',
-      sr: 1,
-      ks: {
-        o: { a: 1, k: [{ t: 0, s: [45] }, { t: 45, s: [100] }, { t: 90, s: [45] }] },
-        r: { a: 0, k: 0 },
-        p: { a: 0, k: [32, 32, 0] },
-        a: { a: 0, k: [0, 0, 0] },
-        s: { a: 1, k: [{ t: 0, s: [82, 82, 100] }, { t: 45, s: [105, 105, 100] }, { t: 90, s: [82, 82, 100] }] },
-      },
-      shapes: [
-        {
-          ty: 'el',
-          p: { a: 0, k: [0, 0] },
-          s: { a: 0, k: [22, 22] },
-          nm: 'InnerCircle',
-        },
-        {
-          ty: 'st',
-          c: { a: 0, k: [0.22, 0.741, 0.973, 1] },
-          o: { a: 0, k: 100 },
-          w: { a: 0, k: 2 },
-        },
-      ],
-      ip: 0,
-      op: 90,
-      st: 0,
-    },
-  ],
-};
+
 
 export function LottieDispatchIcon({ className = 'w-11 h-11' }: { className?: string }) {
-  const hostRef = useRef<HTMLDivElement | null>(null);
+  if (!EFFECTS_CONFIG.lottieDispatchIcon) return null;
+  const reduced = prefersReducedMotion();
 
-  useEffect(() => {
-    const el = hostRef.current;
-    if (!el || !EFFECTS_CONFIG.lottieDispatchIcon) return;
-
-    const anim = lottie.loadAnimation({
-      container: el,
-      renderer: 'svg',
-      loop: !prefersReducedMotion(),
-      autoplay: !prefersReducedMotion(),
-      animationData: JSON.parse(JSON.stringify(DISPATCH_LOTTIE_JSON)),
-    });
-
-    return () => {
-      anim.destroy();
-    };
-  }, []);
-
-  return <div ref={hostRef} className={className} aria-hidden="true" />;
+  return (
+    <div className={`${className} flex items-center justify-center`} aria-hidden="true">
+      <svg viewBox="0 0 64 64" className="w-full h-full" fill="none">
+        <circle
+          cx="32"
+          cy="32"
+          r="20"
+          stroke="#D6A83E"
+          strokeWidth="2.5"
+          className={reduced ? 'opacity-50' : 'animate-ping origin-center opacity-40'}
+          style={{ animationDuration: '2.4s' }}
+        />
+        <circle cx="32" cy="32" r="18" stroke="#D6A83E" strokeOpacity="0.4" strokeWidth="1.5" />
+        <path
+          d="M19 37h20V25H19v12Zm20-7h6l4 4v3h-10v-7Z"
+          stroke="#F3D48B"
+          strokeWidth="2"
+          strokeLinejoin="round"
+        />
+        <circle cx="25" cy="39" r="3" fill="#07111E" stroke="#F3D48B" strokeWidth="2" />
+        <circle cx="43" cy="39" r="3" fill="#07111E" stroke="#F3D48B" strokeWidth="2" />
+      </svg>
+    </div>
+  );
 }
 
 /* ---------------------------------------------------------------------------

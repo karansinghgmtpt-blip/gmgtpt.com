@@ -13,7 +13,7 @@ import { useSite } from '../context/SiteContext';
 import { SafeImage } from '../components/SafeImage';
 import { TrackMyBooking } from '../components/TrackMyBooking';
 import { HeroStory } from '../components/HeroStory';
-import { TurnstileWidget } from '../components/TurnstileWidget';
+import { TurnstileWidget, resetTurnstileWidgets } from '../components/TurnstileWidget';
 import { fetchJsonWithRetry } from '../lib/http';
 import { cleanRepeatedSurname } from '../lib/autoReplyGuard';
 import { EFFECTS_CONFIG } from '../config/effectsConfig';
@@ -527,6 +527,8 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
       });
       if (!res.ok) {
         setQError(data?.error || 'Could not submit enquiry. Please verify your details.');
+        resetTurnstileWidgets();
+        setQTurnstileToken('');
         return;
       }
       setQSuccess('Dispatch request received. Our UAE operations team will contact you shortly.');
@@ -535,8 +537,18 @@ export function HomePage({ onNavigate }: { onNavigate: (path: string) => void })
       setQPhone('');
       setQCompany('');
       setQMessage('');
-    } catch {
-      setQError('Network error submitting your enquiry. Please try again.');
+      setQTurnstileToken('');
+      resetTurnstileWidgets();
+    } catch (err: any) {
+      const rawMsg = typeof err?.message === 'string' ? err.message.trim() : '';
+      const isRawFetchFailure = /failed to fetch|networkerror|load failed/i.test(rawMsg);
+      setQError(
+        rawMsg && !isRawFetchFailure
+          ? rawMsg
+          : 'Unable to reach the server. Please check your connection, refresh the page, and try again.'
+      );
+      resetTurnstileWidgets();
+      setQTurnstileToken('');
     } finally {
       setQSubmitting(false);
     }

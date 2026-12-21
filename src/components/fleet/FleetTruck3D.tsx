@@ -2,12 +2,11 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import {
-  ContactShadows,
-  Environment,
-  Lightformer,
-  OrbitControls,
-} from '@react-three/drei';
-import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
+  LightEnvironment,
+  LightGroundShadow,
+  LightOrbitControls,
+  type OrbitControlsImpl,
+} from '../three/LightweightR3F';
 import {
   Camera,
   ChevronDown,
@@ -422,32 +421,7 @@ function TruckSceneContent({
       <color attach="background" args={['#07111E']} />
       <fog attach="fog" args={['#07111E', 14, 30]} />
 
-      <Environment resolution={256} frames={1}>
-        <Lightformer
-          form="rect"
-          intensity={2.4}
-          position={[0, 6, 3]}
-          scale={[12, 5, 1]}
-          rotation={[Math.PI / 2.2, 0, 0]}
-          color="#FFFFFF"
-        />
-        <Lightformer
-          form="rect"
-          intensity={1.3}
-          position={[-6, 3, -4]}
-          scale={[8, 4, 1]}
-          rotation={[0, Math.PI / 3, 0]}
-          color="#BAE6FD"
-        />
-        <Lightformer
-          form="rect"
-          intensity={1.1}
-          position={[6, 2.5, 4]}
-          scale={[6, 3, 1]}
-          rotation={[0, -Math.PI / 3, 0]}
-          color="#FDE68A"
-        />
-      </Environment>
+      <LightEnvironment intensity={0.85} />
 
       <hemisphereLight args={['#BAE6FD', '#0F172A', 0.92]} />
       <directionalLight
@@ -487,16 +461,7 @@ function TruckSceneContent({
         <planeGeometry args={[6.8, 1.85]} />
         <meshBasicMaterial color="#020617" transparent opacity={0.46} depthWrite={false} />
       </mesh>
-      <ContactShadows
-        position={[0, 0.004, 0]}
-        frames={1}
-        resolution={256}
-        scale={13}
-        blur={1.8}
-        opacity={0.42}
-        far={2.8}
-        color="#020617"
-      />
+      <LightGroundShadow position={[0, 0.004, 0]} scale={13} opacity={0.42} color="#020617" />
 
       {/* COMPOSITE TRUCK RIG */}
       <group ref={truckRootRef} position={[-0.95, 0, 0]}>
@@ -826,7 +791,7 @@ function TruckSceneContent({
         </group>
       </group>
 
-      <OrbitControls
+      <LightOrbitControls
         ref={controlsRef}
         makeDefault
         enableDamping={!isSoftwareGl}

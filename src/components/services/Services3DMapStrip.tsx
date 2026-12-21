@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { Canvas, useFrame } from '@react-three/fiber';
-import { Environment, Lightformer, OrbitControls } from '@react-three/drei';
+import { LightEnvironment, LightOrbitControls } from '../three/LightweightR3F';
 import { Layers } from 'lucide-react';
 import { SERVICES_MAP_PINS, type ServiceMapPin } from '../../config/servicesConfig';
 import { ServicesMap2DFallback } from './Services2DFallback';
@@ -169,16 +169,7 @@ function MapStripScene({
   return (
     <>
       <color attach="background" args={['#07111E']} />
-      <Environment resolution={128} frames={1}>
-        <Lightformer
-          form="rect"
-          intensity={2}
-          position={[0, 6, 2]}
-          scale={[10, 4, 1]}
-          rotation={[Math.PI / 2, 0, 0]}
-          color="#FFFFFF"
-        />
-      </Environment>
+      <LightEnvironment intensity={0.78} />
 
       <hemisphereLight args={['#BAE6FD', '#0F172A', 1.0]} />
       <directionalLight position={[-4, 7, 5]} intensity={1.7} color="#FFF3D6" />
@@ -247,7 +238,7 @@ function MapStripScene({
         );
       })}
 
-      <OrbitControls
+      <LightOrbitControls
         makeDefault
         enablePan={false}
         enableZoom={false}
