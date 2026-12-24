@@ -39,3 +39,18 @@ services:
         sync: false
       - key: WHATSAPP_NUMBER
         sync: false
+      # Private driver photo cloud storage (configure EITHER Supabase Storage OR Cloudinary)
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_DRIVER_PHOTOS_BUCKET
+        sync: false
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false
+      - key: CLOUDINARY_DRIVER_PHOTOS_FOLDER
+        sync: false

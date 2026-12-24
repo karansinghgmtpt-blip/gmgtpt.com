@@ -1088,7 +1088,7 @@ export async function setGmailAutoReplyEnabled(params: {
     .where(eq(gmailAutomationState.id, row.id));
 
   let accessToken = params.overrideAccessToken || null;
-  if (!accessToken) {
+  if (!accessToken && (params.enabled || (row.tokenStatus !== 'error' && row.tokenStatus !== 'revoked'))) {
     const refreshed = await refreshServerAccessToken(row, false);
     accessToken = refreshed.accessToken;
   }
@@ -1777,12 +1777,15 @@ export async function startPermanentGmailAutoReplyService() {
         `[GmailAutoReply] 24/7 permanent service active for ${row.mailboxEmail} (45s poller + 6-day watch renewal).`
       );
     } else {
-      if (hasRefresh && row.tokenStatus === 'error') {
-        await refreshServerAccessToken(row, true);
-        row = await ensureAutomationRow();
-      }
+      const reason = !row.enabled
+        ? row.tokenStatus === 'error' || row.tokenStatus === 'revoked'
+          ? 'paused; awaiting OAuth credential fix / Reconnect Gmail'
+          : 'paused by admin'
+        : !hasRefresh
+          ? 'no offline refresh token stored'
+          : `token status: ${row.tokenStatus}`;
       console.log(
-        `[GmailAutoReply] Standby for ${row.mailboxEmail} (paused=${!row.enabled}, refreshReady=${hasRefresh}, tokenState=${row.tokenStatus}).`
+        `[GmailAutoReply] Standby for ${row.mailboxEmail} (${reason}).`
       );
     }
   } catch (err: any) {

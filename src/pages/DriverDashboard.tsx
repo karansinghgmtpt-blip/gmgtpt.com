@@ -16,6 +16,8 @@ import { safeParseJson } from '../lib/http';
 import { displayLocationName } from '../lib/quoteValidation';
 import { ForbiddenPage } from './ForbiddenPage';
 import { LetterAssemblyLoader } from '../components/LetterAssemblyLoader';
+import { DriverAvatar, clearDriverAvatarCache } from '../components/DriverAvatar';
+import { DriverPhotoUploader } from '../components/DriverPhotoUploader';
 import type { DriverProfileRecord, TripRecord } from '../types';
 
 const TRIP_FLOW: TripRecord['status'][] = [
@@ -31,6 +33,9 @@ export function DriverDashboard({ onNavigate }: { onNavigate: (path: string) => 
     useAuth();
   const [driverName, setDriverName] = useState('');
   const [driverStatus, setDriverStatus] = useState('Available');
+  const [driverPhotoUrl, setDriverPhotoUrl] = useState<string | null>(null);
+  const [photoUploading, setPhotoUploading] = useState(false);
+  const [photoErr, setPhotoErr] = useState<string | null>(null);
   const [driverProfile, setDriverProfile] = useState<DriverProfileRecord | null>(null);
   const [trips, setTrips] = useState<TripRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -70,6 +75,7 @@ export function DriverDashboard({ onNavigate }: { onNavigate: (path: string) => 
         const data = await safeParseJson(tripsRes);
         setDriverName(data.driver?.fullName || user?.name || 'Driver');
         setDriverStatus(data.driver?.status || 'Available');
+        setDriverPhotoUrl(data.driver?.photoUrl || null);
         setTrips(data.trips || []);
         if (data.driverProfile) {
           setDriverProfile(data.driverProfile);
@@ -81,6 +87,9 @@ export function DriverDashboard({ onNavigate }: { onNavigate: (path: string) => 
           setEditName(pData.user.name || '');
           setEditPhone(pData.user.phone || '');
           setDriverName(pData.user.name || 'Driver');
+        }
+        if (pData.driver) {
+          setDriverPhotoUrl(pData.driver.photoUrl || null);
         }
         if (pData.driverProfile) {
           setDriverProfile(pData.driverProfile);
@@ -209,6 +218,33 @@ export function DriverDashboard({ onNavigate }: { onNavigate: (path: string) => 
     }
   };
 
+  const handleDriverPhotoUpload = async (file: File) => {
+    setPhotoUploading(true);
+    setPhotoErr(null);
+    setProfileMsg(null);
+    try {
+      const previousUrl = driverPhotoUrl;
+      const formData = new FormData();
+      formData.append('photo', file);
+      const res = await apiFetch('/api/driver/profile/photo', {
+        method: 'POST',
+        body: formData,
+      });
+      const data = await safeParseJson(res);
+      if (!res.ok) {
+        throw new Error(data?.error || 'Failed to upload profile photo.');
+      }
+      if (previousUrl) clearDriverAvatarCache(previousUrl);
+      setDriverPhotoUrl(data.photoUrl || null);
+      setProfileMsg('Profile photo updated.');
+    } catch (err: any) {
+      setPhotoErr(err?.message || 'Failed to upload profile photo.');
+      throw err;
+    } finally {
+      setPhotoUploading(false);
+    }
+  };
+
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setPwErr(null);
@@ -261,25 +297,33 @@ export function DriverDashboard({ onNavigate }: { onNavigate: (path: string) => 
     <div className="bg-[#F2F5F8] min-h-[calc(100vh-140px)] py-8">
       <div className="max-w-4xl mx-auto px-4 space-y-6">
         <div className="bg-[#10243A] text-white rounded-lg p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-wider text-[#D6A83E]">
-              Driver Operations Portal
-            </p>
-            <h1 className="font-display font-bold text-2xl mt-0.5">{driverName}</h1>
-            <p className="text-xs text-slate-300 mt-1">
-              Account Status:{' '}
-              <span className="font-semibold text-emerald-300 capitalize">
-                {user.status || 'active'}
-              </span>{' '}
-              · Dispatch Status: <span className="font-semibold">{driverStatus}</span>
-              {driverProfile ? (
-                <>
-                  {' '}
-                  · License: <span className="font-mono">{driverProfile.licenseNumber}</span> ·{' '}
-                  {driverProfile.vehicleType} ({driverProfile.vehicleNumber})
-                </>
-              ) : null}
-            </p>
+          <div className="flex items-center gap-4 min-w-0">
+            <DriverAvatar
+              name={driverName}
+              photoUrl={driverPhotoUrl}
+              size="xl"
+              className="border-[#D6A83E]/60"
+            />
+            <div className="min-w-0">
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#D6A83E]">
+                Driver Operations Portal
+              </p>
+              <h1 className="font-display font-bold text-2xl mt-0.5 truncate">{driverName}</h1>
+              <p className="text-xs text-slate-300 mt-1">
+                Account Status:{' '}
+                <span className="font-semibold text-emerald-300 capitalize">
+                  {user.status || 'active'}
+                </span>{' '}
+                · Dispatch Status: <span className="font-semibold">{driverStatus}</span>
+                {driverProfile ? (
+                  <>
+                    {' '}
+                    · License: <span className="font-mono">{driverProfile.licenseNumber}</span> ·{' '}
+                    {driverProfile.vehicleType} ({driverProfile.vehicleNumber})
+                  </>
+                ) : null}
+              </p>
+            </div>
           </div>
           <button
             type="button"
@@ -605,6 +649,15 @@ export function DriverDashboard({ onNavigate }: { onNavigate: (path: string) => 
                 {profileErr}
               </div>
             )}
+
+            <DriverPhotoUploader
+              name={driverName}
+              currentPhotoUrl={driverPhotoUrl}
+              onUploadNow={handleDriverPhotoUpload}
+              uploading={photoUploading}
+              externalError={photoErr}
+              label="My Driver Photo"
+            />
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>

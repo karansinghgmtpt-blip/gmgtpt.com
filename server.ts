@@ -119,6 +119,7 @@ import {
   hashPassword,
   hashRefreshToken,
   hashResetToken,
+  inspectUploadedBuffer,
   inspectUploadedFileOnDisk,
   isSafeImageOrAssetUrl,
   isStrongPassword,
@@ -282,6 +283,13 @@ import {
   setGmailAutoReplyEnabled,
   startPermanentGmailAutoReplyService,
 } from './src/lib/gmailServerAutoReply.ts';
+import {
+  deleteDriverPhotoFromCloud,
+  downloadDriverPhotoFromCloud,
+  DriverPhotoStorageNotConfiguredError,
+  sanitizeDriverForResponse,
+  uploadDriverPhotoToCloud,
+} from './src/lib/driverPhotoStorage.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const UPLOAD_ROOT = path.resolve(process.cwd(), 'uploads');
@@ -910,6 +918,19 @@ const avatarUpload = multer({
   },
 });
 
+// Memory-only Multer for driver photos (zero files written to Render's ephemeral disk)
+const driverPhotoMemoryUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, cb) => {
+    if (ALLOWED_IMG_MIMES.has((file.mimetype || '').toLowerCase())) {
+      cb(null, true);
+    } else {
+      cb(new Error('Only JPG, PNG, and WebP images are allowed.'));
+    }
+  },
+});
+
 function sanitizeUploadedAvatarUrl(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
@@ -1437,6 +1458,7 @@ async function startServer() {
           cleanSingleLineString(req.body?.company_website, 120) ||
           cleanSingleLineString(req.body?.website_hp, 120);
         if (honeypot) {
+          console.warn('[Bookings] Honeypot field was populated; rejecting request.');
           cleanupUploadedFiles();
           return res.status(400).json({ error: 'Unable to process this request.' });
         }
@@ -6802,7 +6824,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         res.json({
           user: userRows[0],
           driverProfile: profileRows[0] || null,
-          driver: driverRows[0] || null,
+          driver: sanitizeDriverForResponse(driverRows[0] || null),
         });
       } catch {
         res.status(500).json({ error: 'Unable to load driver profile.' });
@@ -6919,6 +6941,139 @@ DETERMINISTIC PRE-CHECK REFERENCE:
     }
   );
 
+  // Driver self-service photo upload/replace (strictly scoped to authenticated driver's own record)
+  app.post(
+    '/api/driver/profile/photo',
+    requireAuth,
+    requireRole('driver'),
+    (req, res, next) => {
+      driverPhotoMemoryUpload.single('photo')(req, res, (err: any) => {
+        if (err) {
+          if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+            return res.status(400).json({ error: 'Driver photo must be 5 MB or smaller.' });
+          }
+          return res.status(400).json({ error: err?.message || 'Invalid driver photo upload.' });
+        }
+        next();
+      });
+    },
+    async (req: AuthRequest, res) => {
+      try {
+        if (!req.file || !req.file.buffer) {
+          return res.status(400).json({ error: 'Please select a JPG, PNG, or WebP photo to upload.' });
+        }
+        const inspection = inspectUploadedBuffer(req.file.buffer, req.file.originalname, false);
+        if (
+          !inspection.safe ||
+          !inspection.detectedMime ||
+          !ALLOWED_IMG_MIMES.has(inspection.detectedMime)
+        ) {
+          return res.status(400).json({
+            error: inspection.reason || 'Only valid JPG, PNG, and WebP images are allowed.',
+          });
+        }
+
+        const existingRows = await db
+          .select()
+          .from(drivers)
+          .where(eq(drivers.userId, req.user!.id))
+          .limit(1);
+        const existingDriver = existingRows[0];
+        if (!existingDriver) {
+          return res.status(404).json({ error: 'Driver dispatch record not found for this account.' });
+        }
+
+        const stored = await uploadDriverPhotoToCloud({
+          driverId: existingDriver.id,
+          buffer: req.file.buffer,
+          mimeType: inspection.detectedMime,
+        });
+        const photoUpdatedAt = new Date();
+        const photoUrl = `/api/drivers/${existingDriver.id}/photo?v=${photoUpdatedAt.getTime()}`;
+
+        const [updated] = await db
+          .update(drivers)
+          .set({
+            photoUrl,
+            photoStorageKey: stored.storageKey,
+            photoStorageProvider: stored.provider,
+            photoUpdatedAt,
+          })
+          .where(eq(drivers.id, existingDriver.id))
+          .returning();
+
+        if (existingDriver.photoStorageKey) {
+          void deleteDriverPhotoFromCloud({
+            provider: existingDriver.photoStorageProvider,
+            storageKey: existingDriver.photoStorageKey,
+          });
+        }
+
+        await logAudit({
+          actorEmail: req.user!.email,
+          actorRole: 'driver',
+          action: 'UPDATE_DRIVER_PHOTO',
+          entityType: 'driver',
+          entityId: String(existingDriver.id),
+          details: `provider=${stored.provider}; mime=${stored.mimeType}; bytes=${stored.bytes}`,
+          ipAddress: req.ip,
+        });
+
+        res.json({
+          ok: true,
+          photoUrl,
+          driver: sanitizeDriverForResponse(updated),
+        });
+      } catch (err: any) {
+        if (err instanceof DriverPhotoStorageNotConfiguredError) {
+          return res.status(503).json({ error: err.message });
+        }
+        console.error('Driver self photo upload error:', err);
+        res.status(500).json({ error: err?.message || 'Unable to upload driver photo.' });
+      }
+    }
+  );
+
+  // Authenticated private driver photo viewer (admin/owner or the driver themselves only)
+  app.get('/api/drivers/:id/photo', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const id = parsePositiveId(req.params.id);
+      if (!id) return res.status(400).json({ error: 'Invalid driver ID.' });
+
+      const rows = await db.select().from(drivers).where(eq(drivers.id, id)).limit(1);
+      const driver = rows[0];
+      if (!driver) return res.status(404).json({ error: 'Driver not found.' });
+
+      const isAdminOrOwner = req.user!.role === 'admin' || isOwnerUser(req.user);
+      const isSameDriver =
+        req.user!.role === 'driver' && driver.userId !== null && driver.userId === req.user!.id;
+      if (!isAdminOrOwner && !isSameDriver) {
+        return res.status(403).json({ error: 'Forbidden: You are not authorized to view this driver photo.' });
+      }
+
+      if (!driver.photoStorageKey || !driver.photoStorageProvider) {
+        return res.status(404).json({ error: 'Driver photo not found.' });
+      }
+
+      const downloaded = await downloadDriverPhotoFromCloud({
+        provider: driver.photoStorageProvider,
+        storageKey: driver.photoStorageKey,
+      });
+      if (!downloaded) {
+        return res.status(404).json({ error: 'Driver photo could not be retrieved from cloud storage.' });
+      }
+
+      res.setHeader('Content-Type', downloaded.contentType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      return res.send(downloaded.buffer);
+    } catch (err) {
+      console.error('Driver photo fetch error:', err);
+      return res.status(500).json({ error: 'Unable to load driver photo.' });
+    }
+  });
+
   // Driver Dashboard: Only assigned trips, zero financial or other drivers' records
   app.get('/api/driver/trips', requireAuth, requireRole('driver'), async (req: AuthRequest, res) => {
     try {
@@ -6973,6 +7128,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
           fullName: driver.fullName,
           phone: driver.phone,
           status: driver.status,
+          photoUrl: driver.photoUrl || null,
         },
         driverProfile: profileRows[0] || null,
         trips: enrichedTrips,
@@ -7827,7 +7983,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
       const enriched = rows.map((d) => {
         const p = d.userId ? profileByUserId.get(d.userId) : undefined;
         return {
-          ...d,
+          ...sanitizeDriverForResponse(d),
           licenseNumber: p?.licenseNumber || null,
           vehicleType: p?.vehicleType || null,
           vehicleNumber: p?.vehicleNumber || null,
@@ -7932,7 +8088,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         details: email,
         ipAddress: req.ip,
       });
-      res.status(201).json({ driver: created });
+      res.status(201).json({ driver: sanitizeDriverForResponse(created) });
     } catch {
       res.status(500).json({ error: 'Failed to create driver.' });
     }
@@ -7968,9 +8124,142 @@ DETERMINISTIC PRE-CHECK REFERENCE:
           assignedTruckUnitCode: rel.fleetUnitCode,
         })
       );
-      res.json({ driver: updated });
+      res.json({ driver: sanitizeDriverForResponse(updated) });
     } catch {
       res.status(500).json({ error: 'Failed to update driver.' });
+    }
+  });
+
+  // Admin: Upload or replace a driver's photo (cloud storage only, zero Render disk writes)
+  app.post(
+    '/api/admin/drivers/:id/photo',
+    (req, res, next) => {
+      driverPhotoMemoryUpload.single('photo')(req, res, (err: any) => {
+        if (err) {
+          if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+            return res.status(400).json({ error: 'Driver photo must be 5 MB or smaller.' });
+          }
+          return res.status(400).json({ error: err?.message || 'Invalid driver photo upload.' });
+        }
+        next();
+      });
+    },
+    async (req: AuthRequest, res) => {
+      try {
+        const id = parsePositiveId(req.params.id);
+        if (!id) return res.status(400).json({ error: 'Invalid driver ID.' });
+        if (!req.file || !req.file.buffer) {
+          return res.status(400).json({ error: 'Please select a JPG, PNG, or WebP photo to upload.' });
+        }
+
+        const inspection = inspectUploadedBuffer(req.file.buffer, req.file.originalname, false);
+        if (
+          !inspection.safe ||
+          !inspection.detectedMime ||
+          !ALLOWED_IMG_MIMES.has(inspection.detectedMime)
+        ) {
+          return res.status(400).json({
+            error: inspection.reason || 'Only valid JPG, PNG, and WebP images are allowed.',
+          });
+        }
+
+        const existingRows = await db.select().from(drivers).where(eq(drivers.id, id)).limit(1);
+        const existingDriver = existingRows[0];
+        if (!existingDriver) return res.status(404).json({ error: 'Driver not found.' });
+
+        const stored = await uploadDriverPhotoToCloud({
+          driverId: id,
+          buffer: req.file.buffer,
+          mimeType: inspection.detectedMime,
+        });
+        const photoUpdatedAt = new Date();
+        const photoUrl = `/api/drivers/${id}/photo?v=${photoUpdatedAt.getTime()}`;
+
+        const [updated] = await db
+          .update(drivers)
+          .set({
+            photoUrl,
+            photoStorageKey: stored.storageKey,
+            photoStorageProvider: stored.provider,
+            photoUpdatedAt,
+          })
+          .where(eq(drivers.id, id))
+          .returning();
+
+        if (existingDriver.photoStorageKey) {
+          void deleteDriverPhotoFromCloud({
+            provider: existingDriver.photoStorageProvider,
+            storageKey: existingDriver.photoStorageKey,
+          });
+        }
+
+        await logAudit({
+          actorEmail: req.user!.email,
+          actorRole: 'admin',
+          action: 'UPDATE_DRIVER_PHOTO',
+          entityType: 'driver',
+          entityId: String(id),
+          details: `provider=${stored.provider}; mime=${stored.mimeType}; bytes=${stored.bytes}`,
+          ipAddress: req.ip,
+        });
+
+        res.json({
+          ok: true,
+          photoUrl,
+          driver: sanitizeDriverForResponse(updated),
+        });
+      } catch (err: any) {
+        if (err instanceof DriverPhotoStorageNotConfiguredError) {
+          return res.status(503).json({ error: err.message });
+        }
+        console.error('Admin driver photo upload error:', err);
+        res.status(500).json({ error: err?.message || 'Failed to upload driver photo.' });
+      }
+    }
+  );
+
+  // Admin: Remove a driver's photo from cloud storage and database
+  app.delete('/api/admin/drivers/:id/photo', async (req: AuthRequest, res) => {
+    try {
+      const id = parsePositiveId(req.params.id);
+      if (!id) return res.status(400).json({ error: 'Invalid driver ID.' });
+
+      const existingRows = await db.select().from(drivers).where(eq(drivers.id, id)).limit(1);
+      const existingDriver = existingRows[0];
+      if (!existingDriver) return res.status(404).json({ error: 'Driver not found.' });
+
+      const [updated] = await db
+        .update(drivers)
+        .set({
+          photoUrl: null,
+          photoStorageKey: null,
+          photoStorageProvider: null,
+          photoUpdatedAt: null,
+        })
+        .where(eq(drivers.id, id))
+        .returning();
+
+      if (existingDriver.photoStorageKey) {
+        void deleteDriverPhotoFromCloud({
+          provider: existingDriver.photoStorageProvider,
+          storageKey: existingDriver.photoStorageKey,
+        });
+      }
+
+      await logAudit({
+        actorEmail: req.user!.email,
+        actorRole: 'admin',
+        action: 'DELETE_DRIVER_PHOTO',
+        entityType: 'driver',
+        entityId: String(id),
+        details: existingDriver.email,
+        ipAddress: req.ip,
+      });
+
+      res.json({ ok: true, driver: sanitizeDriverForResponse(updated) });
+    } catch (err) {
+      console.error('Admin driver photo delete error:', err);
+      res.status(500).json({ error: 'Failed to remove driver photo.' });
     }
   });
 
@@ -9639,6 +9928,8 @@ DETERMINISTIC PRE-CHECK REFERENCE:
           vehicleType: dp?.vehicleType || null,
           vehicleNumber: dp?.vehicleNumber || null,
           fleetStatus: drv?.status || null,
+          driverId: drv?.id || null,
+          photoUrl: drv?.photoUrl || null,
           bookingCount:
             u.role === 'customer'
               ? allBookings.filter((b) => b.email.toLowerCase() === u.email.toLowerCase()).length
@@ -9722,7 +10013,7 @@ DETERMINISTIC PRE-CHECK REFERENCE:
         user: {
           ...u,
           driverProfile: profileRows[0] || null,
-          driver: driverRows[0] || null,
+          driver: sanitizeDriverForResponse(driverRows[0] || null),
           bookingCount: bookingRows.length,
         },
       });

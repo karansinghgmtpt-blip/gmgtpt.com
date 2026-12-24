@@ -561,7 +561,7 @@ export function BookTruckPage() {
         formData.append('loadingTime', timeSlot);
         if (jobNumber.trim()) formData.append('jobNumber', jobNumber.trim());
         formData.append('additionalInstructions', combinedInstructions);
-        formData.append('company_website', honeypot);
+        formData.append('website_hp', honeypot);
         if (cfTurnstileToken) formData.append('cfTurnstileToken', cfTurnstileToken);
         for (const doc of documents) {
           formData.append('documents', doc.file);
@@ -1000,15 +1000,21 @@ export function BookTruckPage() {
                       label={isRtl ? 'تاريخ ووقت التحميل *' : 'Loading Date & Dispatch Window *'}
                     />
 
-                    {/* Hidden honeypot anti-spam field */}
-                    <div className="sr-only" aria-hidden="true">
-                      <label htmlFor="company_website">Company Website</label>
+                    {/* Hidden honeypot anti-spam field (non-autofillable) */}
+                    <div
+                      className="pointer-events-none opacity-0 fixed -left-[9999px] top-0 h-0 w-0 overflow-hidden"
+                      aria-hidden="true"
+                    >
+                      <label htmlFor="gmg_hp_check">Leave this field empty</label>
                       <input
-                        id="company_website"
-                        name="company_website"
+                        id="gmg_hp_check"
+                        name="website_hp"
                         type="text"
                         tabIndex={-1}
-                        autoComplete="off"
+                        autoComplete="new-password"
+                        data-lpignore="true"
+                        data-1p-ignore="true"
+                        data-form-type="other"
                         value={honeypot}
                         onChange={(e) => setHoneypot(e.target.value)}
                       />

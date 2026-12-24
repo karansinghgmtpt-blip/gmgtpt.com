@@ -159,10 +159,16 @@ export function TrackMyBooking({
         compact ? 'p-6 space-y-5' : 'p-6 sm:p-8 lg:p-10 space-y-6'
       }`}
     >
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
-        <div className="space-y-1.5 max-w-xl">
+      <div
+        className={
+          compact
+            ? 'flex flex-col gap-4 min-w-0'
+            : 'flex flex-col lg:flex-row lg:items-end justify-between gap-6'
+        }
+      >
+        <div className={compact ? 'space-y-1.5 min-w-0' : 'space-y-1.5 max-w-xl'}>
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#10243A]/70">
-            <Search className="w-3.5 h-3.5 text-[#D6A83E]" />
+            <Search className="w-3.5 h-3.5 text-[#D6A83E] shrink-0" />
             <span>Shipment & Dispatch Lookup</span>
           </div>
           <h2
@@ -180,9 +186,11 @@ export function TrackMyBooking({
 
         <form
           onSubmit={handleSubmit}
-          className={`flex flex-col sm:flex-row gap-2.5 ${
-            compact ? 'w-full' : 'w-full lg:w-auto lg:min-w-[440px]'
-          }`}
+          className={
+            compact
+              ? 'flex flex-col gap-2.5 w-full min-w-0'
+              : 'flex flex-col sm:flex-row gap-2.5 w-full lg:w-auto lg:min-w-[440px]'
+          }
         >
           <label htmlFor={compact ? 'track-ref-compact' : 'track-ref-main'} className="sr-only">
             Booking Reference Number
@@ -194,12 +202,14 @@ export function TrackMyBooking({
             value={bookingRef}
             onChange={(e) => setBookingRef(e.target.value.toUpperCase())}
             placeholder="e.g. GMG-BK-2026-1234"
-            className="flex-1 min-h-[44px] px-3.5 py-2.5 text-sm font-mono tabular-nums uppercase border border-slate-300 rounded-md bg-white text-[#10243A] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D6A83E]"
+            className="flex-1 min-w-0 min-h-[44px] px-3.5 py-2.5 text-sm font-mono tabular-nums uppercase border border-slate-300 rounded-md bg-white text-[#10243A] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#D6A83E]"
           />
           <button
             type="submit"
             disabled={loading}
-            className="min-h-[44px] px-5 py-2.5 bg-[#10243A] text-white text-sm font-semibold rounded-md hover:bg-[#193555] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center justify-center gap-2"
+            className={`min-h-[44px] px-5 py-2.5 bg-[#10243A] text-white text-sm font-semibold rounded-md hover:bg-[#193555] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center justify-center gap-2 ${
+              compact ? 'w-full' : ''
+            }`}
           >
             <Search className="w-4 h-4 text-[#D6A83E]" />
             {loading ? 'Checking...' : 'Track Booking'}

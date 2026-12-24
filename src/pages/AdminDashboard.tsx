@@ -68,6 +68,8 @@ import {
 } from '../lib/googleWorkspaceAuth';
 import { FirestoreErrorBoundary } from '../components/FirestoreErrorBoundary';
 import { AdminDispatchPanel, type NewTripDraft } from '../components/AdminDispatchPanel';
+import { DriverAvatar, clearDriverAvatarCache } from '../components/DriverAvatar';
+import { DriverPhotoUploader } from '../components/DriverPhotoUploader';
 import { LocationAutocompleteInput } from '../components/LocationAutocompleteInput';
 import {
   displayLocationName,
@@ -258,6 +260,11 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
     assignedTruckId: '',
     notes: '',
   });
+  const [newDriverPhotoFile, setNewDriverPhotoFile] = useState<File | null>(null);
+  const [newDriverSubmitting, setNewDriverSubmitting] = useState(false);
+  const [newDriverPhotoError, setNewDriverPhotoError] = useState<string | null>(null);
+  const [modalDriverPhotoUploading, setModalDriverPhotoUploading] = useState(false);
+  const [modalDriverPhotoError, setModalDriverPhotoError] = useState<string | null>(null);
   const [newTrip, setNewTrip] = useState<NewTripDraft>({
     bookingId: '',
     tripRef: '',
@@ -568,6 +575,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
 
   const openUserDetail = async (userId: number) => {
     setDetailLoading(true);
+    setModalDriverPhotoError(null);
     setError(null);
     try {
       const res = await apiFetch(`/api/admin/users/${userId}`);
@@ -581,6 +589,76 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
       setError(err.message || 'Unable to load user details.');
     } finally {
       setDetailLoading(false);
+    }
+  };
+
+  const uploadAdminDriverPhoto = async (driverId: number, file: File): Promise<string> => {
+    const formData = new FormData();
+    formData.append('photo', file);
+    const res = await apiFetch(`/api/admin/drivers/${driverId}/photo`, {
+      method: 'POST',
+      body: formData,
+    });
+    const data = await safeParseJson(res);
+    if (!res.ok) {
+      throw new Error(data?.error || 'Failed to upload driver photo.');
+    }
+    return data.photoUrl as string;
+  };
+
+  const handleModalDriverPhotoUpload = async (driverId: number, file: File) => {
+    setModalDriverPhotoUploading(true);
+    setModalDriverPhotoError(null);
+    try {
+      const previousUrl = selectedUserDetail?.driver?.photoUrl || null;
+      const nextPhotoUrl = await uploadAdminDriverPhoto(driverId, file);
+      if (previousUrl) clearDriverAvatarCache(previousUrl);
+      setSelectedUserDetail((prev: any) =>
+        prev
+          ? {
+              ...prev,
+              driver: prev.driver ? { ...prev.driver, photoUrl: nextPhotoUrl } : prev.driver,
+            }
+          : prev
+      );
+      flash('Driver photo updated.');
+      await loadAll();
+    } catch (err: any) {
+      setModalDriverPhotoError(err?.message || 'Failed to upload driver photo.');
+      throw err;
+    } finally {
+      setModalDriverPhotoUploading(false);
+    }
+  };
+
+  const handleModalDriverPhotoRemove = async (driverId: number) => {
+    setModalDriverPhotoUploading(true);
+    setModalDriverPhotoError(null);
+    try {
+      const previousUrl = selectedUserDetail?.driver?.photoUrl || null;
+      const res = await apiFetch(`/api/admin/drivers/${driverId}/photo`, {
+        method: 'DELETE',
+      });
+      const data = await safeParseJson(res);
+      if (!res.ok) {
+        throw new Error(data?.error || 'Failed to remove driver photo.');
+      }
+      if (previousUrl) clearDriverAvatarCache(previousUrl);
+      setSelectedUserDetail((prev: any) =>
+        prev
+          ? {
+              ...prev,
+              driver: prev.driver ? { ...prev.driver, photoUrl: null } : prev.driver,
+            }
+          : prev
+      );
+      flash('Driver photo removed.');
+      await loadAll();
+    } catch (err: any) {
+      setModalDriverPhotoError(err?.message || 'Failed to remove driver photo.');
+      throw err;
+    } finally {
+      setModalDriverPhotoUploading(false);
     }
   };
 
@@ -1796,34 +1874,64 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                   onSubmit={async (e) => {
                     e.preventDefault();
                     setError(null);
-                    const res = await apiFetch('/api/admin/drivers', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({
-                        ...newDriver,
-                        assignedTruckId: newDriver.assignedTruckId
-                          ? Number(newDriver.assignedTruckId)
-                          : null,
-                      }),
-                    });
-                    const data = await safeParseJson(res);
-                    if (!res.ok) {
-                      setError(data.error || 'Failed to add driver.');
-                      return;
+                    setNewDriverPhotoError(null);
+                    setNewDriverSubmitting(true);
+                    try {
+                      const res = await apiFetch('/api/admin/drivers', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                          ...newDriver,
+                          assignedTruckId: newDriver.assignedTruckId
+                            ? Number(newDriver.assignedTruckId)
+                            : null,
+                        }),
+                      });
+                      const data = await safeParseJson(res);
+                      if (!res.ok) {
+                        setError(data.error || 'Failed to add driver.');
+                        return;
+                      }
+                      const createdDriverId = data.driver?.id;
+                      let photoUploadFailedMsg: string | null = null;
+                      if (newDriverPhotoFile && createdDriverId) {
+                        try {
+                          await uploadAdminDriverPhoto(createdDriverId, newDriverPhotoFile);
+                        } catch (photoErr: any) {
+                          photoUploadFailedMsg =
+                            photoErr?.message || 'Driver was created, but photo upload failed.';
+                          setNewDriverPhotoError(photoUploadFailedMsg);
+                        }
+                      }
+                      setNewDriver({
+                        fullName: '',
+                        phone: '',
+                        email: '',
+                        password: '',
+                        licenseNumber: '',
+                        vehicleType: '40ft Container Truck',
+                        vehicleNumber: '',
+                        assignedTruckId: '',
+                        notes: '',
+                      });
+                      setNewDriverPhotoFile(null);
+                      if (photoUploadFailedMsg) {
+                        setError(
+                          `Driver created, but photo could not be uploaded: ${photoUploadFailedMsg}`
+                        );
+                      } else {
+                        flash(
+                          newDriverPhotoFile
+                            ? 'Driver created with photo and Driver Portal login credentials.'
+                            : 'Driver created with Driver Portal login credentials.'
+                        );
+                      }
+                      await loadAll();
+                    } catch (err: any) {
+                      setError(err?.message || 'Failed to add driver.');
+                    } finally {
+                      setNewDriverSubmitting(false);
                     }
-                    flash('Driver created with Driver Portal login credentials.');
-                    setNewDriver({
-                      fullName: '',
-                      phone: '',
-                      email: '',
-                      password: '',
-                      licenseNumber: '',
-                      vehicleType: '40ft Container Truck',
-                      vehicleNumber: '',
-                      assignedTruckId: '',
-                      notes: '',
-                    });
-                    await loadAll();
                   }}
                   className="bg-white border border-slate-200 rounded-lg p-6 space-y-4"
                 >
@@ -1914,12 +2022,24 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                       className="px-3 py-2 border border-slate-300 rounded-md"
                     />
                   </div>
+                  <DriverPhotoUploader
+                    name={newDriver.fullName || 'New Driver'}
+                    selectedFile={newDriverPhotoFile}
+                    onSelectFile={(f) => {
+                      setNewDriverPhotoError(null);
+                      setNewDriverPhotoFile(f);
+                    }}
+                    uploading={newDriverSubmitting && Boolean(newDriverPhotoFile)}
+                    externalError={newDriverPhotoError}
+                    label="Driver Photo (Optional · JPG, PNG, or WebP · max 5 MB)"
+                  />
                   <button
                     type="submit"
-                    className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#10243A] text-white text-xs font-semibold rounded-md cursor-pointer"
+                    disabled={newDriverSubmitting}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#10243A] text-white text-xs font-semibold rounded-md cursor-pointer disabled:opacity-60"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    Register Driver (Active)
+                    {newDriverSubmitting ? 'Saving Driver...' : 'Register Driver (Active)'}
                   </button>
                 </form>
 
@@ -1968,12 +2088,21 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                         filteredDrivers.map((d) => (
                           <tr key={d.id} className="align-top">
                             <td className="py-3 px-4">
-                              <p className="font-semibold text-[#10243A]">{d.name}</p>
-                              {d.fleetStatus && (
-                                <p className="text-[11px] text-slate-500">
-                                  Dispatch: {d.fleetStatus}
-                                </p>
-                              )}
+                              <div className="flex items-center gap-2.5">
+                                <DriverAvatar
+                                  name={d.name}
+                                  photoUrl={d.photoUrl}
+                                  size="sm"
+                                />
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-[#10243A] truncate">{d.name}</p>
+                                  {d.fleetStatus && (
+                                    <p className="text-[11px] text-slate-500">
+                                      Dispatch: {d.fleetStatus}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
                             </td>
                             <td className="py-3 px-4">
                               <p>{d.email}</p>
@@ -3718,28 +3847,54 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                   </div>
 
                   {selectedUserDetail.role === 'driver' && (
-                    <div className="bg-[#F2F5F8] border border-slate-200 rounded-md p-4 space-y-2 text-xs">
-                      <p className="font-semibold text-[#10243A]">
-                        Driver License & Vehicle Registration
-                      </p>
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <span className="text-slate-500 block">License Number</span>
-                          <span className="font-mono font-semibold text-[#10243A]">
-                            {selectedUserDetail.driverProfile?.licenseNumber || 'Not provided'}
+                    <div className="space-y-3">
+                      {selectedUserDetail.driver?.id ? (
+                        <DriverPhotoUploader
+                          name={selectedUserDetail.name}
+                          currentPhotoUrl={selectedUserDetail.driver.photoUrl || null}
+                          onUploadNow={(file) =>
+                            handleModalDriverPhotoUpload(selectedUserDetail.driver.id, file)
+                          }
+                          onRemove={() =>
+                            handleModalDriverPhotoRemove(selectedUserDetail.driver.id)
+                          }
+                          uploading={modalDriverPhotoUploading}
+                          externalError={modalDriverPhotoError}
+                          compact
+                          label="Driver Profile Photo"
+                        />
+                      ) : (
+                        <div className="flex items-center gap-3 p-3 rounded-md border border-slate-200 bg-[#F8FAFC] text-xs text-slate-500">
+                          <DriverAvatar name={selectedUserDetail.name} size="lg" />
+                          <span>
+                            No dispatch driver record is linked yet; approve this driver first to
+                            enable photo uploads.
                           </span>
                         </div>
-                        <div>
-                          <span className="text-slate-500 block">Vehicle Number</span>
-                          <span className="font-mono font-semibold text-[#10243A]">
-                            {selectedUserDetail.driverProfile?.vehicleNumber || 'Not provided'}
-                          </span>
-                        </div>
-                        <div className="col-span-2">
-                          <span className="text-slate-500 block">Vehicle Type</span>
-                          <span className="font-semibold text-[#10243A]">
-                            {selectedUserDetail.driverProfile?.vehicleType || 'Not provided'}
-                          </span>
+                      )}
+                      <div className="bg-[#F2F5F8] border border-slate-200 rounded-md p-4 space-y-2 text-xs">
+                        <p className="font-semibold text-[#10243A]">
+                          Driver License & Vehicle Registration
+                        </p>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <span className="text-slate-500 block">License Number</span>
+                            <span className="font-mono font-semibold text-[#10243A]">
+                              {selectedUserDetail.driverProfile?.licenseNumber || 'Not provided'}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-500 block">Vehicle Number</span>
+                            <span className="font-mono font-semibold text-[#10243A]">
+                              {selectedUserDetail.driverProfile?.vehicleNumber || 'Not provided'}
+                            </span>
+                          </div>
+                          <div className="col-span-2">
+                            <span className="text-slate-500 block">Vehicle Type</span>
+                            <span className="font-semibold text-[#10243A]">
+                              {selectedUserDetail.driverProfile?.vehicleType || 'Not provided'}
+                            </span>
+                          </div>
                         </div>
                       </div>
                     </div>

@@ -153,6 +153,10 @@ export const drivers = pgTable(
     assignedTruckId: integer('assigned_truck_id').references(() => fleet.id),
     status: text('status').notNull().default('Available'), // 'Available' | 'On Trip' | 'Off Duty'
     notes: text('notes'),
+    photoUrl: text('photo_url'),
+    photoStorageKey: text('photo_storage_key'),
+    photoStorageProvider: text('photo_storage_provider'),
+    photoUpdatedAt: timestamp('photo_updated_at'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
   () => [appRlsPolicy('rls_drivers_app')]

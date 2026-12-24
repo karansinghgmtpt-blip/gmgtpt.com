@@ -40,6 +40,8 @@ export interface DirectoryUserRecord {
   vehicleType: string | null;
   vehicleNumber: string | null;
   fleetStatus: string | null;
+  driverId?: number | null;
+  photoUrl?: string | null;
   bookingCount: number;
   totalBilledAed: number;
 }
@@ -122,6 +124,8 @@ export interface DriverRecord {
   assignedTruckId: number | null;
   status: string;
   notes: string | null;
+  photoUrl?: string | null;
+  photoUpdatedAt?: string | null;
   licenseNumber?: string | null;
   vehicleType?: string | null;
   vehicleNumber?: string | null;

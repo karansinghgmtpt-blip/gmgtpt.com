@@ -156,8 +156,17 @@ CREATE TABLE IF NOT EXISTS drivers (
   assigned_truck_id INTEGER REFERENCES fleet(id),
   status TEXT NOT NULL DEFAULT 'Available',
   notes TEXT,
+  photo_url TEXT,
+  photo_storage_key TEXT,
+  photo_storage_provider TEXT,
+  photo_updated_at TIMESTAMP,
   created_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE drivers ADD COLUMN IF NOT EXISTS photo_url TEXT;
+ALTER TABLE drivers ADD COLUMN IF NOT EXISTS photo_storage_key TEXT;
+ALTER TABLE drivers ADD COLUMN IF NOT EXISTS photo_storage_provider TEXT;
+ALTER TABLE drivers ADD COLUMN IF NOT EXISTS photo_updated_at TIMESTAMP;
 
 CREATE TABLE IF NOT EXISTS bookings (
   id SERIAL PRIMARY KEY,
@@ -659,6 +668,10 @@ async function ensureSchemaBootstrap(): Promise<void> {
     ariAttCol: number | null;
     uSessVerCol: number | null;
     uAvatarCol: number | null;
+    drvPhotoUrlCol: number | null;
+    drvPhotoKeyCol: number | null;
+    drvPhotoProvCol: number | null;
+    drvPhotoUpdCol: number | null;
   }>(
     `SELECT
        to_regclass('public.users') AS u,
@@ -684,7 +697,11 @@ async function ensureSchemaBootstrap(): Promise<void> {
        (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'public_drivers' AND column_name = 'license_number' LIMIT 1) AS "pubDrvCol",
        (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'auto_replied_inquiries' AND column_name = 'attempt_count' LIMIT 1) AS "ariAttCol",
        (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'session_version' LIMIT 1) AS "uSessVerCol",
-       (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'avatar_url' LIMIT 1) AS "uAvatarCol"`
+       (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'avatar_url' LIMIT 1) AS "uAvatarCol",
+       (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'drivers' AND column_name = 'photo_url' LIMIT 1) AS "drvPhotoUrlCol",
+       (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'drivers' AND column_name = 'photo_storage_key' LIMIT 1) AS "drvPhotoKeyCol",
+       (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'drivers' AND column_name = 'photo_storage_provider' LIMIT 1) AS "drvPhotoProvCol",
+       (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'drivers' AND column_name = 'photo_updated_at' LIMIT 1) AS "drvPhotoUpdCol"`
   );
   const row = check.rows[0];
   if (
@@ -711,7 +728,11 @@ async function ensureSchemaBootstrap(): Promise<void> {
     row?.pubDrvCol === 1 &&
     row?.ariAttCol === 1 &&
     row?.uSessVerCol === 1 &&
-    row?.uAvatarCol === 1
+    row?.uAvatarCol === 1 &&
+    row?.drvPhotoUrlCol === 1 &&
+    row?.drvPhotoKeyCol === 1 &&
+    row?.drvPhotoProvCol === 1 &&
+    row?.drvPhotoUpdCol === 1
   ) {
     schemaBootstrapDone = true;
     return;
